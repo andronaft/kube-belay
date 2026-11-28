@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -22,10 +21,13 @@ import (
 
 // noop says why a write may pass without a person because it changes
 // nothing ("" when it does not qualify): an update or patch of an existing
-// object whose dry run shows no changed field, no finding at warn or
-// above, and the same field owners (managedFields without their
-// timestamps), so a server-side apply that takes fields from another
-// manager still asks.
+// object whose dry-run answer is the same stored object as the live one,
+// compared exactly (consequence.SameStored: everything but the
+// resourceVersion and the managedFields timestamps), with no finding at
+// warn or above. The display diff is never used for this: it was written
+// for people and folded list order, empty selectors and quantity-equal
+// strings, which let real changes pass as no-ops (R2-C2 of the round-2
+// review).
 func noop(p *request) string {
 	r := p.req
 	if r.Class != classify.Write || (r.Verb != "update" && r.Verb != "patch") || r.Subresource != "" {
@@ -38,29 +40,10 @@ func noop(p *request) string {
 	if consequence.MaxSeverity(p.findings).Rank() >= consequence.Warn.Rank() {
 		return ""
 	}
-	if !reflect.DeepEqual(owners(sim.Before), owners(sim.After)) {
+	if !consequence.SameStored(sim.Before, sim.After) {
 		return ""
 	}
 	return "the dry run changes nothing"
-}
-
-// owners is managedFields without the time of each entry.
-func owners(obj map[string]any) []any {
-	var out []any
-	for _, e := range kobj.Slice(obj, "metadata", "managedFields") {
-		m, ok := e.(map[string]any)
-		if !ok {
-			continue
-		}
-		c := map[string]any{}
-		for k, v := range m {
-			if k != "time" {
-				c[k] = v
-			}
-		}
-		out = append(out, c)
-	}
-	return out
 }
 
 // secretsTable lets a list or get of Secrets through without a person when
@@ -89,6 +72,13 @@ func (s *Server) secretsTable(w http.ResponseWriter, p *request) bool {
 	}
 	if len(tables) == 0 {
 		return false
+	}
+	// Each table is buffered (up to 64 MiB) to strip it: a few at a time.
+	select {
+	case s.tblSem <- struct{}{}:
+		defer func() { <-s.tblSem }()
+	case <-p.r.Context().Done():
+		return true
 	}
 	out := p.r.Clone(p.r.Context())
 	u := *s.Up.Server
@@ -202,7 +192,10 @@ func (s *Server) observed(w http.ResponseWriter, p *request) {
 			would = "be refused by the API server"
 		case act == policy.Ask:
 			st.Ask++
-			if consequence.MaxSeverity(p.findings).Rank() < consequence.High.Rank() {
+			// Never suggested as allow (R2-L9 of the round-2 review): deletes,
+			// Secrets, RBAC and cluster-scoped objects.
+			if consequence.MaxSeverity(p.findings).Rank() < consequence.High.Rank() && req.Verb != "delete" && req.Verb != "deletecollection" &&
+				req.GroupResource() != "secrets" && req.Group != "rbac.authorization.k8s.io" && req.Namespace != "" {
 				k := req.Namespace + "\x00" + req.GroupResource()
 				o := st.asked[k]
 				if o == nil {
@@ -285,6 +278,9 @@ func (s *Server) ObserveSummary(context string) (summary, suggested string) {
 	sb.WriteString("# Read it before you use it: each allow rule lets through writes that would have\n")
 	sb.WriteString("# asked you and had no high or critical finding. The ask rules keep asking for\n")
 	sb.WriteString("# high and critical findings everywhere (the strictest action wins).\n")
+	sb.WriteString("# The agent's own writes shaped this file: an agent that wrote more than it\n")
+	sb.WriteString("# needed gets allow rules for that too. Deletes, Secrets, RBAC and\n")
+	sb.WriteString("# cluster-scoped objects are never suggested.\n")
 	sb.WriteString("apiVersion: kube-belay.dev/v1alpha1\nkind: Policy\nrules:\n")
 	sb.WriteString("  - name: critical-findings-ask\n    when: {severityAtLeast: critical}\n    action: ask\n")
 	sb.WriteString("  - name: high-findings-ask\n    when: {severityAtLeast: high}\n    action: ask\n")

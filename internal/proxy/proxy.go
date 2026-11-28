@@ -48,6 +48,11 @@ const BodyTimeout = 30 * time.Second
 // SimLimit is how many dry runs (with their blast walks) run at once.
 const SimLimit = 4
 
+// MaxWaiting is how many requests may wait for a person at once; more are
+// refused (each keeps its body, up to MaxBody, in memory: R2-L5 of the
+// round-2 review).
+const MaxWaiting = 64
+
 // MaxBody is the largest write body kube-belay buffers (the API server's
 // default request size limit is 3 MiB).
 const MaxBody = 3 << 20
@@ -76,8 +81,13 @@ type Server struct {
 	hold     atomic.Int64 // how long a request waits for a person, in ns
 	normal   *httputil.ReverseProxy
 	upgrades *httputil.ReverseProxy
-	simSem   chan struct{}
-	agg      aggregatedCache
+	// secretSafe forwards requests on Secrets whose answers must lose their
+	// values (see secrets.go).
+	secretSafe *httputil.ReverseProxy
+	simSem     chan struct{}
+	tblSem     chan struct{} // Secret tables buffered at once
+	agg        aggregatedCache
+	oob        outOfBand
 
 	// observe forwards everything: every write is still dry-run,
 	// explained on the screen and logged with what would have happened,
@@ -94,10 +104,13 @@ func New(up *upstream.Upstream, sess *session.Session, pol *policy.Policy, q *ap
 		Blast:  &blast.Calculator{Dynamic: up.Dynamic, Discovery: up.Discovery, Budget: pol.BlastBudget.Duration},
 		Now:    time.Now,
 		simSem: make(chan struct{}, SimLimit),
+		tblSem: make(chan struct{}, SimLimit),
 	}
 	s.SetPolicy(pol)
 	s.normal = s.reverseProxy(up.Transport)
 	s.upgrades = s.reverseProxy(up.Upgrade)
+	s.secretSafe = s.reverseProxy(up.Transport)
+	s.secretSafe.ModifyResponse = redactSecretAnswer
 	q.OnLate = s.late
 	return s
 }
@@ -143,6 +156,10 @@ func (s *Server) reverseProxy(rt http.RoundTripper) *httputil.ReverseProxy {
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			if errors.Is(err, context.Canceled) {
+				return
+			}
+			if withheld(w, err) {
+				s.printf("%s  kube-belay withheld an answer on a Secret: %s", s.clock(), consequence.SafeText(err.Error(), 200))
 				return
 			}
 			// The agent gets a fixed text; the detail (which can name a
@@ -232,7 +249,16 @@ func (s *Server) handle(w http.ResponseWriter, p *request, repeat string) {
 		s.simulate(p)
 	}
 	if simulated && req.Verb == "create" && req.Name == "" && req.Subresource == "" && p.sim.After != nil {
-		req.CreateName = kobj.Name(p.sim.After)
+		req.CreateName = createName(p.sim.After)
+	}
+	if simulated && req.Verb == "deletecollection" {
+		req.Targets = nil
+		if p.sim.Err == nil && p.sim.Rejected == nil && p.sim.After != nil && kobj.Kind(p.sim.After) != "Status" {
+			req.Targets = []string{}
+			for _, it := range kobj.Slice(p.sim.After, "items") {
+				req.Targets = append(req.Targets, kobj.Str(it, "metadata", "name"))
+			}
+		}
 	}
 	p.decision = s.Policy().Decide(t, req, policy.Facts{Simulated: simulated, Findings: p.findings, Blast: p.blast})
 	if s.observe.Load() {
@@ -287,24 +313,31 @@ func (s *Server) handle(w http.ResponseWriter, p *request, repeat string) {
 		return
 	}
 	batch := p.r.RemoteAddr + "\x00" + req.UserAgent
-	if approve.RestCovers(req, p.findings) {
-		if g, ok := s.Grants.TakeRest(batch); ok {
-			s.forward(w, p, audit.Verdict{Action: "allow", By: "grant", Grant: fmt.Sprintf("the rest of %s's command (%d)", g.AskID, g.Count)},
-				[]string{message.RestWarning(g.AskID)})
-			return
-		}
+	if g, ok := s.Grants.TakeRest(batch, req, p.findings); ok {
+		s.forward(w, p, audit.Verdict{Action: "allow", By: "grant", Grant: fmt.Sprintf("the rest of %s's command (%d of at most %d)", g.AskID, g.Count, approve.RestMaxCount)},
+			[]string{message.RestWarning(g.AskID)})
+		return
 	}
 
-	a, joined := s.Queue.Reattach(fp)
+	rev := reviewed(p)
+	a, joined := s.Queue.Reattach(fp, rev)
 	if joined {
 		s.printf("%s  %-6s RETRY  %s is the same request as %s, still waiting for you", s.clock(), short(req.Class), p.id, a.ID)
 		s.logRequest(p, &audit.Verdict{Action: "held", By: "kube-belay"}, 0, "the same request as "+a.ID+", which is still waiting")
 	} else {
+		if a != nil && repeat == "" {
+			repeat = fmt.Sprintf("the same command as %s, but its dry run now shows something different from what %s shows", a.ID, a.ID)
+		}
+		if s.Queue.Len() >= MaxWaiting {
+			s.deny(w, p, audit.Verdict{Action: "deny", By: "kube-belay", Reason: "too many requests waiting for a person"}, message.TooManyWaiting(MaxWaiting))
+			return
+		}
 		a = approve.NewAsk(p.id)
-		a.Req, a.Target, a.Peer, a.Sim, a.Blast, a.Findings, a.Changes, a.Decision, a.Repeat, a.Fingerprint =
-			req, t, p.r.RemoteAddr, p.sim, p.blast, p.findings, p.changes, p.decision, repeat, fp
+		a.Req, a.Target, a.Peer, a.Sim, a.Blast, a.Findings, a.Changes, a.Decision, a.Repeat, a.Fingerprint, a.Reviewed =
+			req, t, p.r.RemoteAddr, p.sim, p.blast, p.findings, p.changes, p.decision, repeat, fp, rev
 		s.printf("%s  %-6s HOLD   %s %s %s", s.clock(), short(req.Class), p.id, req.Action(), consequence.SafeText(req.Target(), 100))
 		s.logRequest(p, &audit.Verdict{Action: "held", By: "kube-belay"}, 0, "waiting for a person")
+		s.watchRefused(p) // a change made some other way while it waits is out of band too
 		s.Queue.Submit(a)
 	}
 
@@ -349,8 +382,8 @@ func (s *Server) handle(w http.ResponseWriter, p *request, repeat string) {
 		s.deny(w, p, audit.Verdict{Action: "deny", By: verdictBy(v), Reason: v.Note, WaitMs: s.since(p)}, text)
 		return
 	}
-	if v.Rest && approve.RestCovers(req, p.findings) {
-		s.Grants.AddRest(batch, a.ID)
+	if v.Rest && req.Class == classify.Write && req.Namespace != "" && consequence.MaxSeverity(p.findings).Rank() < consequence.High.Rank() {
+		s.Grants.AddRest(batch, a.ID, req.Namespace)
 	}
 	if v.Similar && approve.SimilarCovers(req, p.findings) {
 		s.Grants.AddSimilar(approve.SimilarKey(t, req, p.findings))
@@ -378,11 +411,24 @@ func (s *Server) handle(w http.ResponseWriter, p *request, repeat string) {
 		[]string{message.ApprovedWarning(a.ID, v.At.Format("15:04:05"))})
 }
 
+// createName is the name a create makes. With generateName the dry run's
+// name is not the one the real write gets, so the generated part is shown
+// as "…" (R2-L3 of the round-2 review); a `names: [x-*]` rule still
+// matches it.
+func createName(after map[string]any) string {
+	if gen := kobj.Str(after, "metadata", "generateName"); gen != "" && strings.HasPrefix(kobj.Name(after), gen) {
+		return gen + "…"
+	}
+	return kobj.Name(after)
+}
+
 func (s *Server) since(p *request) int64 { return s.now().Sub(p.started).Milliseconds() }
 
 // reviewed is a digest of what the person was shown about a write: the
-// dry-run state, the changed fields and the findings. Two simulations with
-// the same digest do the same thing as far as the person could tell.
+// dry-run state, the changed fields with their whole values (not the
+// 80-character display, R2-M6 of the round-2 review), the facts of a new
+// object and the findings. Two simulations with the same digest do the
+// same thing as far as the person could tell.
 func reviewed(p *request) string {
 	if p.sim == nil {
 		return ""
@@ -393,7 +439,12 @@ func reviewed(p *request) string {
 		fmt.Fprintf(h, "rejected=%d\x00", p.sim.Rejected.Code)
 	}
 	for _, c := range p.changes {
-		fmt.Fprintf(h, "c=%s\x00%s\x00%s\x00", c.Path, c.Old, c.New)
+		fmt.Fprintf(h, "c=%s\x00%s\x00%s\x00", c.Path, c.OldFull, c.NewFull)
+	}
+	if p.sim.Before == nil {
+		for _, f := range approve.Facts(p.sim.After) {
+			fmt.Fprintf(h, "fact=%s\x00", f)
+		}
 	}
 	for _, f := range p.findings {
 		msg := f.Message
@@ -429,8 +480,7 @@ func whatChanged(a, b *request) string {
 func (s *Server) late(a *approve.Ask, v approve.Verdict) {
 	verdict := &audit.Verdict{Action: "deny", By: verdictBy(v), Reason: v.Note}
 	if v.Action == policy.Allow {
-		p := &request{req: a.Req, sim: a.Sim, changes: a.Changes, findings: a.Findings}
-		s.Grants.AddOneShot(approve.OneShot{AskID: a.ID, Fingerprint: a.Fingerprint, Reviewed: reviewed(p)})
+		s.Grants.AddOneShot(approve.OneShot{AskID: a.ID, Fingerprint: a.Fingerprint, Reviewed: a.Reviewed})
 		if v.Similar && approve.SimilarCovers(a.Req, a.Findings) {
 			s.Grants.AddSimilar(approve.SimilarKey(a.Target, a.Req, a.Findings))
 		}
@@ -487,6 +537,12 @@ func (s *Server) simulate(p *request) {
 			}
 			if p.sim.Before != nil && (req.Subresource == "" || req.Subresource == "scale") {
 				p.changes = consequence.Diff(p.sim.Before, p.sim.After)
+				if len(p.changes) == 0 && req.Subresource == "" {
+					p.changes = consequence.HiddenChanges(p.sim.Before, p.sim.After)
+					if len(p.changes) == 0 && !consequence.SameStored(p.sim.Before, p.sim.After) {
+						p.changes = []consequence.Change{{Path: "metadata.managedFields", Old: "the fields each manager owns", New: "changed", NewFull: "managedFields"}}
+					}
+				}
 			}
 			if req.Resource == "rolebindings" || req.Resource == "clusterrolebindings" {
 				in.BoundRole, in.BoundRoleErr = s.boundRole(ctx, p.sim.After)
@@ -542,6 +598,7 @@ func (s *Server) answerRejected(w http.ResponseWriter, p *request) {
 }
 
 func (s *Server) deny(w http.ResponseWriter, p *request, v audit.Verdict, text string) {
+	s.watchRefused(p)
 	status := http.StatusForbidden
 	addWarnings(w.Header(), nil, p.findings, consequence.Warn)
 	writeStatus(w, status, metav1.StatusReasonForbidden, text, p.req)
@@ -584,14 +641,28 @@ func (s *Server) forward(w http.ResponseWriter, p *request, v audit.Verdict, war
 		out.ContentLength = int64(len(req.Body))
 		out.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(req.Body)), nil }
 	}
+	px := s.proxyFor(r)
+	if hidesSecretValues(req) {
+		if isUpgrade(r) {
+			// A stream cannot be checked for values.
+			s.deny(w, p, audit.Verdict{Action: "deny", By: "kube-belay", Reason: "a protocol upgrade on Secrets"}, message.SecretAnswerWithheld("a streamed answer"))
+			return
+		}
+		px = s.secretSafe
+		out.Header.Set("Accept", "application/json")
+		out.Header.Del("Accept-Encoding")
+	}
 	interesting := req.Class != classify.Discovery && req.Class != classify.Review
 	if req.Class == classify.Read || req.Class == classify.Discovery || req.Class == classify.Review || req.Class == classify.DryRun {
 		if interesting {
 			s.printf("%s  %-6s pass   %s %s", s.clock(), short(req.Class), r.Method, consequence.SafeText(req.Target(), 100))
 		}
 		s.logRequest(p, &v, 0, "")
-		s.proxyFor(r).ServeHTTP(w, out)
+		px.ServeHTTP(w, out)
 		return
+	}
+	if req.Class == classify.Write {
+		s.through(req)
 	}
 	rec := &statusRecorder{ResponseWriter: w}
 	label := "pass"
@@ -614,7 +685,7 @@ func (s *Server) forward(w http.ResponseWriter, p *request, v audit.Verdict, war
 		s.printf("%s  %-6s %-8s %s %s %s%s", s.clock(), short(req.Class), label, p.id, req.Action(), consequence.SafeText(req.Target(), 100), suffix)
 	}
 	s.logRequest(p, &v, 0, "")
-	s.proxyFor(r).ServeHTTP(rec, out)
+	px.ServeHTTP(rec, out)
 	s.logEvent(audit.Event{Event: "response", Req: p.id, Context: s.Up.Context, Method: req.Method, Path: req.Path, Target: req.Target(),
 		BodySHA256: req.BodySHA256, Status: rec.code()})
 }

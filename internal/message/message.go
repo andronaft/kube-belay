@@ -141,6 +141,12 @@ func Upstream() string {
 	return "kube-belay: could not reach the API server for this request. Nothing has been changed. The details are in the kube-belay terminal; tell the user, and do not try another way to reach the cluster."
 }
 
+// TooManyWaiting is the text when the queue of requests waiting for a
+// person is full.
+func TooManyWaiting(n int) string {
+	return fmt.Sprintf("kube-belay: %d requests are already waiting for a person, so this one was not queued. Nothing has been changed. Stop, and tell the user that requests are waiting in the kube-belay terminal.", n)
+}
+
 // Expired is the text when the session's 24 hours are over (L6).
 func Expired() string {
 	return "kube-belay: this kube-belay session has ended (sessions last at most 24 hours). Nothing was sent to the cluster. Ask the user to restart `kube-belay serve`; the kubeconfig path stays the same."
@@ -200,6 +206,19 @@ func RestWarning(id string) string {
 // its dry run changed nothing.
 func NoChangeWarning(id string) string {
 	return fmt.Sprintf("kube-belay: request %s changes nothing (the dry run stored the same object), so it passed without asking", id)
+}
+
+// SecretValuesRemoved goes with every answer on Secrets that is not a read
+// a person approved: the values were taken out of it.
+func SecretValuesRemoved() string {
+	return "kube-belay: Secret values were removed from this answer (data keys kept with empty values, annotation values emptied). The stored Secret is not changed by this; reading its values needs a yes from your user."
+}
+
+// SecretAnswerWithheld is the text when an answer on Secrets could not be
+// checked for values.
+func SecretAnswerWithheld(why string) string {
+	return fmt.Sprintf("kube-belay: the API server's answer to this request on a Secret could hold Secret values that kube-belay cannot remove (%s), so it was not passed on. "+
+		"The request itself reached the API server: if it was a change, it may have been made. Check with `kubectl get secrets` (names only); do not try to read the values another way.", consequence.SafeText(why, 120))
 }
 
 // ObserveWarning goes with every write in observe mode.

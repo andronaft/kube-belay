@@ -248,6 +248,12 @@ func (s *Simulator) url(path, rawQuery string) string {
 	return u.String()
 }
 
+// Get reads an object with the person's credentials (path unescaped, as
+// in a Request). It returns the HTTP status; the object is nil unless 2xx.
+func (s *Simulator) Get(ctx context.Context, path string) (map[string]any, int, error) {
+	return s.get(ctx, path)
+}
+
 func (s *Simulator) get(ctx context.Context, path string) (map[string]any, int, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.url(path, ""), nil)
 	if err != nil {

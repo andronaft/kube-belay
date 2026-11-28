@@ -805,6 +805,7 @@ func TestNoopWritePasses(t *testing.T) {
 // connection pass, unless one has a high or critical finding.
 func TestRestOfTheCommand(t *testing.T) {
 	h := newHarness(t, "", 5*time.Second)
+	h.fake.quiet = true // the fake's dry-run warning is a KB153 (warn) finding, which [r] never covers
 	ch := h.async("PATCH", cmPath, `{"data":{"k":"one"}}`)
 	a := h.next()
 	if !approve.RestAllowed(a) {
@@ -817,8 +818,25 @@ func TestRestOfTheCommand(t *testing.T) {
 	if r := h.do("PATCH", cmPath, `{"data":{"k":"two"}}`, nil); r.code != 200 || h.q.Len() != 0 {
 		t.Fatalf("the rest was asked again: %d queue %d", r.code, h.q.Len())
 	}
-	// A delete of a Secret has KB133 (warn): covered. A different client
-	// connection is not.
+	// A delete is never covered (R2-H1 of the round-2 review), nor a
+	// write with a warn finding, nor a different client connection.
+	h.fake.mu.Lock()
+	h.fake.put("/api/v1/namespaces/default/configmaps/gone", map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "gone", "namespace": "default"}})
+	h.fake.mu.Unlock()
+	ch = h.async("DELETE", "/api/v1/namespaces/default/configmaps/gone", "")
+	a = h.next()
+	h.q.Answer(a, approve.Verdict{Action: policy.Deny})
+	wait(t, ch)
+	h.fake.mu.Lock()
+	h.fake.quiet = false
+	h.fake.mu.Unlock()
+	ch = h.async("PATCH", cmPath, `{"data":{"k":"warned"}}`)
+	a = h.next()
+	h.q.Answer(a, approve.Verdict{Action: policy.Deny})
+	wait(t, ch)
+	h.fake.mu.Lock()
+	h.fake.quiet = true
+	h.fake.mu.Unlock()
 	other := &http.Client{Transport: h.client.Transport.(*http.Transport).Clone()}
 	h2 := *h
 	h2.client = other
