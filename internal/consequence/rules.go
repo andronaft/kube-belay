@@ -61,7 +61,7 @@ type RuleInfo struct {
 	Description string
 }
 
-// Rules lists every rule kube-belay v0.1 ships. Each has tests.
+// Rules lists every rule kube-belay ships. Each has tests.
 var Rules = []RuleInfo{
 	{"KB101", "delete-namespace", Critical, "Deleting a Namespace deletes everything in it; the finding counts the objects by kind."},
 	{"KB102", "delete-data", Critical, "A PVC or PV is deleted (directly or with its owner or namespace) and its volume has reclaim policy Delete: the data is destroyed."},
@@ -78,7 +78,8 @@ var Rules = []RuleInfo{
 	{"KB114", "scale-down", High, "Replicas go to 0, or drop by half or more, on the object or through /scale."},
 	{"KB115", "recreate-rollout", High, "The pod template changes on a Deployment with strategy Recreate: all pods stop before new ones start."},
 	{"KB116", "rolling-restart", Info, "The pod template changes: a rolling restart of the workload's pods (image changes are named)."},
-	{"KB131", "rbac-escalation", Critical, "A binding grants a powerful role (cluster-admin, admin, edit, or any role whose rules are dangerous) or binds a broad group (system:authenticated, system:serviceaccounts, system:unauthenticated); or a Role or ClusterRole gains dangerous rules (*, escalate, bind, impersonate, pods/exec, serviceaccounts/token, nodes/proxy, CSR approval, webhook configurations, nonResourceURLs *) or an aggregate-to-admin/edit/view label. Reading Secrets is reported as high."},
+	{"KB131", "rbac-escalation", Critical, "A binding grants a powerful role (cluster-admin, admin, edit, or any role whose rules are dangerous) or binds a broad group (system:authenticated, system:serviceaccounts, system:unauthenticated); or a Role or ClusterRole gains dangerous rules (*, escalate, bind, impersonate, pods/exec or attach (create or get), pods/ephemeralcontainers, serviceaccounts/token, nodes/proxy, CSR approval, webhook configurations, nonResourceURLs *) or an aggregate-to-admin/edit/view label. Reading Secrets, creating pods or workloads (they run as any service account of the namespace) and changing nodes are reported as high."},
+	{"KB141", "privileged-pod", High, "A Pod, or the pod template of a workload, reaches past its container: privileged, hostPID, hostNetwork or hostIPC, a hostPath volume, or a dangerous added capability (SYS_ADMIN, NET_ADMIN, SYS_PTRACE, ALL …). On an update it fires when such a template changes."},
 	{"KB133", "secret-change", Warn, "A Secret is created, changed or deleted; keys are named, values are never shown."},
 	{"KB151", "server-rejected", Info, "The API server refuses the write in a dry run; the real write would fail the same way, so nothing is sent."},
 	{"KB152", "consequence-unknown", Critical, "kube-belay could not simulate the write (a webhook without dry-run support, a timeout, a server error, an aggregated API whose dry run is not trusted). Critical when the write could have a critical consequence (any delete, RBAC), high otherwise; the rules it could not check count as found for the policy."},
@@ -91,7 +92,6 @@ var Planned = []RuleInfo{
 	{"KB118", "removes-container-or-port", Warn, "A container, or a named port a Service targets, is removed."},
 	{"KB132", "guardrail-change", Critical, "Webhook configurations, admission policies, Pod Security labels or NetworkPolicies are changed or removed."},
 	{"KB134", "node-change", High, "A node is deleted, cordoned or tainted."},
-	{"KB141", "privileged-pod", High, "A pod spec is privileged, uses hostPath, hostPID or hostNetwork, or adds capabilities."},
 }
 
 // Lookup returns a rule by id.
@@ -387,6 +387,9 @@ func (c *checker) updates() {
 		return
 	}
 	kind := kobj.Kind(after)
+	if c.in.Req.Subresource == "" {
+		c.privileged(before, after)
+	}
 	if c.in.Req.Subresource == "scale" {
 		c.scale(before, after, kobj.Str(before, "kind"))
 		return
@@ -493,6 +496,90 @@ func selector(o map[string]any) string {
 	return strings.Join(parts, ",")
 }
 
+// ---- privileged pods (KB141) ---------------------------------------------------
+
+// dangerousCaps are added capabilities that reach the node.
+var dangerousCaps = map[string]bool{
+	"ALL": true, "SYS_ADMIN": true, "NET_ADMIN": true, "SYS_PTRACE": true, "SYS_MODULE": true, "SYS_RAWIO": true,
+	"DAC_READ_SEARCH": true, "DAC_OVERRIDE": true, "BPF": true, "PERFMON": true, "SYS_BOOT": true, "SYS_TIME": true,
+	"MKNOD": true, "NET_RAW": true, "SYS_CHROOT": true, "SETFCAP": true,
+}
+
+// PodSpecOf returns the pod spec of a Pod or of a workload's template (nil
+// for other kinds).
+func PodSpecOf(obj map[string]any) map[string]any {
+	switch kobj.Kind(obj) {
+	case "ReplicationController":
+		return kobj.Map(obj, "spec", "template", "spec")
+	case "PodTemplate":
+		return kobj.Map(obj, "template", "spec")
+	}
+	if path := podSpecPath(kobj.Kind(obj)); path != nil {
+		return kobj.Map(obj, path...)
+	}
+	return nil
+}
+
+// PodRisks lists what a pod spec does past its container, in words.
+func PodRisks(spec map[string]any) []string {
+	if spec == nil {
+		return nil
+	}
+	var out []string
+	for _, f := range []string{"hostPID", "hostNetwork", "hostIPC"} {
+		if kobj.Get(spec, f) == true {
+			out = append(out, f)
+		}
+	}
+	for _, list := range []string{"initContainers", "containers", "ephemeralContainers"} {
+		for _, ct := range kobj.Slice(spec, list) {
+			name := safeText(kobj.Str(ct, "name"), 63)
+			if kobj.Get(ct, "securityContext", "privileged") == true {
+				out = append(out, "container "+name+" is privileged")
+			}
+			var caps []string
+			for _, x := range kobj.Slice(ct, "securityContext", "capabilities", "add") {
+				cp := strings.TrimPrefix(strings.ToUpper(fmt.Sprint(x)), "CAP_")
+				if dangerousCaps[cp] {
+					caps = append(caps, cp)
+				}
+			}
+			if len(caps) > 0 {
+				out = append(out, "container "+name+" adds "+strings.Join(caps, ","))
+			}
+		}
+	}
+	for _, v := range kobj.Slice(spec, "volumes") {
+		if p := kobj.Str(v, "hostPath", "path"); p != "" {
+			out = append(out, "hostPath "+safeText(p, 100))
+		}
+	}
+	return out
+}
+
+// privileged is KB141: a Pod or pod template that reaches the node. On an
+// update it fires when the template of such a spec changes (new code runs
+// with the same access).
+func (c *checker) privileged(before, after map[string]any) {
+	risks := PodRisks(PodSpecOf(after))
+	if len(risks) == 0 {
+		return
+	}
+	if before != nil {
+		bs, as := PodSpecOf(before), PodSpecOf(after)
+		var ch []Change
+		walk(as, bs, "", &ch)
+		if len(ch) == 0 && strings.Join(PodRisks(bs), ";") == strings.Join(risks, ";") {
+			return // the pod spec is not touched
+		}
+	}
+	what := "creates"
+	if before != nil {
+		what = "changes"
+	}
+	c.add("KB141", "%s %s whose pods reach the node: %s", what, safeText(c.in.Req.Target(), 120), strings.Join(risks, "; "))
+}
+
 // ---- security --------------------------------------------------------------
 
 // powerfulRoles are built-in ClusterRoles that are dangerous to hand out.
@@ -556,8 +643,19 @@ func dangers(role map[string]any) []danger {
 				out = append(out, danger{"verb " + v, Critical})
 			}
 		}
-		if verb("create") && on("pods/exec", "pods/attach") {
+		// WebSocket exec is authorised with get on clusters before 1.31
+		// (and where AuthorizePodWebsocketUpgradeCreatePermission is off).
+		if verb("create", "get") && on("pods/exec", "pods/attach") {
 			out = append(out, danger{"running commands in pods (pods/exec)", Critical})
+		}
+		if verb("update", "patch") && on("pods/ephemeralcontainers") {
+			out = append(out, danger{"adding debug containers to pods (pods/ephemeralcontainers, as powerful as exec)", Critical})
+		}
+		if verb("create", "update", "patch") && on("pods", "deployments", "replicasets", "statefulsets", "daemonsets", "jobs", "cronjobs", "replicationcontrollers") && !contains(res, "*") {
+			out = append(out, danger{"creating or changing pods and workloads (they run as any service account of the namespace, with its token)", High})
+		}
+		if verb("update", "patch") && on("nodes") && !contains(res, "*") {
+			out = append(out, danger{"changing nodes (labels and taints steer where pods run)", High})
 		}
 		if verb("create") && on("serviceaccounts/token") {
 			out = append(out, danger{"minting service account tokens", Critical})
