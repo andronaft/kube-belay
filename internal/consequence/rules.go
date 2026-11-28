@@ -265,7 +265,12 @@ func (c *checker) rejected() {
 		return
 	}
 	for _, cause := range rej.Status.Details.Causes {
-		if !strings.Contains(strings.ToLower(cause.Message), "immutable") {
+		m := strings.ToLower(cause.Message)
+		if strings.Contains(m, "updates to statefulset spec for fields other than") {
+			c.add("KB112", "only replicas, template, updateStrategy and a few other fields of %s can be changed (volumeClaimTemplates, serviceName and selector cannot)", r.Target())
+			continue
+		}
+		if !strings.Contains(m, "immutable") {
 			continue
 		}
 		if cause.Field == "spec.selector" && workloads[r.Resource] {

@@ -1,0 +1,74 @@
+# belay.yaml: an example policy for kube-belay.
+#
+# kube-belay looks for ./belay.yaml, then ~/.config/kube-belay/belay.yaml,
+# then uses its built-in defaults (`kube-belay policy check --print-default`).
+# Check a file with `kube-belay policy check belay.yaml`.
+#
+# How rules work:
+# - Every rule whose `match` (and `when`, if any) fits the request applies.
+# - The strictest action among them wins: deny > ask > allow. Order does not
+#   matter, so an `allow` for dev can never switch off a `deny` below.
+# - When no rule fits, the class default from `defaults` applies.
+# - Unknown keys are errors, so a typo never silently weakens the policy.
+apiVersion: kube-belay.dev/v1alpha1
+kind: Policy
+
+# Used when no rule matches. Left-out keys keep the built-in value shown here.
+defaults:
+  read: allow            # get, list, watch (not Secrets)
+  sensitiveRead: ask     # get, list, watch of Secrets: values would go to the agent
+  write: ask             # create, update, patch, delete: dry run, explain, wait for you
+  connect: ask           # exec, attach, port-forward, proxy, debug containers
+  credential: deny       # service account tokens, certificate signing requests
+  impersonation: deny    # --as, --as-group
+  unknown: ask
+
+# How long a request waits for your answer before the agent is told it is
+# held. Claude Code's Bash tool gives a command 2 minutes by default.
+holdTimeout: 100s
+# Time budget for working out what a delete takes with it.
+blastBudget: 2s
+
+consequences:
+  # disable: [KB116]          # turn off a consequence rule
+  thresholds:
+    KB106: 10                 # "big delete" above this many objects
+    KB114: 50                 # "scale-down" when replicas drop by this percent or more
+
+rules:
+  # Local kind clusters: let ordinary writes through without asking...
+  - name: kind-writes-pass
+    match:
+      contexts: ["kind-*"]
+      classes: [write]
+    action: allow
+
+  # ...but anything with a critical consequence still asks there.
+  - name: critical-findings-ask
+    when: {severityAtLeast: critical}
+    action: ask
+
+  # Never let the agent delete a namespace with data in it, anywhere.
+  - name: no-data-loss
+    when: {findings: [KB102]}
+    action: deny
+    message: "This would delete a volume with data. Ask the user to do it themselves."
+
+  # Production contexts: read-only for the agent, except through a person.
+  - name: prod-writes-ask
+    match: {contexts: ["*prod*"], classes: [write, connect]}
+    action: ask
+
+  - name: no-secret-reads-in-prod
+    match: {contexts: ["*prod*"], resources: [secrets]}
+    action: deny
+    message: "Secrets in production are off limits for the agent."
+
+  - name: kube-system-is-read-only
+    match: {namespaces: [kube-system], classes: [write, connect]}
+    action: deny
+
+  - name: huge-deletes-deny
+    when: {deletes: {moreThan: 50}}
+    action: deny
+    message: "This deletes more than 50 objects. Do it in smaller steps, with the user."

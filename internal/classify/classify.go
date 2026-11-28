@@ -188,12 +188,16 @@ func parsePath(req *Request, q url.Values) {
 		rest = rest[1:]
 	}
 	// namespaces/<ns>/<resource>/... except the namespace object itself.
-	if len(rest) >= 3 && rest[0] == "namespaces" {
+	nsSub := len(rest) == 3 && rest[0] == "namespaces" && (rest[2] == "status" || rest[2] == "finalize")
+	if len(rest) >= 3 && rest[0] == "namespaces" && !nsSub {
 		req.Namespace = rest[1]
 		rest = rest[2:]
 	} else if len(rest) >= 2 && rest[0] == "namespaces" {
-		req.Name = rest[1] // the Namespace object
+		req.Name = rest[1] // the Namespace object, or its status/finalize
 		req.Resource = "namespaces"
+		if nsSub {
+			req.Subresource = rest[2]
+		}
 		rest = rest[2:]
 		req.IsResource = true
 		setVerb(req, q)
