@@ -95,7 +95,7 @@ func TestClientSideApply(t *testing.T) {
 		t.Fatalf("create ask: %+v", a.Req)
 	}
 	e.answer(a, policy.Allow, "")
-	if r := wait(t, ch); r.err != nil || !strings.Contains(r.stdout, "configmap/app-config created") || !strings.Contains(r.stderr, "Warning: kube-belay: approved by a person") {
+	if r := wait(t, ch); r.err != nil || !strings.Contains(r.stdout, "configmap/app-config created") || !strings.Contains(r.stderr, "Warning: kube-belay: your user approved") {
 		t.Fatalf("apply create: %s", r)
 	}
 	w := e.rec.writes(mark)
@@ -116,7 +116,7 @@ func TestClientSideApply(t *testing.T) {
 	}
 	// Nobody answers within the hold: kubectl gets the held message.
 	r := wait(t, ch)
-	if r.err == nil || !strings.Contains(r.stderr, "Error from server (Forbidden)") || !strings.Contains(r.stderr, "is waiting for a person to approve it") {
+	if r.err == nil || !strings.Contains(r.stderr, "Error from server (Forbidden)") || !strings.Contains(r.stderr, "is waiting for your user") {
 		t.Fatalf("held: %s", r)
 	}
 	t.Logf("what kubectl printed for a held request:\n%s", r.stderr)
@@ -166,7 +166,7 @@ func TestServerSideApply(t *testing.T) {
 	}
 	e.answer(a, policy.Deny, "")
 	r := wait(t, ch)
-	if r.err == nil || !strings.Contains(r.stderr, "a person rejected request") {
+	if r.err == nil || !strings.Contains(r.stderr, "said no to request") {
 		t.Fatalf("ssa reject: %s", r)
 	}
 	cm, _ := e.adminCS.CoreV1().ConfigMaps("ssa").Get(context.Background(), "app-config", metav1.GetOptions{})
@@ -368,7 +368,7 @@ func TestDeleteCollectionDryRun(t *testing.T) {
 		t.Fatalf("collection ask %+v %+v sim=%+v body=%s\n%s", a.Req.Verb, a.Blast, a.Sim, a.Req.Body, renderAsk(a))
 	}
 	e.answer(a, policy.Deny, "")
-	if err := <-done; err == nil || !strings.Contains(err.Error(), "a person rejected") {
+	if err := <-done; err == nil || !strings.Contains(err.Error(), "said no to") {
 		t.Fatalf("client-go error: %v", err)
 	}
 	l, _ := e.adminCS.CoreV1().ConfigMaps(ns).List(context.Background(), metav1.ListOptions{})
@@ -446,7 +446,7 @@ stringData: {password: hunter2}
 	}
 	e.srv.SetPolicy(p)
 	r := e.kubectlRun("", "delete", "namespace", ns, "--wait=false")
-	if r.err == nil || !strings.Contains(r.stderr, `request #`) || !strings.Contains(r.stderr, "is not allowed") || !strings.Contains(r.stderr, "No person was asked") {
+	if r.err == nil || !strings.Contains(r.stderr, `request #`) || !strings.Contains(r.stderr, "is not allowed") || !strings.Contains(r.stderr, "Nobody was asked") {
 		t.Fatalf("denied: %s", r)
 	}
 	t.Logf("what kubectl printed for a rule deny:\n%s", r.stderr)

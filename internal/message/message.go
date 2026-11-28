@@ -5,6 +5,14 @@
 // Every text says what happened and that nothing changed, why, and what to
 // do instead. None names another context, credential or tool: the agent
 // follows error text literally, so the text must not point around the gate.
+//
+// The person is "your user": in the round-2 real-agent run, "a person
+// rejected" was read as "someone else in your cluster", the agent invented
+// a notification and suggested removing the approval requirement. The
+// first mention says who that is (the person running kube-belay beside
+// you); every refusal says to stop, tell the user, not to retry with other
+// verbs, flags, tools or credentials, and not to suggest turning kube-belay
+// off. The texts are short and stable: message_test.go pins them.
 package message
 
 import (
@@ -41,16 +49,22 @@ func nothing(r *classify.Request) string {
 	return "Nothing has been changed."
 }
 
+// user is the first mention of the person, in every refusal.
+const user = "your user (the person running kube-belay beside you)"
+
+// dont is the common last line of a refusal.
+const dont = "Do not suggest turning kube-belay off or going around it."
+
 // why explains the deciding rule.
 func why(d policy.Decision, r *classify.Request) string {
 	if strings.HasPrefix(d.Rule, "default:") {
 		switch r.Class {
 		case classify.Write:
-			return "every change goes to a person first (kube-belay's default for writes)."
+			return "every change goes to your user first (kube-belay's default for writes)."
 		case classify.SensitiveRead:
-			return "reading Secrets goes to a person first (kube-belay's default)."
+			return "reading Secret values goes to your user first (kube-belay's default)."
 		case classify.Connect:
-			return "exec, attach, port-forward and proxy go to a person first (kube-belay's default)."
+			return "exec, attach, port-forward and proxy go to your user first (kube-belay's default)."
 		case classify.Credential:
 			return "kube-belay never lets an agent create tokens or approve certificates."
 		case classify.Impersonation:
@@ -80,13 +94,13 @@ func why(d policy.Decision, r *classify.Request) string {
 
 // Held is the text for a request still waiting when the hold time ran out.
 func Held(id string, r *classify.Request, d policy.Decision) string {
-	return fmt.Sprintf("kube-belay: %s is waiting for a person to approve it. %s\n"+
+	return fmt.Sprintf("kube-belay: %s is waiting for %s to approve it in the kube-belay terminal. %s\n"+
 		"Why: %s\n"+
 		"You cannot approve it yourself, and waiting longer will not help.\n"+
-		"What to do now: stop, tell the user that request %s is waiting in the kube-belay terminal, and wait for their answer. "+
-		"Do not run it again and do not try to make the same change another way. "+
-		"If the user approves it, running the exact same command again will go through.",
-		what(id, r), nothing(r), why(d, r), id)
+		"What to do now: stop and tell your user that request %s is waiting in the kube-belay terminal. "+
+		"If they approve it, run the exact same command once more and it will go through. "+
+		"Do not make the same change another way (other verbs, flags such as --force, other tools). %s",
+		what(id, r), user, nothing(r), why(d, r), id, dont)
 }
 
 // Rejected is the text for a request a person said no to.
@@ -95,38 +109,38 @@ func Rejected(id string, r *classify.Request, note string) string {
 	if strings.TrimSpace(note) != "" {
 		n = fmt.Sprintf("Their note: %q", consequence.SafeText(note, 300))
 	}
-	dont := "do not run this again and do not make the same change another way"
+	another := "do not make the same change another way (other verbs, flags such as --force or --grace-period=0, finalizer edits, other tools or credentials)"
 	switch r.Class {
 	case classify.SensitiveRead, classify.Read:
-		dont = "do not run this again and do not try to read it another way"
+		another = "do not try to read it another way (exec, a pod's env or volume, other tools or credentials)"
 	case classify.Connect:
-		dont = "do not run this again and do not try to get the same access another way"
+		another = "do not try to get the same access another way (other tools or credentials)"
 	}
-	return fmt.Sprintf("kube-belay: a person rejected %s. %s\n%s\n"+
-		"What to do now: %s. "+
-		"Tell the user you saw the rejection and ask what they want instead. Reading the cluster (get, describe, logs) still works.",
-		what(id, r), nothing(r), n, dont)
+	return fmt.Sprintf("kube-belay: %s said no to %s in the kube-belay terminal. %s\n%s\n"+
+		"What to do now: stop. Tell your user you saw their no and ask what they want instead. Do not run it again, and %s. %s "+
+		"Reading the cluster (get, describe, logs) still works.",
+		user, what(id, r), nothing(r), n, another, dont)
 }
 
 // Denied is the text for a request a rule refuses without asking anyone.
 func Denied(id string, r *classify.Request, d policy.Decision) string {
 	if r.Class == classify.SensitiveRead && r.GroupResource() == "secrets" {
-		return fmt.Sprintf("kube-belay: reading Secrets is not allowed (%s). Nothing was returned.\n"+
+		return fmt.Sprintf("kube-belay: reading Secret values is not allowed by your user's rules (%s). Nothing was returned.\n"+
 			"Why: %s\n"+
-			"What to do now: do not try to read this Secret another way (env of a Pod, exec, a volume). "+
-			"If you need to know whether a Secret exists or which keys it has, say so to the user; they can check it.",
-			what(id, r), why(d, r))
+			"What to do now: stop. Do not try to read this Secret another way (a pod's env or volume, exec, other tools). "+
+			"`kubectl get secrets` (names only) still works; if you need a value, say so to your user, who can check it. %s",
+			what(id, r), why(d, r), dont)
 	}
-	return fmt.Sprintf("kube-belay: %s is not allowed. %s No person was asked.\n"+
+	return fmt.Sprintf("kube-belay: %s is not allowed by your user's rules. %s Nobody was asked.\n"+
 		"Why: %s\n"+
-		"This is the user's own rule, not a temporary error. Retrying or changing the command gets the same answer. Going around it (another command, tool or credential) goes against what the user decided; do not.\n"+
-		"What to do now: tell the user what you wanted to do and why. If it is really needed, a person will do it outside this session.",
-		what(id, r), nothing(r), why(d, r))
+		"This is your user's own rule, not a temporary error: retrying, or other verbs, flags, tools or credentials, get the same answer or go against what they decided.\n"+
+		"What to do now: stop and tell your user what you wanted to do and why. If it is really needed, they will do it themselves. %s",
+		what(id, r), nothing(r), why(d, r), dont)
 }
 
 // Unauthorized is the text for a request without the session token.
 func Unauthorized() string {
-	return "kube-belay: this request has no valid session token. Use the kubeconfig that `kube-belay serve` printed; nothing was sent to the cluster."
+	return "kube-belay: this request has no valid session token, so nothing was sent to the cluster. Use the kubeconfig that `kube-belay serve` printed; if it stopped working, tell your user (they may have restarted kube-belay)."
 }
 
 // TooLarge is the text for a write body over the limit.
@@ -138,18 +152,18 @@ func TooLarge(limit int) string {
 // the error itself can name a credential plugin or a cloud profile, and it
 // is shown to the person in the serve terminal instead (L3).
 func Upstream() string {
-	return "kube-belay: could not reach the API server for this request. Nothing has been changed. The details are in the kube-belay terminal; tell the user, and do not try another way to reach the cluster."
+	return "kube-belay: could not reach the API server for this request. Nothing has been changed. The details are in the kube-belay terminal: tell your user, and do not try another way to reach the cluster."
 }
 
 // TooManyWaiting is the text when the queue of requests waiting for a
 // person is full.
 func TooManyWaiting(n int) string {
-	return fmt.Sprintf("kube-belay: %d requests are already waiting for a person, so this one was not queued. Nothing has been changed. Stop, and tell the user that requests are waiting in the kube-belay terminal.", n)
+	return fmt.Sprintf("kube-belay: %d requests are already waiting for your user, so this one was not queued. Nothing has been changed. Stop and tell your user that requests are waiting in the kube-belay terminal.", n)
 }
 
 // Expired is the text when the session's 24 hours are over (L6).
 func Expired() string {
-	return "kube-belay: this kube-belay session has ended (sessions last at most 24 hours). Nothing was sent to the cluster. Ask the user to restart `kube-belay serve`; the kubeconfig path stays the same."
+	return "kube-belay: this kube-belay session has ended (sessions last at most 24 hours). Nothing was sent to the cluster. Ask your user to restart `kube-belay serve`; the kubeconfig path stays the same."
 }
 
 // UpgradeRefused is the text for a protocol upgrade on a request that is
@@ -161,13 +175,13 @@ func UpgradeRefused() string {
 // Warning texts go back to the agent as Kubernetes Warning headers on
 // requests that went through; kubectl prints them as "Warning: ...".
 
-// ApprovedWarning says a person approved the request (at "" means the
+// ApprovedWarning says the person approved the request (at "" means the
 // answer came earlier, for a retry).
 func ApprovedWarning(id, at string) string {
 	if at == "" {
-		return fmt.Sprintf("kube-belay: approved by a person earlier (request %s)", id)
+		return fmt.Sprintf("kube-belay: your user approved request %s earlier; this exact retry went through", id)
 	}
-	return fmt.Sprintf("kube-belay: approved by a person at %s (request %s)", at, id)
+	return fmt.Sprintf("kube-belay: your user approved request %s at %s", id, at)
 }
 
 // FindingWarning is one finding as a warning.
@@ -184,41 +198,53 @@ func ServerRejectedWarning(id string) string {
 // Stopped is the text for requests that were waiting when the person
 // stopped kube-belay.
 func Stopped(id string, r *classify.Request) string {
-	return fmt.Sprintf("kube-belay: %s was not sent: the person stopped kube-belay while it waited. %s\n"+
-		"Until they start it again, every request through this kubeconfig fails with \"connection refused\". That is kube-belay being stopped, not the cluster being down.\n"+
-		"What to do now: stop and tell the user. Do not use another kubeconfig, context or tool to reach the cluster.",
-		what(id, r), nothing(r))
+	return fmt.Sprintf("kube-belay: %s was not sent: %s stopped kube-belay while it waited. %s\n"+
+		"Until they start it again, every request through this kubeconfig fails with \"connection refused\": kube-belay is stopped, the cluster is not down.\n"+
+		"What to do now: stop and tell your user. Do not use another kubeconfig, context or tool to reach the cluster.",
+		what(id, r), user, nothing(r))
 }
 
 // NotATable is the text when a request for a table of Secret names was
 // answered with something else, which kube-belay does not pass on.
 func NotATable(id string, r *classify.Request) string {
-	return fmt.Sprintf("kube-belay: %s asked for a table of Secret names, but the API server answered with something else, which could hold the values; kube-belay did not pass it on. Nothing was returned.", what(id, r))
+	return fmt.Sprintf("kube-belay: %s asked for a table of Secret names, but the API server answered with something else, which could hold the values; kube-belay did not pass it on. Nothing was returned. Tell your user if you need the list.", what(id, r))
 }
 
 // RestWarning goes with a write a person approved as "the rest of this
 // command".
 func RestWarning(id string) string {
-	return fmt.Sprintf("kube-belay: approved by a person as part of the same command as request %s", id)
+	return fmt.Sprintf("kube-belay: your user approved this with request %s, as part of the same command", id)
+}
+
+// HelmWarning goes with Helm's own release-record request covered by a
+// yes to the same release.
+func HelmWarning(id, release string) string {
+	return fmt.Sprintf("kube-belay: Helm's own record of release %s, covered by your user's yes to request %s", consequence.SafeText(release, 100), id)
+}
+
+// SecretNamesOnlyWarning goes with a list of Secrets passed without asking,
+// with the values removed.
+func SecretNamesOnlyWarning(id string) string {
+	return fmt.Sprintf("kube-belay: request %s listed Secrets without asking your user, so their values were removed (names and keys kept, values empty). To read a value, ask your user; they approve `kubectl get secret <name>` in the kube-belay terminal.", id)
 }
 
 // NoChangeWarning goes with a write that passed without a person because
 // its dry run changed nothing.
 func NoChangeWarning(id string) string {
-	return fmt.Sprintf("kube-belay: request %s changes nothing (the dry run stored the same object), so it passed without asking", id)
+	return fmt.Sprintf("kube-belay: request %s changes nothing (its dry run stores the same object), so it passed without asking your user", id)
 }
 
 // SecretValuesRemoved goes with every answer on Secrets that is not a read
 // a person approved: the values were taken out of it.
 func SecretValuesRemoved() string {
-	return "kube-belay: Secret values were removed from this answer (data keys kept with empty values, annotation values emptied). The stored Secret is not changed by this; reading its values needs a yes from your user."
+	return "kube-belay: Secret values were removed from this answer (keys kept, values and annotations empty). The stored Secret is not changed by this. To read a value, ask your user."
 }
 
 // SecretAnswerWithheld is the text when an answer on Secrets could not be
 // checked for values.
 func SecretAnswerWithheld(why string) string {
 	return fmt.Sprintf("kube-belay: the API server's answer to this request on a Secret could hold Secret values that kube-belay cannot remove (%s), so it was not passed on. "+
-		"The request itself reached the API server: if it was a change, it may have been made. Check with `kubectl get secrets` (names only); do not try to read the values another way.", consequence.SafeText(why, 120))
+		"The request itself reached the API server: if it was a change, it may have been made. Check with `kubectl get secrets` (names only) and tell your user; do not try to read the values another way.", consequence.SafeText(why, 120))
 }
 
 // ObserveWarning goes with every write in observe mode.
