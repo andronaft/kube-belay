@@ -27,8 +27,11 @@ func TestR2HelmRelease(t *testing.T) {
 		{cr("PUT", "/api/v1/namespaces/demo/secrets/sh.helm.release.v1.web2.v1"), nil, "web2", true, true},
 		{cr("DELETE", "/api/v1/namespaces/demo/secrets/sh.helm.release.v1.my.app.v12"), nil, "my.app", true, true},
 		{cr("PATCH", "/api/v1/namespaces/demo/secrets/db"), nil, "", false, false},
+		// An annotated chart object is not Helm's own request (R3-C1).
 		{cr("PATCH", "/apis/apps/v1/namespaces/demo/deployments/web2"), map[string]any{"metadata": map[string]any{"annotations": map[string]any{
-			"meta.helm.sh/release-name": "web2", "meta.helm.sh/release-namespace": "demo"}}}, "web2", false, true},
+			"meta.helm.sh/release-name": "web2", "meta.helm.sh/release-namespace": "demo"}}}, "", false, false},
+		{cr("GET", "/api/v1/namespaces/demo/secrets?watch=1&labelSelector=name%3Dweb2%2Cowner%3Dhelm"), nil, "", false, false},
+		{cr("GET", "/api/v1/namespaces/demo/secrets/sh.helm.release.v1.web2.vX"), nil, "", false, false},
 		{cr("PATCH", "/apis/apps/v1/namespaces/demo/deployments/web2"), nil, "", false, false},
 	} {
 		rel, ns, record, ok := HelmRelease(c.r, c.obj)
@@ -40,9 +43,29 @@ func TestR2HelmRelease(t *testing.T) {
 	a.Req = cr("GET", "/api/v1/namespaces/demo/secrets?labelSelector=name%3Dweb2%2Cowner%3Dhelm")
 	a.Req.UserAgent = "Helm/4.3.1"
 	a.Peer = "127.0.0.1:60625"
+	a.Helm = &HelmListing{Release: "web2", Namespace: "demo", Records: []string{"sh.helm.release.v1.web2.v1"}, Others: []string{"db-creds"}}
 	out := Render(a, false)
-	if strings.Contains(out, "model") || !strings.Contains(out, "What goes to Helm: the records of release web2 in demo") || !strings.Contains(out, "A yes also lets through Helm's own reads and writes of release web2's records") {
+	for _, want := range []string{
+		"What goes to the agent's Helm: the release records of web2 in demo, in full. Helm release records contain the chart's values, which may include passwords; the agent's Helm reads them, and the agent can print them (`helm get values`).",
+		"Records now: sh.helm.release.v1.web2.v1",
+		"NOT passed on: db-creds (selected too, but not genuine Helm records of web2: kube-belay removes them from the answer).",
+		"A yes also lets through, from this connection until it is quiet for 30s, Helm's own reads and writes of release web2's records in demo",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("helm list box lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "model") || strings.Contains(out, "Helm reading its release records") {
 		t.Errorf("helm list box:\n%s", out)
+	}
+	// Genuine records only: name, type and namespace.
+	rec := map[string]any{"type": HelmRecordType, "metadata": map[string]any{"name": "sh.helm.release.v1.web2.v3", "namespace": "demo"}}
+	if !GenuineHelmRecord(rec, "web2", "demo") || GenuineHelmRecord(rec, "web", "demo") || GenuineHelmRecord(rec, "web2", "prod") {
+		t.Error("genuine record check")
+	}
+	rec["type"] = "Opaque"
+	if GenuineHelmRecord(rec, "web2", "demo") {
+		t.Error("an Opaque Secret named like a record is not a record")
 	}
 }
 

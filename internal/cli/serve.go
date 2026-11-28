@@ -15,6 +15,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -85,6 +86,14 @@ func Serve(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "kube-belay:", err)
 		return 1
 	}
+	// A policy file found in ~/.config (not named with --policy) is used only
+	// when it weakens nothing: an agent running as the person's OS user can
+	// write that file, and it would be in force at the next start (R3-L5 of
+	// the round-3 review). A weaker file must be named.
+	if msg := unnamedWeakerPolicy(*policyPath, ppath, pol, policy.Target{Context: up.Context, Cluster: up.Server.String()}); msg != "" {
+		fmt.Fprint(stderr, msg)
+		return 1
+	}
 	version, err := serverVersion(up)
 	if err != nil {
 		fmt.Fprintf(stderr, "kube-belay: cannot reach the API server of context %q (%s): %v\n", up.Context, up.Server, err)
@@ -138,7 +147,7 @@ func Serve(args []string, stdout, stderr io.Writer) int {
 		rules = "built-in defaults: reads pass; Secret reads, writes, exec and port-forward wait for you"
 	case *policyPath == "":
 		abs, _ := filepath.Abs(ppath)
-		rules = home(abs) + " (found in ~/.config; --policy builtin uses the built-in defaults)"
+		rules = home(abs) + " (found in ~/.config, used because it weakens nothing; --policy builtin uses the built-in defaults)"
 	default:
 		abs, _ := filepath.Abs(ppath)
 		rules = home(abs)
@@ -247,6 +256,26 @@ func Serve(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "\nkube-belay stopped. The agent's kubeconfig now points at a closed port: its requests fail with \"connection refused\" until you start serve again (the kubeconfig path stays the same, so the agent needs no restart).\nLast log hash: %s\n(later, `kube-belay log verify --expect %s` shows whether anything was cut from the end of this session's log)\n", logw.LastHash(), logw.LastHash())
 	_ = safeOut.Flush()
 	return code
+}
+
+// unnamedWeakerPolicy is the refusal to start (or "") when the policy file
+// was found in ~/.config, not named with --policy, and is weaker than the
+// built-in defaults.
+func unnamedWeakerPolicy(flag, ppath string, pol *policy.Policy, t policy.Target) string {
+	if flag != "" || ppath == "" {
+		return ""
+	}
+	weaker := pol.LetsThrough(t)
+	if len(weaker) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "kube-belay: %s was found but not named with --policy, and it is weaker than the built-in defaults:\n", textsafe.Visible(home(ppath)))
+	for _, w := range weaker {
+		fmt.Fprintf(&b, "  %s\n", textsafe.Visible(w))
+	}
+	fmt.Fprintf(&b, "An agent that runs as your OS user can write that file, so kube-belay uses a weaker file only when you name it.\nIf you wrote it: kube-belay serve --policy %s ...   Otherwise: --policy builtin, and look at the file.\n", textsafe.Visible(home(ppath)))
+	return b.String()
 }
 
 // watchPolicy reads the policy file every few seconds. A change is printed

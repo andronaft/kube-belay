@@ -214,17 +214,26 @@ func TestR2HelmReleaseGrant(t *testing.T) {
 	list := "/api/v1/namespaces/default/secrets"
 	rec := list + "/sh.helm.release.v1.web2.v1"
 	h.fake.mu.Lock()
-	h.fake.put(list, map[string]any{"kind": "SecretList", "apiVersion": "v1", "metadata": map[string]any{}, "items": []any{}})
-	h.fake.put(rec, map[string]any{"kind": "Secret", "apiVersion": "v1", "metadata": map[string]any{"name": "sh.helm.release.v1.web2.v1", "namespace": "default"}, "data": map[string]any{"release": "eA=="}})
+	h.fake.put(rec, map[string]any{"kind": "Secret", "apiVersion": "v1", "type": "helm.sh/release.v1", "metadata": map[string]any{"name": "sh.helm.release.v1.web2.v1", "namespace": "default"}, "data": map[string]any{"release": "eA=="}})
+	// The list holds the record and a Secret labelled like one (R3-C1): only
+	// the record reaches Helm.
+	h.fake.put(list, map[string]any{"kind": "SecretList", "apiVersion": "v1", "metadata": map[string]any{}, "items": []any{
+		clone(h.fake.objs[rec]),
+		map[string]any{"metadata": map[string]any{"name": "db-like", "namespace": "default", "labels": map[string]any{"owner": "helm", "name": "web2"}}, "data": map[string]any{"password": "c2VjcmV0"}},
+	}})
 	h.fake.put(list+"/db", map[string]any{"kind": "Secret", "apiVersion": "v1", "metadata": map[string]any{"name": "db", "namespace": "default"}, "data": map[string]any{"password": "eA=="}})
 	h.fake.mu.Unlock()
 	helmUA := map[string]string{"User-Agent": "Helm/4.3.1", "Accept": "application/json"}
 	ch := make(chan result, 1)
 	go func() { ch <- h.do("GET", list+"?labelSelector=name%3Dweb2%2Cowner%3Dhelm", "", helmUA) }()
 	a := h.next()
+	if a.Helm == nil || strings.Join(a.Helm.Records, ",") != "sh.helm.release.v1.web2.v1" || strings.Join(a.Helm.Others, ",") != "db-like" {
+		t.Errorf("the prompt's listing: %+v", a.Helm)
+	}
 	h.q.Answer(a, approve.Verdict{Action: policy.Allow})
-	if r := wait(t, ch); r.code != 200 {
-		t.Fatalf("list: %d", r.code)
+	if r := wait(t, ch); r.code != 200 || strings.Contains(r.body, "c2VjcmV0") || strings.Contains(r.body, "db-like") || !strings.Contains(r.body, "eA==") ||
+		!strings.Contains(strings.Join(r.warning, " "), "not Helm records of release web2") {
+		t.Fatalf("list: %d %s %v", r.code, r.body, r.warning)
 	}
 	// The record: covered, values kept for Helm on the read, a HELM line.
 	if r := h.do("GET", rec, "", helmUA); r.code != 200 || h.q.Len() != 0 || !strings.Contains(r.body, "eA==") {

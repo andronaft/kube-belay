@@ -257,11 +257,13 @@ func (t *TTY) answer(q *Queue, a *Ask) (stop bool, err error) {
 	case v.By != "":
 		c.Now("  → REJECTED %s: %s", a.ID, v.Note)
 	case v.Action == policy.Allow && v.Rest:
-		c.Now("  → APPROVED %s by you, and up to %d more plain writes in %s from this connection ([r])", a.ID, RestMaxCount, consequence.SafeText(a.Req.Namespace, 63))
+		c.Now("  → APPROVED %s by you, and up to %d more plain creates in %s from this connection ([r])", a.ID, RestMaxCount, consequence.SafeText(a.Req.Namespace, 63))
 	case v.Action == policy.Allow && v.Similar:
 		c.Now("  → APPROVED %s by you, and for 10 minutes: %s", a.ID, SimilarScope(a))
 	case v.Action == policy.Allow:
 		c.Now("  → APPROVED %s by you", a.ID)
+	case v.Pause:
+		c.Now("  → REJECTED %s by you, and the agent is PAUSED for %s: requests that would ask you are refused until then", a.ID, PauseFor)
 	case v.Note != "":
 		c.Now("  → REJECTED %s by you: %q", a.ID, v.Note)
 	default:
@@ -294,13 +296,13 @@ func (t *TTY) askBatch(q *Queue, batch []*Ask) (bool, error) {
 		case 'y', 'Y':
 			n := 0
 			for _, a := range batch {
-				if RestCovers(a.Req, a.Findings) {
+				if RestCovers(a.Req, a.Sim, a.Findings) {
 					q.Answer(a, Verdict{Action: policy.Allow, Rest: true, At: now})
 					c.Now("  → APPROVED %s by you: %s %s", a.ID, a.Req.Action(), consequence.SafeText(a.Req.Target(), 100))
 					n++
 				}
 			}
-			c.Now("  → APPROVED %d of %d by you, and up to %d more plain writes from this connection; the others are asked one by one", n, len(batch), RestMaxCount)
+			c.Now("  → APPROVED %d of %d by you, and up to %d more plain creates from this connection; the others are asked one by one", n, len(batch), RestMaxCount)
 			return true, nil
 		case 'n', 'N':
 			for _, a := range batch {
@@ -371,6 +373,10 @@ func (t *TTY) ask(a *Ask) (Verdict, error) {
 				return Verdict{Action: policy.Deny}, err
 			}
 			return Verdict{Action: policy.Deny, Note: note, At: time.Now()}, nil
+		case 'p', 'P':
+			if a.Flood > 0 {
+				return Verdict{Action: policy.Deny, Pause: true, Note: "paused after many asks", At: time.Now()}, nil
+			}
 		case 'd', 'D':
 			full = true
 		case 3: // Ctrl-C in raw mode: refuse this one and stop kube-belay.
@@ -481,7 +487,7 @@ func (t *TTY) line(prompt string, cancel <-chan struct{}) (string, error) {
 // cover; a batch of only high or critical asks goes one by one.
 func anyRestCovered(batch []*Ask) bool {
 	for _, a := range batch {
-		if RestCovers(a.Req, a.Findings) {
+		if RestCovers(a.Req, a.Sim, a.Findings) {
 			return true
 		}
 	}

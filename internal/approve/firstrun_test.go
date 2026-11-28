@@ -88,6 +88,7 @@ func TestBatchReview(t *testing.T) {
 		a.Req.UserAgent = "kubectl/v1.34.1"
 		a.Peer = "127.0.0.1:5000"
 		a.Findings = fs
+		a.Sim = &simulate.Simulation{After: map[string]any{"kind": "ConfigMap"}} // a new object (server-side apply)
 		q.Submit(a)
 		return a
 	}
@@ -106,7 +107,7 @@ func TestBatchReview(t *testing.T) {
 	if i, j := strings.Index(out, "#2"), strings.Index(out, "#1"); i < 0 || j < 0 || i > j {
 		t.Fatalf("dangerous first:\n%s", out)
 	}
-	if !strings.Contains(out, "1 of them are not plain writes") || !strings.Contains(BatchKeys(batch), "yes to the 2 plain ones") {
+	if !strings.Contains(out, "1 of them are not plain (plain: creates of new ConfigMaps") || !strings.Contains(BatchKeys(batch), "yes to the 2 plain ones") {
 		t.Fatalf("%s\n%s", out, BatchKeys(batch))
 	}
 	_ = b

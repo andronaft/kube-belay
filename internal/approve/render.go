@@ -41,15 +41,15 @@ func Render(a *Ask, full bool) string {
 	if a.Sim != nil {
 		after = a.Sim.After
 	}
-	if note := HelmNote(r, after); note != "" {
+	if note := HelmNote(r, after); note != "" && a.Helm == nil {
 		fmt.Fprintf(&b, "  Helm: %s.\n", note)
 	}
 	switch r.Class {
 	case classify.Write:
 		writeBody(&b, a, full)
 	case classify.SensitiveRead:
-		if rel, ns, _, ok := HelmRelease(r, nil); ok {
-			fmt.Fprintf(&b, "  What goes to Helm: the records of release %s in %s, with the chart's values. Helm reads them itself to install, upgrade or uninstall; `helm get values` would print them.\n", s(rel, 100), s(ns, 63))
+		if h := a.Helm; h != nil {
+			helmBody(&b, h)
 			break
 		}
 		what := "the values of " + s(r.Target(), 120)
@@ -75,10 +75,30 @@ func Render(a *Ask, full bool) string {
 		from += " from " + a.Peer
 	}
 	fmt.Fprintf(&b, "  From: %s\n", from)
-	if rel, ns, _, ok := HelmRelease(r, objOf(a)); ok {
-		fmt.Fprintf(&b, "  (A yes also lets through Helm's own reads and writes of release %s's records in %s from this connection, until it is quiet for %s: not other Secrets, not the chart's objects.)\n", s(rel, 100), s(ns, 63), HelmIdle)
+	if a.Flood > 0 {
+		fmt.Fprintf(&b, "  ▲ This agent has asked you %d times in the last minute. [p] pauses it for %s: every request that would ask you is refused meanwhile, and the agent is told to stop and talk to you.\n", a.Flood, PauseFor)
+	}
+	if h := a.Helm; h != nil {
+		fmt.Fprintf(&b, "  (A yes also lets through, from this connection until it is quiet for %s, Helm's own reads and writes of release %s's records in %s, with their values: never other Secrets, never the chart's objects.)\n", HelmIdle, s(h.Release, 100), s(h.Namespace, 63))
 	}
 	return b.String()
+}
+
+// helmBody says what a read of a release's records hands over.
+func helmBody(b *strings.Builder, h *HelmListing) {
+	s := consequence.SafeText
+	fmt.Fprintf(b, "  What goes to the agent's Helm: the release records of %s in %s, in full. Helm release records contain the chart's values, which may include passwords; the agent's Helm reads them, and the agent can print them (`helm get values`).\n", s(h.Release, 100), s(h.Namespace, 63))
+	switch {
+	case h.Err != nil:
+		fmt.Fprintf(b, "  Which Secrets: kube-belay could not list them (%s); only genuine records of %s (type %s) are passed on.\n", s(h.Err.Error(), 120), s(h.Release, 100), HelmRecordType)
+	case len(h.Records) == 0:
+		b.WriteString("  Records now: none (a new release).\n")
+	default:
+		fmt.Fprintf(b, "  Records now: %s\n", s(strings.Join(h.Records, ", "), 300))
+	}
+	if len(h.Others) > 0 {
+		fmt.Fprintf(b, "  NOT passed on: %s (selected too, but not genuine Helm records of %s: kube-belay removes them from the answer).\n", s(strings.Join(h.Others, ", "), 200), s(h.Release, 100))
+	}
 }
 
 // ShortUA is the client's name and version ("kubectl/v1.34.1"), not the
@@ -88,16 +108,6 @@ func ShortUA(ua string) string {
 		ua = ua[:i]
 	}
 	return consequence.SafeText(ua, 40)
-}
-
-func objOf(a *Ask) map[string]any {
-	if a.Sim == nil {
-		return nil
-	}
-	if a.Sim.After != nil && a.Req.Verb != "delete" {
-		return a.Sim.After
-	}
-	return a.Sim.Before
 }
 
 // Keys is the key line for an ask. It names the request it answers, so a
@@ -116,6 +126,9 @@ func Keys(a *Ask) string {
 	if RestAllowed(a) {
 		k += "  [r] yes to this and the rest"
 	}
+	if a.Flood > 0 {
+		k += "  [p] no, and pause this agent 5 min"
+	}
 	return fmt.Sprintf("  %s %s %s. Approve? %s", a.ID, a.Req.Action(), consequence.SafeText(a.Req.Target(), 70), k)
 }
 
@@ -131,7 +144,7 @@ func KeyHelp(a *Ask, long bool) []string {
 		if long {
 			out = append(out, "[r] also lets through "+RestScope(a))
 		} else {
-			out = append(out, fmt.Sprintf("[r]: this and up to %d more plain writes in %s from this connection", RestMaxCount, consequence.SafeText(a.Req.Namespace, 63)))
+			out = append(out, fmt.Sprintf("[r]: this and up to %d more plain creates in %s from this connection (new ConfigMaps, ServiceAccounts, Events, ClusterIP Services)", RestMaxCount, consequence.SafeText(a.Req.Namespace, 63)))
 		}
 	}
 	return out
@@ -142,13 +155,13 @@ func KeyHelp(a *Ask, long bool) []string {
 // or above high. It covers the ask itself (shown in full) and later plain
 // writes (RestCovers).
 func RestAllowed(a *Ask) bool {
-	return a.Peer != "" && a.Req.Class == classify.Write && a.Req.Namespace != "" &&
+	return a.Peer != "" && a.Req.Class == classify.Write && a.Req.Namespace != "" && !ProtectedNamespace(a.Req.Namespace) &&
 		consequence.MaxSeverity(a.Findings).Rank() < consequence.High.Rank()
 }
 
 // RestScope says in words what [r] covers after the ask itself.
 func RestScope(a *Ask) string {
-	return fmt.Sprintf("up to %d more creates and changes (no deletes) of %s in namespace %s, from this same connection (%s, %s), each with no finding above info and each printed here; it ends after %s without a write from it, or after %s",
+	return fmt.Sprintf("up to %d more %s in namespace %s, from this same connection (%s, %s), each with no finding above info and each printed here; everything else is asked; it ends after %s without a write from it, or after %s",
 		RestMaxCount, PlainKinds, consequence.SafeText(a.Req.Namespace, 63), ShortUA(a.Req.UserAgent), consequence.SafeText(a.Peer, 60), RestIdle, RestMax)
 }
 
@@ -346,7 +359,7 @@ func RenderBatch(asks []*Ask) string {
 		if m, ok := marks[sev]; ok {
 			mark = m
 		}
-		if !RestCovers(a.Req, a.Findings) {
+		if !RestCovers(a.Req, a.Sim, a.Findings) {
 			separate++
 		}
 		line := fmt.Sprintf("  %s %-5s %s %s", mark, a.ID, strings.ToUpper(a.Req.Action()), sc(a.Req.Target(), 90))
@@ -375,7 +388,7 @@ func RenderBatch(asks []*Ask) string {
 		}
 	}
 	if separate > 0 {
-		fmt.Fprintf(&b, "  %d of them are not plain writes (%s, no deletes, no finding above info): they are asked one by one whatever you answer here.\n", separate, PlainKinds)
+		fmt.Fprintf(&b, "  %d of them are not plain (plain: %s; no finding above info): they are asked one by one whatever you answer here.\n", separate, PlainKinds)
 	}
 	return b.String()
 }
@@ -384,7 +397,7 @@ func RenderBatch(asks []*Ask) string {
 func BatchKeys(asks []*Ask) string {
 	safe := 0
 	for _, a := range asks {
-		if RestCovers(a.Req, a.Findings) {
+		if RestCovers(a.Req, a.Sim, a.Findings) {
 			safe++
 		}
 	}

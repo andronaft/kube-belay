@@ -38,7 +38,8 @@ type fake struct {
 	dryRuns int
 	auth    map[string]bool
 	echoed  bool
-	quiet   bool // no Warning header on dry runs
+	quiet   bool   // no Warning header on dry runs
+	warn    string // a Warning header value on every answer (a webhook's)
 }
 
 func newFake() *fake {
@@ -132,6 +133,9 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	dry := deleteopts.ServerDryRun(r.Method, r.URL.Query(), body)
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.warn != "" {
+		w.Header().Add("Warning", f.warn)
+	}
 	if dry {
 		f.dryRuns++
 		if !f.quiet {
@@ -180,6 +184,30 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.writes = append(f.writes, r.Method+" "+path+" "+string(body))
 		f.put(path, next)
 		write(200, next)
+	case http.MethodPost:
+		var o map[string]any
+		if err := json.Unmarshal(body, &o); err != nil {
+			statusJSON(w, 400, "bad body")
+			return
+		}
+		md, _ := o["metadata"].(map[string]any)
+		name, _ := md["name"].(string)
+		if md == nil || name == "" {
+			statusJSON(w, 422, "name is required")
+			return
+		}
+		at := path + "/" + name
+		if _, ok := f.objs[at]; ok {
+			statusJSON(w, 409, "already exists")
+			return
+		}
+		if dry {
+			write(201, o)
+			return
+		}
+		f.writes = append(f.writes, r.Method+" "+at+" "+string(body))
+		f.put(at, o)
+		write(201, o)
 	case http.MethodDelete:
 		o, ok := f.objs[path]
 		if !ok {
@@ -801,8 +829,9 @@ func TestNoopWritePasses(t *testing.T) {
 	}
 }
 
-// "Yes to the rest of this command": later writes from the same client
-// connection pass, unless one has a high or critical finding.
+// "Yes to the rest of this command": later creates of plain kinds from the
+// same client connection pass, unless one has a finding above info; since
+// round 3 a change to an existing object is asked (R3-H2).
 func TestRestOfTheCommand(t *testing.T) {
 	h := newHarness(t, "", 5*time.Second)
 	h.fake.quiet = true // the fake's dry-run warning is a KB153 (warn) finding, which [r] never covers
@@ -815,9 +844,14 @@ func TestRestOfTheCommand(t *testing.T) {
 	if r := wait(t, ch); r.code != 200 {
 		t.Fatal(r.code, r.body)
 	}
-	if r := h.do("PATCH", cmPath, `{"data":{"k":"two"}}`, nil); r.code != 200 || h.q.Len() != 0 {
-		t.Fatalf("the rest was asked again: %d queue %d", r.code, h.q.Len())
+	if r := h.do("POST", "/api/v1/namespaces/default/configmaps", `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"two","namespace":"default"}}`,
+		map[string]string{"Content-Type": "application/json"}); r.code != 201 || h.q.Len() != 0 {
+		t.Fatalf("the rest was asked again: %d queue %d %s", r.code, h.q.Len(), r.body)
 	}
+	ch = h.async("PATCH", cmPath, `{"data":{"k":"two"}}`)
+	a = h.next() // a change to an existing object: asked
+	h.q.Answer(a, approve.Verdict{Action: policy.Deny})
+	wait(t, ch)
 	// A delete is never covered (R2-H1 of the round-2 review), nor a
 	// write with a warn finding, nor a different client connection.
 	h.fake.mu.Lock()

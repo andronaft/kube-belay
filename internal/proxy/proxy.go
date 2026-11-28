@@ -15,8 +15,10 @@ import (
 	"io"
 	"net/http"
 	"net/http/httputil"
+	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -84,16 +86,23 @@ type Server struct {
 	// secretSafe forwards requests on Secrets whose answers must lose their
 	// values (see secrets.go).
 	secretSafe *httputil.ReverseProxy
-	simSem     chan struct{}
-	tblSem     chan struct{} // Secret tables buffered at once
-	agg        aggregatedCache
-	oob        outOfBand
+	// helmSafe forwards reads of Helm release records: only genuine
+	// records keep their values (see helm.go).
+	helmSafe *httputil.ReverseProxy
+	simSem   chan struct{}
+	tblSem   chan struct{} // Secret tables buffered at once
+	agg      aggregatedCache
+	oob      outOfBand
 
 	// observe forwards everything: every write is still dry-run,
 	// explained on the screen and logged with what would have happened,
 	// but nothing is blocked or held. It protects nothing.
 	observe atomic.Bool
 	Stats   Stats
+
+	floodMu     sync.Mutex
+	asks        []time.Time // when the last asks were raised (FloodWindow)
+	pausedUntil time.Time   // the person pressed [p]
 }
 
 // New wires a server. Call it once, then use it as an http.Handler.
@@ -110,7 +119,9 @@ func New(up *upstream.Upstream, sess *session.Session, pol *policy.Policy, q *ap
 	s.normal = s.reverseProxy(up.Transport)
 	s.upgrades = s.reverseProxy(up.Upgrade)
 	s.secretSafe = s.reverseProxy(up.Transport)
-	s.secretSafe.ModifyResponse = redactSecretAnswer
+	s.secretSafe.ModifyResponse = func(resp *http.Response) error { _ = clusterWarnings(resp); return redactSecretAnswer(resp) }
+	s.helmSafe = s.reverseProxy(up.Transport)
+	s.helmSafe.ModifyResponse = func(resp *http.Response) error { _ = clusterWarnings(resp); return filterHelmAnswer(resp) }
 	q.OnLate = s.late
 	return s
 }
@@ -141,8 +152,9 @@ func (s *Server) target() policy.Target {
 func (s *Server) reverseProxy(rt http.RoundTripper) *httputil.ReverseProxy {
 	base := s.Up.Server
 	return &httputil.ReverseProxy{
-		Transport:     rt,
-		FlushInterval: -1,
+		Transport:      rt,
+		FlushInterval:  -1,
+		ModifyResponse: clusterWarnings,
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			out := pr.Out
 			out.URL.Scheme = base.Scheme
@@ -183,7 +195,8 @@ type request struct {
 	changes  []consequence.Change
 	decision policy.Decision
 	started  time.Time
-	hide     bool // remove Secret values from the answer whatever the class
+	hide     bool        // remove Secret values from the answer whatever the class
+	helm     *helmFilter // a read of a Helm release's records: only genuine records keep their values
 }
 
 // ServeHTTP implements http.Handler.
@@ -230,6 +243,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	p := &request{id: "#" + strconv.FormatInt(s.seq.Add(1), 10), r: r, req: classify.Classify(r, body), started: s.now()}
 	s.aggregated(p.req)
+	helmRead(p)
 	s.handle(w, p, "")
 }
 
@@ -261,9 +275,19 @@ func (s *Server) handle(w http.ResponseWriter, p *request, repeat string) {
 			}
 		}
 	}
+	if simulated && tokenSecret(p) {
+		// The token controller fills such a Secret with a long-lived token of
+		// the service account: a credential request like a TokenRequest
+		// (R3-M3 of the round-3 review).
+		req.Class = classify.Credential
+	}
 	p.decision = s.Policy().Decide(t, req, policy.Facts{Simulated: simulated, Findings: p.findings, Blast: p.blast})
 	if s.observe.Load() {
 		s.observed(w, p)
+		return
+	}
+	if redactedRoundTrip(p) {
+		s.deny(w, p, audit.Verdict{Action: "deny", By: "kube-belay", Reason: "a Secret written back from kube-belay's answer with its values emptied"}, message.RedactedSecretWrite(p.id, req))
 		return
 	}
 
@@ -319,7 +343,7 @@ func (s *Server) handle(w http.ResponseWriter, p *request, repeat string) {
 		return
 	}
 	batch := p.r.RemoteAddr + "\x00" + req.UserAgent
-	if g, ok := s.Grants.TakeRest(batch, req, p.findings); ok {
+	if g, ok := s.Grants.TakeRest(batch, req, p.sim, p.findings); ok {
 		s.forward(w, p, audit.Verdict{Action: "allow", By: "grant", Grant: fmt.Sprintf("the rest of %s's command (%d of at most %d)", g.AskID, g.Count, approve.RestMaxCount)},
 			[]string{message.RestWarning(g.AskID)})
 		return
@@ -334,6 +358,10 @@ func (s *Server) handle(w http.ResponseWriter, p *request, repeat string) {
 		if a != nil && repeat == "" {
 			repeat = fmt.Sprintf("the same command as %s, but its dry run now shows something different from what %s shows", a.ID, a.ID)
 		}
+		if until, paused := s.paused(); paused {
+			s.deny(w, p, audit.Verdict{Action: "deny", By: "kube-belay", Reason: "the person paused the agent until " + until}, message.Paused(p.id, req, until))
+			return
+		}
 		if s.Queue.Len() >= MaxWaiting {
 			s.deny(w, p, audit.Verdict{Action: "deny", By: "kube-belay", Reason: "too many requests waiting for a person"}, message.TooManyWaiting(MaxWaiting))
 			return
@@ -341,9 +369,14 @@ func (s *Server) handle(w http.ResponseWriter, p *request, repeat string) {
 		a = approve.NewAsk(p.id)
 		a.Req, a.Target, a.Peer, a.Sim, a.Blast, a.Findings, a.Changes, a.Decision, a.Repeat, a.Fingerprint, a.Reviewed =
 			req, t, p.r.RemoteAddr, p.sim, p.blast, p.findings, p.changes, p.decision, repeat, fp, rev
+		a.Flood = s.countAsk()
+		if p.helm != nil {
+			a.Helm = &approve.HelmListing{Release: p.helm.release, Namespace: p.helm.ns}
+			a.Helm.Records, a.Helm.Others, a.Helm.Err = s.helmListing(p.r.Context(), p)
+		}
 		s.printf("%s  %-6s HOLD   %s %s %s", s.clock(), short(req.Class), p.id, req.Action(), consequence.SafeText(req.Target(), 100))
 		s.logRequest(p, &audit.Verdict{Action: "held", By: "kube-belay"}, 0, "waiting for a person")
-		s.watchRefused(p) // a change made some other way while it waits is out of band too
+		s.watchRefused(p, false) // a change made some other way while it waits is out of band too
 		s.Queue.Submit(a)
 	}
 
@@ -360,7 +393,11 @@ func (s *Server) handle(w http.ResponseWriter, p *request, repeat string) {
 		var ok bool
 		if v, ok = s.Queue.Detach(a); !ok {
 			s.printf("%s  %-6s WAITING %s: the agent was told to wait; your answer still counts for an exact retry", s.clock(), short(req.Class), a.ID)
-			s.deny(w, p, audit.Verdict{Action: "held", By: "kube-belay", Reason: "hold time ran out", WaitMs: s.since(p)}, message.Held(a.ID, req, p.decision))
+			text := message.Held(a.ID, req, p.decision)
+			if a.Flood > 0 {
+				text += "\n" + message.Flood(a.Flood)
+			}
+			s.deny(w, p, audit.Verdict{Action: "held", By: "kube-belay", Reason: "hold time ran out", WaitMs: s.since(p)}, text)
 			return
 		}
 	case <-p.r.Context().Done():
@@ -379,8 +416,13 @@ func (s *Server) handle(w http.ResponseWriter, p *request, repeat string) {
 	}
 	if v.Action != policy.Allow {
 		text := message.Rejected(a.ID, req, v.Note)
-		if v.By == "kube-belay" {
+		switch {
+		case v.By == "kube-belay":
 			text = message.Stopped(a.ID, req)
+		case v.Pause:
+			text = message.Paused(a.ID, req, s.pause())
+		case a.Flood > 0:
+			text += "\n" + message.Flood(a.Flood)
 		}
 		if req.Class == classify.Connect && v.By == "" {
 			s.Grants.AddDeny(fp, approve.Deny{AskID: a.ID, Note: v.Note, Expires: s.now().Add(ConnectRetryWindow)})
@@ -416,6 +458,46 @@ func (s *Server) handle(w http.ResponseWriter, p *request, repeat string) {
 	}
 	s.forward(w, p, audit.Verdict{Action: "allow", By: "person", WaitMs: s.since(p)},
 		[]string{message.ApprovedWarning(a.ID, v.At.Format("15:04:05"))})
+}
+
+// countAsk records one more ask and returns how many asks this agent
+// raised in the last FloodWindow when that is more than FloodAsks (0
+// otherwise). "This agent" is everything using this session's kubeconfig.
+func (s *Server) countAsk() int {
+	s.floodMu.Lock()
+	defer s.floodMu.Unlock()
+	now := s.now()
+	keep := s.asks[:0]
+	for _, t := range s.asks {
+		if now.Sub(t) < approve.FloodWindow {
+			keep = append(keep, t)
+		}
+	}
+	s.asks = append(keep, now)
+	if n := len(s.asks); n > approve.FloodAsks {
+		return n
+	}
+	return 0
+}
+
+// pause starts (or extends) a pause of PauseFor and returns its end.
+func (s *Server) pause() string {
+	s.floodMu.Lock()
+	defer s.floodMu.Unlock()
+	s.pausedUntil = s.now().Add(approve.PauseFor)
+	until := s.pausedUntil.Format("15:04:05")
+	s.printf("%s  PAUSED the agent until %s: requests that would ask you are refused, and the agent is told to stop", s.clock(), until)
+	return until
+}
+
+// paused reports whether the person paused the agent, and until when.
+func (s *Server) paused() (string, bool) {
+	s.floodMu.Lock()
+	defer s.floodMu.Unlock()
+	if s.now().Before(s.pausedUntil) {
+		return s.pausedUntil.Format("15:04:05"), true
+	}
+	return "", false
 }
 
 // createName is the name a create makes. With generateName the dry run's
@@ -486,6 +568,9 @@ func whatChanged(a, b *request) string {
 // waiting.
 func (s *Server) late(a *approve.Ask, v approve.Verdict) {
 	verdict := &audit.Verdict{Action: "deny", By: verdictBy(v), Reason: v.Note}
+	if v.Pause {
+		s.pause()
+	}
 	if v.Action == policy.Allow {
 		s.Grants.AddOneShot(approve.OneShot{AskID: a.ID, Fingerprint: a.Fingerprint, Reviewed: a.Reviewed})
 		if v.Similar && approve.SimilarCovers(a.Req, a.Findings) {
@@ -605,7 +690,7 @@ func (s *Server) answerRejected(w http.ResponseWriter, p *request) {
 }
 
 func (s *Server) deny(w http.ResponseWriter, p *request, v audit.Verdict, text string) {
-	s.watchRefused(p)
+	s.watchRefused(p, v.Action == "deny" && (v.By == "person" || v.By == "policy"))
 	status := http.StatusForbidden
 	addWarnings(w.Header(), nil, p.findings, consequence.Warn)
 	writeStatus(w, status, metav1.StatusReasonForbidden, text, p.req)
@@ -649,7 +734,16 @@ func (s *Server) forward(w http.ResponseWriter, p *request, v audit.Verdict, war
 		out.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(req.Body)), nil }
 	}
 	px := s.proxyFor(r)
-	if hidesSecretValues(req) || p.hide {
+	if p.helm != nil {
+		if isUpgrade(r) {
+			s.deny(w, p, audit.Verdict{Action: "deny", By: "kube-belay", Reason: "a protocol upgrade on Secrets"}, message.SecretAnswerWithheld("a streamed answer"))
+			return
+		}
+		px = s.helmSafe
+		out = out.WithContext(context.WithValue(out.Context(), helmCtxKey{}, *p.helm))
+		out.Header.Set("Accept", "application/json")
+		out.Header.Del("Accept-Encoding")
+	} else if hidesSecretValues(req) || p.hide {
 		if isUpgrade(r) {
 			// A stream cannot be checked for values.
 			s.deny(w, p, audit.Verdict{Action: "deny", By: "kube-belay", Reason: "a protocol upgrade on Secrets"}, message.SecretAnswerWithheld("a streamed answer"))
@@ -669,7 +763,7 @@ func (s *Server) forward(w http.ResponseWriter, p *request, v audit.Verdict, war
 		return
 	}
 	if req.Class == classify.Write {
-		s.through(req)
+		s.through(p)
 	}
 	rec := &statusRecorder{ResponseWriter: w}
 	label := "pass"
@@ -817,6 +911,34 @@ func addWarnings(h http.Header, texts []string, findings []consequence.Finding, 
 			h.Add("Warning", warningValue(message.FindingWarning(f)))
 		}
 	}
+}
+
+// warningRe is one RFC 7234 warning: code, agent, "text", optional "date".
+var warningRe = regexp.MustCompile(`^\s*(\d{3})\s+(\S+)\s+"((?:[^"\\]|\\.)*)"(?:\s+"[^"]*")?\s*,?`)
+
+// clusterWarnings rewrites the API server's own Warning headers (admission
+// webhooks write them freely): each reaches the agent as "cluster says:
+// …" with any "kube-belay" in it defused, so only kube-belay's own
+// warnings start with "kube-belay:" (R3-L2 of the round-3 review).
+func clusterWarnings(resp *http.Response) error {
+	vals := resp.Header.Values("Warning")
+	if len(vals) == 0 {
+		return nil
+	}
+	resp.Header.Del("Warning")
+	for _, v := range vals {
+		for v != "" {
+			m := warningRe.FindStringSubmatchIndex(v)
+			if m == nil {
+				resp.Header.Add("Warning", warningValue(message.ClusterWarning(v)))
+				break
+			}
+			text := strings.ReplaceAll(strings.ReplaceAll(v[m[6]:m[7]], `\"`, `"`), `\\`, `\`)
+			resp.Header.Add("Warning", warningValue(message.ClusterWarning(text)))
+			v = v[m[1]:]
+		}
+	}
+	return nil
 }
 
 var asciiReplacer = strings.NewReplacer("→", "->", "…", "...", "─", "-", "✖", "x", "▲", "^", "\"", "'", "\\", "/")

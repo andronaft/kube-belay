@@ -2,6 +2,9 @@ package proxy
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"sort"
@@ -25,9 +28,17 @@ import (
 // It is small on purpose and cannot see much: only objects a write was
 // refused or held on, at most MaxWatched at a time, and only changes that
 // leave a trace in the object (gone, being deleted, a new generation, or
-// a new resourceVersion for kinds without a generation, which a
-// controller can also cause). A change that is undone between two reads,
-// and everything kube-belay was never asked about, is not seen.
+// for kinds without a generation a new content: the object without its
+// status and bookkeeping fields, so a kubelet's status updates of a Node do
+// not alarm every 30 s). A change that is undone between two reads, and
+// everything kube-belay was never asked about, is not seen.
+//
+// Round 3 (R3-M2 of the round-3 review): a write that goes through
+// kube-belay first compares the live object it read for its dry run with
+// the baseline, so one no-op write no longer hides a change made around
+// kube-belay; objects the person or a rule refused are never pushed out by
+// objects that were only held, and when the list is full of refused
+// objects a new one is not watched, and serve says so once.
 
 // MaxWatched is how many objects the detector reads at most.
 const MaxWatched = 50
@@ -49,6 +60,8 @@ type watched struct {
 	exists              bool
 	rv                  string
 	gen                 int64
+	digest              string // content without status, for kinds without a generation
+	refused             bool   // refused by the person or a rule, not only held
 	deleting            bool
 	rebase              bool // a write to it went through kube-belay: read a new baseline
 	n                   int  // reads so far
@@ -56,9 +69,10 @@ type watched struct {
 }
 
 type outOfBand struct {
-	mu    sync.Mutex
-	objs  map[string]*watched
-	found []string
+	mu      sync.Mutex
+	objs    map[string]*watched
+	found   []string
+	dropped int // refused objects not watched because the list was full
 }
 
 // objectPath is the URL path of the object a write targets ("" when it
@@ -77,8 +91,9 @@ func objectPath(r *classify.Request, name string) string {
 	return p + "/" + r.Resource + "/" + name
 }
 
-// watchRefused starts watching what a refused or held write targets.
-func (s *Server) watchRefused(p *request) {
+// watchRefused starts watching what a refused or held write targets
+// (refused: the person or a rule said no; otherwise it was held).
+func (s *Server) watchRefused(p *request, refused bool) {
 	r := p.req
 	if r.Class != classify.Write || r.Aggregated != "" {
 		return
@@ -89,14 +104,17 @@ func (s *Server) watchRefused(p *request) {
 		if path == "" {
 			return
 		}
-		w := &watched{path: path, target: objectTarget(r, name), reqID: p.id, refusedAt: now, next: now.Add(checks[0])}
+		w := &watched{path: path, target: objectTarget(r, name), reqID: p.id, refusedAt: now, next: now.Add(checks[0]), refused: refused}
 		if before != nil {
 			w.known, w.exists, w.rv, w.deleting = true, true, kobj.Str(before, "metadata", "resourceVersion"), kobj.Str(before, "metadata", "deletionTimestamp") != ""
 			w.gen, _ = kobj.Int(before, "metadata", "generation")
+			w.digest = contentDigest(before)
 		} else if r.Verb == "create" && p.sim != nil && p.sim.Err == nil {
 			w.known = true // it did not exist
 		}
-		s.oob.add(w)
+		if !s.oob.add(w) && refused {
+			s.printf("%s  !!!    kube-belay already watches %d objects it refused, the most it reads; %s is NOT watched for changes made around kube-belay", s.clock(), MaxWatched, consequence.SafeText(w.target, 160))
+		}
 	}
 	switch r.Verb {
 	case "deletecollection":
@@ -130,7 +148,11 @@ func objectTarget(r *classify.Request, name string) string {
 	return c.Target()
 }
 
-func (o *outOfBand) add(w *watched) {
+// add starts watching w. One entry per object: a second refusal keeps the
+// baseline and starts the quick reads again. When the list is full the
+// oldest object that was only held makes room; refused objects are never
+// pushed out, and a new object is not watched instead (false).
+func (o *outOfBand) add(w *watched) bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.objs == nil {
@@ -139,23 +161,38 @@ func (o *outOfBand) add(w *watched) {
 	if old, ok := o.objs[w.path]; ok {
 		// Watched already: keep its baseline, start the quick reads again.
 		old.reqID, old.refusedAt, old.next, old.n = w.reqID, w.refusedAt, w.next, 0
-		return
+		old.refused = old.refused || w.refused
+		return true
 	}
 	if len(o.objs) >= MaxWatched {
 		var oldest *watched
 		for _, x := range o.objs {
-			if oldest == nil || x.refusedAt.Before(oldest.refusedAt) {
+			if !x.refused && (oldest == nil || x.refusedAt.Before(oldest.refusedAt)) {
 				oldest = x
 			}
+		}
+		if oldest == nil {
+			if w.refused {
+				o.dropped++
+				return o.dropped > 1 // say it once
+			}
+			return true
 		}
 		delete(o.objs, oldest.path)
 	}
 	o.objs[w.path] = w
+	return true
 }
 
 // through is called for every write kube-belay forwards: a change to a
-// watched object made through kube-belay is not out of band.
-func (s *Server) through(r *classify.Request) {
+// watched object made through kube-belay is not out of band. What its dry
+// run read as the live object is compared with the baseline first: a
+// change made around kube-belay before this write is still reported (one
+// no-op write used to hide it, R3-M2). The object is then read again for a
+// new baseline; a change made around kube-belay between this write and
+// that read is not seen.
+func (s *Server) through(p *request) {
+	r := p.req
 	path := objectPath(r, r.Name)
 	if r.Verb == "create" {
 		path = objectPath(r, r.CreateName)
@@ -164,11 +201,18 @@ func (s *Server) through(r *classify.Request) {
 		return
 	}
 	s.oob.mu.Lock()
-	defer s.oob.mu.Unlock()
-	if w, ok := s.oob.objs[path]; ok {
-		w.rebase = true
-		w.next = s.now().Add(checks[0])
+	w, ok := s.oob.objs[path]
+	s.oob.mu.Unlock()
+	if !ok {
+		return
 	}
+	if p.sim != nil && p.sim.Err == nil {
+		s.compare(w, p.sim.Before, p.sim.Before == nil)
+	}
+	s.oob.mu.Lock()
+	w.rebase = true
+	w.next = s.now().Add(checks[0])
+	s.oob.mu.Unlock()
 }
 
 // WatchOutOfBand reads the watched objects until ctx ends.
@@ -230,6 +274,7 @@ func (s *Server) compare(w *watched, obj map[string]any, gone bool) {
 	s.oob.mu.Lock()
 	rv := kobj.Str(obj, "metadata", "resourceVersion")
 	gen, _ := kobj.Int(obj, "metadata", "generation")
+	digest := contentDigest(obj)
 	deleting := kobj.Str(obj, "metadata", "deletionTimestamp") != ""
 	what := ""
 	switch {
@@ -243,10 +288,10 @@ func (s *Server) compare(w *watched, obj map[string]any, gone bool) {
 		what = "is being deleted (deletionTimestamp set)"
 	case w.gen > 0 && gen != w.gen:
 		what = fmt.Sprintf("was changed (generation %d → %d)", w.gen, gen)
-	case w.gen == 0 && rv != w.rv:
-		what = "was changed (a new resourceVersion; for this kind a controller can cause that too)"
+	case w.gen == 0 && w.digest != "" && digest != w.digest:
+		what = "was changed (its content, not only its status; for this kind a controller can cause that too)"
 	}
-	w.known, w.rebase, w.exists, w.rv, w.gen, w.deleting = true, false, !gone, rv, gen, deleting
+	w.known, w.rebase, w.exists, w.rv, w.gen, w.deleting, w.digest = true, false, !gone, rv, gen, deleting, digest
 	var line string
 	if what != "" {
 		line = fmt.Sprintf("%s %s NOT through kube-belay, after kube-belay refused or held %s on it at %s", w.target, what, w.reqID, w.refusedAt.Format("15:04:05"))
@@ -261,6 +306,17 @@ func (s *Server) compare(w *watched, obj map[string]any, gone bool) {
 	}
 	s.printf("%s  !!!    %s", s.clock(), consequence.SafeText(line, 400))
 	s.logEvent(audit.Event{Event: "out_of_band", Req: w.reqID, Path: w.path, Target: w.target, Note: line})
+}
+
+// contentDigest is a hash of an object without status and the fields
+// every write moves (consequence.Clean); "" for none.
+func contentDigest(obj map[string]any) string {
+	if obj == nil {
+		return ""
+	}
+	b, _ := json.Marshal(consequence.Clean(obj))
+	h := sha256.Sum256(b)
+	return hex.EncodeToString(h[:])
 }
 
 // lastWriter is the newest managedFields entry: manager, operation, time.

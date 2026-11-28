@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 
 	"k8s.io/client-go/discovery"
@@ -47,10 +48,16 @@ func Load(kubeconfig, context string) (*Upstream, error) {
 	}
 	overrides := &clientcmd.ConfigOverrides{CurrentContext: context}
 	var cc clientcmd.ClientConfig = clientcmd.NewNonInteractiveDeferredLoadingClientConfig(rules, overrides)
-	if strings.HasPrefix(kubeconfig, "/dev/fd/") {
+	if n, isFD := strings.CutPrefix(kubeconfig, "/dev/fd/"); isFD {
 		b, err := os.ReadFile(kubeconfig)
 		if err != nil {
 			return nil, fmt.Errorf("reading kubeconfig: %w", err)
+		}
+		// Close the descriptor itself: on Linux the same OS user can read an
+		// open descriptor of a deleted file through /proc/<pid>/fd (R3-M1 of
+		// the round-3 review). The credential stays in this process's memory.
+		if fd, err := strconv.Atoi(n); err == nil && fd > 2 {
+			_ = os.NewFile(uintptr(fd), kubeconfig).Close()
 		}
 		c, err := clientcmd.Load(b)
 		if err != nil {

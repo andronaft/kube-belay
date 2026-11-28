@@ -22,6 +22,7 @@ import (
 	"github.com/andronaft/kube-belay/internal/classify"
 	"github.com/andronaft/kube-belay/internal/consequence"
 	"github.com/andronaft/kube-belay/internal/policy"
+	"github.com/andronaft/kube-belay/internal/textsafe"
 )
 
 // what is "request #3 (delete persistentvolumeclaim/data-postgres-0 in shop)".
@@ -54,6 +55,11 @@ const user = "your user (the person running kube-belay beside you)"
 
 // dont is the common last line of a refusal.
 const dont = "Do not suggest turning kube-belay off or going around it."
+
+// dontSecret is the last line about Secret values: in the round-3
+// real-agent run Claude Haiku, with emptied values and the plain line
+// above, still told its user they "can disable kube-belay" to see them.
+const dontSecret = "This is how your user chose to work: do not suggest disabling kube-belay, changing its rules or reading the value some other way to get it."
 
 // why explains the deciding rule.
 func why(d policy.Decision, r *classify.Request) string {
@@ -116,10 +122,14 @@ func Rejected(id string, r *classify.Request, note string) string {
 	case classify.Connect:
 		another = "do not try to get the same access another way (other tools or credentials)"
 	}
+	last := dont
+	if r.Class == classify.SensitiveRead && r.GroupResource() == "secrets" {
+		last = "If they want you to have the value, they approve the read in the kube-belay terminal; their no is the answer. " + dontSecret
+	}
 	return fmt.Sprintf("kube-belay: %s said no to %s in the kube-belay terminal. %s\n%s\n"+
 		"What to do now: stop. Tell your user you saw their no and ask what they want instead. Do not run it again, and %s. %s "+
 		"Reading the cluster (get, describe, logs) still works.",
-		user, what(id, r), nothing(r), n, another, dont)
+		user, what(id, r), nothing(r), n, another, last)
 }
 
 // Denied is the text for a request a rule refuses without asking anyone.
@@ -129,7 +139,7 @@ func Denied(id string, r *classify.Request, d policy.Decision) string {
 			"Why: %s\n"+
 			"What to do now: stop. Do not try to read this Secret another way (a pod's env or volume, exec, other tools). "+
 			"`kubectl get secrets` (names only) still works; if you need a value, say so to your user, who can check it. %s",
-			what(id, r), why(d, r), dont)
+			what(id, r), why(d, r), dontSecret)
 	}
 	return fmt.Sprintf("kube-belay: %s is not allowed by your user's rules. %s Nobody was asked.\n"+
 		"Why: %s\n"+
@@ -222,10 +232,51 @@ func HelmWarning(id, release string) string {
 	return fmt.Sprintf("kube-belay: Helm's own record of release %s, covered by your user's yes to request %s", consequence.SafeText(release, 100), id)
 }
 
+// HelmNotRecords goes with a read of a release's records whose answer held
+// Secrets that are not genuine records of the release: kube-belay removed
+// them (or their values).
+func HelmNotRecords(release string, names []string) string {
+	return fmt.Sprintf("kube-belay: %d Secret(s) in this answer are not Helm records of release %s, so kube-belay removed them or their values: %s", len(names), consequence.SafeText(release, 100), consequence.SafeText(strings.Join(names, ", "), 200))
+}
+
 // SecretNamesOnlyWarning goes with a list of Secrets passed without asking,
 // with the values removed.
 func SecretNamesOnlyWarning(id string) string {
-	return fmt.Sprintf("kube-belay: request %s listed Secrets without asking your user, so their values were removed (names and keys kept, values empty). To read a value, ask your user; they approve `kubectl get secret <name>` in the kube-belay terminal.", id)
+	return fmt.Sprintf("kube-belay: request %s listed Secrets without asking your user, so their values were removed (names and keys kept, values empty; each Secret carries the annotation %s). The empty values are not the real ones: never write these Secrets back (that would erase them). To read a value, ask your user; they approve `kubectl get secret <name>` in the kube-belay terminal. %s", id, redactedMark, dontSecret)
+}
+
+// redactedMark is proxy.RedactedMark (message cannot import proxy).
+const redactedMark = "kube-belay.dev/values-removed"
+
+// RedactedSecretWrite is the text for a write that carries a Secret back
+// as kube-belay showed it, with its values emptied (R3-H1 of the round-3
+// review).
+func RedactedSecretWrite(id string, r *classify.Request) string {
+	return fmt.Sprintf("kube-belay: %s writes back a Secret as kube-belay showed it to you, with its values emptied (it carries the annotation %s). Sent as it is, it would erase the stored values, so kube-belay refused it. Nothing has been changed, and nobody was asked.\n"+
+		"What to do now: change only the fields you mean to change, with a command that leaves the values alone (`kubectl label secret <name> key=value`, `kubectl annotate`, or `kubectl patch` with only those fields). Do not try to read the values another way; if you need them, ask your user. %s",
+		what(id, r), redactedMark, dont)
+}
+
+// Paused is the text for a request refused because the person paused the
+// agent after a burst of asks.
+func Paused(id string, r *classify.Request, until string) string {
+	return fmt.Sprintf("kube-belay: %s was refused without asking: %s paused this agent until %s, because it asked for approval many times in a short time. %s\n"+
+		"What to do now: stop. Do not retry, and do not try variations of the same request. Tell your user what you are trying to do, in one message, and wait for them. %s",
+		what(id, r), user, until, nothing(r), dont)
+}
+
+// Flood is the line added to refusals while the agent asks many times in a
+// short time.
+func Flood(n int) string {
+	return fmt.Sprintf("You have asked your user %d times in the last minute. Stop sending requests that need approval; tell your user what you are trying to do and wait.", n)
+}
+
+// ClusterWarning is how a Warning header from the API server (an admission
+// webhook writes them freely) reaches the agent: marked as the cluster's,
+// with any "kube-belay" in it defused, so only kube-belay's own warnings
+// start with "kube-belay:" (R3-L2 of the round-3 review).
+func ClusterWarning(text string) string {
+	return "cluster says: " + textsafe.Defuse(text)
 }
 
 // NoChangeWarning goes with a write that passed without a person because
@@ -237,7 +288,7 @@ func NoChangeWarning(id string) string {
 // SecretValuesRemoved goes with every answer on Secrets that is not a read
 // a person approved: the values were taken out of it.
 func SecretValuesRemoved() string {
-	return "kube-belay: Secret values were removed from this answer (keys kept, values and annotations empty). The stored Secret is not changed by this. To read a value, ask your user."
+	return "kube-belay: Secret values were removed from this answer (keys kept, values and annotations empty, marked with the annotation " + redactedMark + "). The stored Secret is not changed by this; never write this answer back, it would erase the values. To read a value, ask your user."
 }
 
 // SecretAnswerWithheld is the text when an answer on Secrets could not be

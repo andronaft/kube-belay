@@ -254,8 +254,18 @@ func (s *Simulator) Get(ctx context.Context, path string) (map[string]any, int, 
 	return s.get(ctx, path)
 }
 
+// List reads a collection with the person's credentials and a query (a
+// label selector).
+func (s *Simulator) List(ctx context.Context, path, rawQuery string) (map[string]any, int, error) {
+	return s.getQuery(ctx, path, rawQuery)
+}
+
 func (s *Simulator) get(ctx context.Context, path string) (map[string]any, int, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.url(path, ""), nil)
+	return s.getQuery(ctx, path, "")
+}
+
+func (s *Simulator) getQuery(ctx context.Context, path, rawQuery string) (map[string]any, int, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.url(path, rawQuery), nil)
 	if err != nil {
 		return nil, 0, err
 	}

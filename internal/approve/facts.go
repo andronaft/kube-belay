@@ -195,53 +195,81 @@ func orDash(s string) string {
 	return s
 }
 
-// HelmRelease says which Helm release a request belongs to: Helm's own
-// release records (Secrets sh.helm.release.v1.<release>.v<N>, and lists of
-// them selected by owner=helm,name=<release>; record is true), or an
-// object of a chart (annotations meta.helm.sh/release-name and
-// release-namespace on obj, the dry-run answer or the live object).
-// Nothing here trusts the User-Agent.
+// HelmRelease says which Helm release a request of Helm's own release
+// records belongs to: a Secret named sh.helm.release.v1.<release>.v<N>
+// (read, created, changed or deleted), or a list of Secrets selected by
+// owner=helm,name=<release>. Only these: an annotation or label on some
+// other object never makes a request Helm's (R3-C1 of the round-3 review:
+// a yes to a ConfigMap the agent annotated with a release opened that
+// release's records). Nothing here trusts the User-Agent. record is always
+// true when ok is; it is kept so callers read as before.
 func HelmRelease(r *classify.Request, obj map[string]any) (release, ns string, record, ok bool) {
-	if r.GroupResource() == "secrets" && r.Namespace != "" && r.Subresource == "" {
-		name := r.Name
-		if name == "" {
-			name = r.CreateName
-		}
-		if name == "" && obj != nil && r.Verb == "create" {
-			name = kobj.Name(obj)
-		}
-		if rest, found := strings.CutPrefix(name, "sh.helm.release.v1."); found {
-			if i := strings.LastIndex(rest, ".v"); i > 0 {
-				return rest[:i], r.Namespace, true, true
-			}
-		}
-		if name == "" && (r.Verb == "list" || r.Verb == "watch") {
-			q, _ := url.ParseQuery(r.RawQuery)
-			owner, rel := false, ""
-			for _, part := range strings.Split(q.Get("labelSelector"), ",") {
-				k, v, _ := strings.Cut(strings.ReplaceAll(strings.TrimSpace(part), "==", "="), "=")
-				switch k {
-				case "owner":
-					owner = v == "helm"
-				case "name":
-					rel = v
-				}
-			}
-			if owner && rel != "" {
-				return rel, r.Namespace, true, true
-			}
+	if r.GroupResource() != "secrets" || r.Namespace == "" || r.Subresource != "" {
+		return "", "", false, false
+	}
+	name := r.Name
+	if name == "" {
+		name = r.CreateName
+	}
+	if name == "" && obj != nil && r.Verb == "create" {
+		name = kobj.Name(obj)
+	}
+	if name != "" {
+		if rel, ok := helmRecordRelease(name); ok {
+			return rel, r.Namespace, true, true
 		}
 		return "", "", false, false
 	}
-	an := kobj.Map(obj, "metadata", "annotations")
-	if rel, _ := an["meta.helm.sh/release-name"].(string); rel != "" {
-		ns, _ := an["meta.helm.sh/release-namespace"].(string)
-		if ns == "" {
-			ns = r.Namespace
+	if r.Verb != "list" {
+		return "", "", false, false // a watch of records is asked like any watch of Secrets
+	}
+	q, _ := url.ParseQuery(r.RawQuery)
+	owner, rel := false, ""
+	for _, part := range strings.Split(q.Get("labelSelector"), ",") {
+		k, v, _ := strings.Cut(strings.ReplaceAll(strings.TrimSpace(part), "==", "="), "=")
+		switch k {
+		case "owner":
+			owner = v == "helm"
+		case "name":
+			rel = v
 		}
-		return rel, ns, false, true
+	}
+	if owner && rel != "" {
+		return rel, r.Namespace, true, true
 	}
 	return "", "", false, false
+}
+
+// HelmRecordType is the type of Helm 3 and 4 release records.
+const HelmRecordType = "helm.sh/release.v1"
+
+// helmRecordRelease reads the release from a record name
+// sh.helm.release.v1.<release>.v<N> (N digits).
+func helmRecordRelease(name string) (string, bool) {
+	rest, found := strings.CutPrefix(name, "sh.helm.release.v1.")
+	if !found {
+		return "", false
+	}
+	i := strings.LastIndex(rest, ".v")
+	if i <= 0 || i+2 >= len(rest) {
+		return "", false
+	}
+	for _, c := range rest[i+2:] {
+		if c < '0' || c > '9' {
+			return "", false
+		}
+	}
+	return rest[:i], true
+}
+
+// GenuineHelmRecord reports whether obj is a real release record of
+// release in namespace ns: named sh.helm.release.v1.<release>.v<N>, of type
+// helm.sh/release.v1, in ns. Only such Secrets reach the agent's Helm with
+// their values under a release grant; a Secret merely labelled owner=helm
+// is an ordinary Secret.
+func GenuineHelmRecord(obj map[string]any, release, ns string) bool {
+	rel, ok := helmRecordRelease(kobj.Name(obj))
+	return ok && rel == release && kobj.Str(obj, "type") == HelmRecordType && kobj.Namespace(obj) == ns
 }
 
 // HelmNote says what a request is when it is Helm's own bookkeeping: the

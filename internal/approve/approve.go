@@ -18,6 +18,7 @@ import (
 	"github.com/andronaft/kube-belay/internal/blast"
 	"github.com/andronaft/kube-belay/internal/classify"
 	"github.com/andronaft/kube-belay/internal/consequence"
+	"github.com/andronaft/kube-belay/internal/kobj"
 	"github.com/andronaft/kube-belay/internal/policy"
 	"github.com/andronaft/kube-belay/internal/simulate"
 )
@@ -46,6 +47,12 @@ type Ask struct {
 	// whole changed values, the findings): a retry joins this ask only when
 	// its own dry run has the same digest (R2-H2 of the round-2 review).
 	Reviewed string
+	// Helm is set for a read of a Helm release's records: which Secrets the
+	// answer would hold (names only), read before asking.
+	Helm *HelmListing
+	// Flood is how many asks this agent raised in the last minute, when that
+	// is more than FloodAsks (0 otherwise): the box offers [p].
+	Flood int
 
 	result    chan Verdict
 	nudge     chan string // news for the prompt on screen (the request stopped waiting)
@@ -53,6 +60,23 @@ type Ask struct {
 	answered  *Verdict
 	detached  bool
 	cancelled chan struct{}
+}
+
+// FloodAsks is how many asks in FloodWindow make the box offer [p]; PauseFor
+// is how long [p] pauses the agent.
+const (
+	FloodAsks   = 10
+	FloodWindow = time.Minute
+	PauseFor    = 5 * time.Minute
+)
+
+// HelmListing names what a read of a release's records would return:
+// the genuine records (they reach the agent's Helm with the chart's values)
+// and the other Secrets, which kube-belay removes from the answer.
+type HelmListing struct {
+	Release, Namespace string
+	Records, Others    []string
+	Err                error // the names could not be read
 }
 
 // BatchKey groups asks that come from one client invocation: the same TCP
@@ -72,7 +96,10 @@ type Verdict struct {
 	Similar bool
 	// Rest asks for "yes to the rest of this command".
 	Rest bool
-	At   time.Time
+	// Pause (with Deny) pauses the agent for PauseFor: every request that
+	// would ask is refused meanwhile.
+	Pause bool
+	At    time.Time
 	// By is who answered: "" for the person, "kube-belay" when serve was
 	// stopped with the ask open.
 	By string
@@ -373,7 +400,7 @@ func (g *Grants) AddRest(batchKey, askID, ns string) {
 // TakeRest reports whether a "rest" grant covers another write from the
 // client (a plain write in the grant's namespace, see RestCovers), and
 // counts it.
-func (g *Grants) TakeRest(batchKey string, r *classify.Request, findings []consequence.Finding) (Rest, bool) {
+func (g *Grants) TakeRest(batchKey string, r *classify.Request, sim *simulate.Simulation, findings []consequence.Finding) (Rest, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	rest, ok := g.rest[batchKey]
@@ -382,7 +409,7 @@ func (g *Grants) TakeRest(batchKey string, r *classify.Request, findings []conse
 		delete(g.rest, batchKey)
 		return Rest{}, false
 	}
-	if !RestCovers(r, findings) || r.Namespace != rest.Namespace {
+	if !RestCovers(r, sim, findings) || r.Namespace != rest.Namespace {
 		return Rest{}, false
 	}
 	rest.last = now
@@ -469,34 +496,49 @@ func (g *Grants) TakeDeny(fp string) (Deny, bool) {
 }
 
 // plainResources are the kinds "yes to the rest" and a batch yes may cover
-// without showing each write: they run no code, grant no access and hold
-// no Secret values. Pods and everything with a pod template, RBAC,
-// Secrets, webhooks, CRDs, nodes, namespaces and custom resources (which
-// may start pods through their operator) are always shown one by one
+// without showing each write, and only when the write creates a new object:
+// ConfigMaps, ServiceAccounts, Events and ClusterIP Services without
+// externalIPs. Round 3 shrank the list: Services with externalIPs or of
+// type LoadBalancer, HPAs, PodDisruptionBudgets, Ingresses, PVCs and
+// changes to existing objects passed unseen and were not harmless
+// (externalIPs steer every pod's traffic, an HPA scales down, a PDB blocks
+// drains, a ConfigMap in kube-system can be aws-auth: R3-H2 of the round-3
+// review). Pods and everything with a pod template, RBAC, Secrets,
+// webhooks, CRDs, nodes, namespaces and custom resources were never in it
 // (R2-H1 of the round-2 review).
-var plainResources = map[string]string{
-	"configmaps":                           "ConfigMaps",
-	"services":                             "Services",
-	"serviceaccounts":                      "ServiceAccounts",
-	"persistentvolumeclaims":               "PersistentVolumeClaims",
-	"networking.k8s.io/ingresses":          "Ingresses",
-	"autoscaling/horizontalpodautoscalers": "HorizontalPodAutoscalers",
-	"policy/poddisruptionbudgets":          "PodDisruptionBudgets",
-	"events":                               "Events",
-	"events.k8s.io/events":                 "Events",
+var plainResources = map[string]bool{
+	"configmaps": true, "serviceaccounts": true, "services": true,
+	"events": true, "events.k8s.io/events": true,
 }
 
-// PlainKinds names the kinds "yes to the rest" covers, for the prompt.
-const PlainKinds = "ConfigMaps, Services, ServiceAccounts, PersistentVolumeClaims, Ingresses, HorizontalPodAutoscalers, PodDisruptionBudgets and Events"
+// PlainKinds names what "yes to the rest" covers, for the prompt.
+const PlainKinds = "creates of new ConfigMaps, ServiceAccounts, Events and ClusterIP Services without externalIPs; no changes to existing objects, no deletes, nothing in kube-system, kube-public or kube-node-lease"
+
+// ProtectedNamespace reports whether writes in ns are always shown one by
+// one: [r], [a] and a batch yes never cover them.
+func ProtectedNamespace(ns string) bool {
+	return ns == "kube-system" || ns == "kube-public" || ns == "kube-node-lease"
+}
 
 // RestCovers reports whether "yes to the rest" (and a batch yes) may cover
-// a write the person was not shown: a create, update or patch (no delete)
-// of a plain kind in a namespace, with no finding above info.
-func RestCovers(r *classify.Request, findings []consequence.Finding) bool {
-	_, plain := plainResources[r.GroupResource()]
-	return r.Class == classify.Write && r.Verb != "delete" && r.Verb != "deletecollection" && plain &&
-		r.Subresource == "" && r.Namespace != "" && r.Aggregated == "" &&
-		consequence.MaxSeverity(findings).Rank() <= consequence.Info.Rank()
+// a write the person was not shown: the creation of a new object of a
+// plain kind (sim says it did not exist), in a namespace that is not
+// protected, with no finding above info; a Service only of type ClusterIP
+// without externalIPs.
+func RestCovers(r *classify.Request, sim *simulate.Simulation, findings []consequence.Finding) bool {
+	if r.Class != classify.Write || r.Verb == "delete" || r.Verb == "deletecollection" || !plainResources[r.GroupResource()] ||
+		r.Subresource != "" || r.Namespace == "" || ProtectedNamespace(r.Namespace) || r.Aggregated != "" ||
+		consequence.MaxSeverity(findings).Rank() > consequence.Info.Rank() {
+		return false
+	}
+	if sim == nil || sim.Err != nil || sim.Rejected != nil || sim.Before != nil || sim.After == nil {
+		return false // not known to be a new object
+	}
+	if r.GroupResource() == "services" {
+		t := kobj.Str(sim.After, "spec", "type")
+		return (t == "" || t == "ClusterIP") && len(kobj.Slice(sim.After, "spec", "externalIPs")) == 0
+	}
+	return true
 }
 
 // riskyResources are never covered by "yes to similar" either: one more
@@ -564,10 +606,11 @@ func FindingSet(fs []consequence.Finding) string {
 
 // SimilarCovers reports whether a "similar" grant may cover a request at
 // all: a write, not a delete, not RBAC, admission, CRDs, APIServices,
-// certificates, nodes or namespaces, with no finding at or above high.
+// certificates, nodes or namespaces, not in kube-system, kube-public or
+// kube-node-lease, with no finding at or above high.
 func SimilarCovers(r *classify.Request, findings []consequence.Finding) bool {
 	return r.Class == classify.Write && r.Verb != "delete" && r.Verb != "deletecollection" && !riskyResource(r) &&
-		r.Aggregated == "" && consequence.MaxSeverity(findings).Rank() < consequence.High.Rank()
+		!ProtectedNamespace(r.Namespace) && r.Aggregated == "" && consequence.MaxSeverity(findings).Rank() < consequence.High.Rank()
 }
 
 // AddSimilar stores a "similar" grant.

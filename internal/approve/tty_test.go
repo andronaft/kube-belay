@@ -14,6 +14,7 @@ import (
 	"github.com/andronaft/kube-belay/internal/classify"
 	"github.com/andronaft/kube-belay/internal/consequence"
 	"github.com/andronaft/kube-belay/internal/policy"
+	"github.com/andronaft/kube-belay/internal/simulate"
 )
 
 type ptyRig struct {
@@ -208,6 +209,7 @@ func TestBatchOnTheTerminal(t *testing.T) {
 		a := NewAsk("#" + string(rune('0'+r.n)))
 		a.Req = classify.Classify(httptest.NewRequest("PATCH", "/api/v1/namespaces/shop/configmaps/c", nil), []byte("{}"))
 		a.Peer = "127.0.0.1:5000"
+		a.Sim = &simulate.Simulation{After: map[string]any{"kind": "ConfigMap"}} // a new object
 		if sev != "" {
 			a.Findings = []consequence.Finding{{ID: "KB114", Severity: sev}}
 		}

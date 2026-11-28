@@ -37,6 +37,16 @@ func hidesSecretValues(r *classify.Request) bool {
 	return r.GroupResource() == "secrets" && r.Class != classify.SensitiveRead
 }
 
+// RedactedMark is the annotation kube-belay adds to every Secret whose
+// values it removed from an answer, so the agent (and anyone reading its
+// output) can see that this is not the stored object. A write that carries
+// it back is refused (see redactedRoundTrip): sent as it is, it would erase
+// the stored values (R3-H1 of the round-3 review).
+const RedactedMark = "kube-belay.dev/values-removed"
+
+// redactedMarkValue says what the annotation means, in the object itself.
+const redactedMarkValue = "values removed by kube-belay"
+
 // keptAnnotations name things, not secrets.
 var keptAnnotations = map[string]bool{
 	"kubernetes.io/service-account.name": true, "kubernetes.io/service-account.uid": true,
@@ -138,13 +148,44 @@ func hideOne(o map[string]any) int {
 	}
 	if an := kobj.Map(o, "metadata", "annotations"); an != nil {
 		for k, val := range an {
-			if !keptAnnotations[k] && val != "" {
+			if !keptAnnotations[k] && k != RedactedMark && val != "" {
 				an[k] = ""
 				n++
 			}
 		}
 	}
+	if n > 0 {
+		md, ok := o["metadata"].(map[string]any)
+		if !ok {
+			md = map[string]any{}
+			o["metadata"] = md
+		}
+		an, ok := md["annotations"].(map[string]any)
+		if !ok {
+			an = map[string]any{}
+			md["annotations"] = an
+		}
+		an[RedactedMark] = redactedMarkValue
+	}
 	return n
+}
+
+// redactedRoundTrip reports whether a write to a Secret stores (or, when
+// it could not be dry-run, sends) kube-belay's own redaction mark: the
+// Secret as kube-belay showed it to the agent, values emptied, written
+// back. No legitimate change needs the mark, so this cannot block real
+// work; a patch that touches only the fields it means to change goes
+// through as usual.
+func redactedRoundTrip(p *request) bool {
+	r := p.req
+	if r.GroupResource() != "secrets" || r.Class != classify.Write || r.Verb != "create" && r.Verb != "update" && r.Verb != "patch" {
+		return false
+	}
+	if p.sim != nil && p.sim.After != nil && p.sim.Err == nil {
+		_, marked := kobj.Map(p.sim.After, "metadata", "annotations")[RedactedMark]
+		return marked
+	}
+	return bytes.Contains(r.Body, []byte(RedactedMark))
 }
 
 // withheld answers when the hook refused an answer.
@@ -155,4 +196,26 @@ func withheld(w http.ResponseWriter, err error) bool {
 	}
 	writeStatus(w, http.StatusBadGateway, "SecretAnswerWithheld", message.SecretAnswerWithheld(e.why), nil)
 	return true
+}
+
+// tokenSecret reports whether a write makes a Secret that the token
+// controller fills with a service account's token: type
+// kubernetes.io/service-account-token, or the service-account annotation
+// added. When the write could not be dry-run, the body decides.
+func tokenSecret(p *request) bool {
+	r := p.req
+	if r.GroupResource() != "secrets" || r.Verb != "create" && r.Verb != "update" && r.Verb != "patch" {
+		return false
+	}
+	const typ, ann = "kubernetes.io/service-account-token", "kubernetes.io/service-account.name"
+	sim := p.sim
+	if sim == nil || sim.Err != nil || sim.After == nil {
+		return bytes.Contains(r.Body, []byte(typ)) || bytes.Contains(r.Body, []byte(ann))
+	}
+	sa := kobj.Str(sim.After, "metadata", "annotations", ann)
+	if kobj.Str(sim.After, "type") != typ && sa == "" {
+		return false
+	}
+	return sim.Before == nil || kobj.Str(sim.Before, "type") != kobj.Str(sim.After, "type") ||
+		kobj.Str(sim.Before, "metadata", "annotations", ann) != sa
 }
