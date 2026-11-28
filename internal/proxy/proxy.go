@@ -52,16 +52,16 @@ type Printer interface {
 type Server struct {
 	Up       *upstream.Upstream
 	Session  *session.Session
-	Policy   *policy.Policy
 	Queue    *approve.Queue
 	Grants   *approve.Grants
 	Log      Logger
 	Out      Printer
 	Sim      *simulate.Simulator
 	Blast    *blast.Calculator
-	Hold     time.Duration // how long a request waits for a person
 	Now      func() time.Time
 	seq      atomic.Int64
+	pol      atomic.Pointer[policy.Policy]
+	hold     atomic.Int64 // how long a request waits for a person, in ns
 	normal   *httputil.ReverseProxy
 	upgrades *httputil.ReverseProxy
 }
@@ -69,17 +69,30 @@ type Server struct {
 // New wires a server. Call it once, then use it as an http.Handler.
 func New(up *upstream.Upstream, sess *session.Session, pol *policy.Policy, q *approve.Queue, log Logger, out Printer) *Server {
 	s := &Server{
-		Up: up, Session: sess, Policy: pol, Queue: q, Grants: approve.NewGrants(), Log: log, Out: out,
+		Up: up, Session: sess, Queue: q, Grants: approve.NewGrants(), Log: log, Out: out,
 		Sim:   &simulate.Simulator{Client: up.Client, Base: up.Server},
 		Blast: &blast.Calculator{Dynamic: up.Dynamic, Discovery: up.Discovery, Budget: pol.BlastBudget.Duration},
-		Hold:  pol.HoldTimeout.Duration,
 		Now:   time.Now,
 	}
+	s.SetPolicy(pol)
 	s.normal = s.reverseProxy(up.Transport)
 	s.upgrades = s.reverseProxy(up.Upgrade)
 	q.OnLate = s.late
 	return s
 }
+
+// SetPolicy replaces the policy and its hold time. serve sets it once; the
+// tests change it between cases while other requests may still run.
+func (s *Server) SetPolicy(p *policy.Policy) {
+	s.pol.Store(p)
+	s.SetHold(p.HoldTimeout.Duration)
+}
+
+// SetHold changes how long a request waits for a person.
+func (s *Server) SetHold(d time.Duration) { s.hold.Store(int64(d)) }
+
+// Policy is the policy in use.
+func (s *Server) Policy() *policy.Policy { return s.pol.Load() }
 
 func (s *Server) target() policy.Target {
 	return policy.Target{Context: s.Up.Context, Cluster: s.Up.Server.String()}
@@ -167,7 +180,7 @@ func (s *Server) handle(w http.ResponseWriter, p *request, repeat string) {
 	if simulated {
 		s.simulate(p)
 	}
-	p.decision = s.Policy.Decide(t, req, policy.Facts{Simulated: simulated, Findings: p.findings, Blast: p.blast})
+	p.decision = s.Policy().Decide(t, req, policy.Facts{Simulated: simulated, Findings: p.findings, Blast: p.blast})
 
 	// A dry run the API server refused: the real write would fail the same
 	// way, so nothing is forwarded and the agent gets the server's own
@@ -206,7 +219,7 @@ func (s *Server) handle(w http.ResponseWriter, p *request, repeat string) {
 	s.logRequest(p, &audit.Verdict{Action: "held", By: "kube-belay"}, 0, "waiting for a person")
 	s.Queue.Submit(a)
 
-	hold := s.Hold
+	hold := time.Duration(s.hold.Load())
 	if hold <= 0 {
 		hold = 100 * time.Second
 	}
@@ -331,7 +344,7 @@ func (s *Server) simulate(p *request) {
 		}
 	}
 	p.findings = consequence.Evaluate(in, consequence.Config{
-		Disable: s.Policy.Consequences.Disable, Thresholds: s.Policy.Consequences.Thresholds,
+		Disable: s.Policy().Consequences.Disable, Thresholds: s.Policy().Consequences.Thresholds,
 	})
 }
 
@@ -490,7 +503,7 @@ func (s *Server) logRequest(p *request, v *audit.Verdict, status int, note strin
 		Resource: req.Resource, Sub: req.Subresource, NS: req.Namespace, Name: req.Name, Target: req.Target(),
 		BodySHA256: req.BodySHA256, BodyBytes: len(req.Body), ExecCmd: strings.Join(req.ExecCommand, " "),
 		Findings: p.findings, Changes: p.changes, Verdict: v, Status: status, Note: note,
-		Policy: &audit.PolicyRef{Rule: p.decision.Rule, Action: string(p.decision.Action), File: s.Policy.Source, SHA256: s.Policy.SHA256},
+		Policy: &audit.PolicyRef{Rule: p.decision.Rule, Action: string(p.decision.Action), File: s.Policy().Source, SHA256: s.Policy().SHA256},
 	}
 	if req.Class == classify.Discovery || req.Class == classify.Read {
 		e.BodySHA256 = ""

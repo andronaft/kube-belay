@@ -217,7 +217,7 @@ func newHarness(t *testing.T, pol string, hold time.Duration) *harness {
 	t.Cleanup(func() { logw.Close() })
 	q := approve.NewQueue()
 	s := New(u, sess, p, q, logw, nil)
-	s.Hold = hold
+	s.SetHold(hold)
 	ps := httptest.NewUnstartedServer(s)
 	ps.TLS = sess.TLS.Clone()
 	ps.EnableHTTP2 = true

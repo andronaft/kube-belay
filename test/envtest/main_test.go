@@ -215,8 +215,8 @@ func need(t *testing.T) *Env {
 	if env == nil {
 		t.Skip(skipWhy)
 	}
-	env.srv.Policy = policy.Default()
-	env.srv.Hold = 20 * time.Second
+	env.srv.SetPolicy(policy.Default())
+	env.srv.SetHold(20 * time.Second)
 	for env.q.Len() > 0 {
 		// Do not let one failed test cascade: refuse what it left behind.
 		a, _ := env.q.Next(context.Background())

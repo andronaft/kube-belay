@@ -104,7 +104,7 @@ func TestClientSideApply(t *testing.T) {
 	}
 
 	v2 := strings.Replace(cmV1, `"1OO"`, `"100"`, 1)
-	e.srv.Hold = 2 * time.Second
+	e.srv.SetHold(2 * time.Second)
 	mark = e.rec.mark()
 	ch = e.kubectlAsync(v2, "apply", "-f", "-")
 	a = e.next(t)
@@ -256,7 +256,7 @@ func TestAllowedWriteShowsFindingsInKubectl(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.srv.Policy = p
+	e.srv.SetPolicy(p)
 	r := e.kubectlRun("", "set", "image", "deployment/web", "-n", ns, "web=nginx:1.28")
 	if r.err != nil || !strings.Contains(r.stderr, "Warning: kube-belay: KB116 the pod template changes: rolling restart of 3 pod(s); image web: nginx:1.27 -> nginx:1.28") {
 		t.Fatalf("A8: %s", r)
@@ -444,7 +444,7 @@ stringData: {password: hunter2}
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.srv.Policy = p
+	e.srv.SetPolicy(p)
 	r := e.kubectlRun("", "delete", "namespace", ns, "--wait=false")
 	if r.err == nil || !strings.Contains(r.stderr, `request #`) || !strings.Contains(r.stderr, "is not allowed") || !strings.Contains(r.stderr, "No person was asked") {
 		t.Fatalf("denied: %s", r)
@@ -557,14 +557,14 @@ func TestChangedBetweenApprovalAndRetry(t *testing.T) {
 	e := need(t)
 	ns := e.namespace(t, "race")
 	e.setup(t, "", "create", "configmap", "c", "-n", ns, "--from-literal=k=v0")
-	e.srv.Hold = time.Second
+	e.srv.SetHold(time.Second)
 	args := []string{"patch", "configmap/c", "-n", ns, "--type=merge", "-p", `{"data":{"k":"agent"}}`}
 	ch := e.kubectlAsync("", args...)
 	a := e.next(t)
 	wait(t, ch)
 	e.answer(a, policy.Allow, "") // late yes
 	e.setup(t, "", "label", "configmap/c", "-n", ns, "touched=yes")
-	e.srv.Hold = 20 * time.Second
+	e.srv.SetHold(20 * time.Second)
 	ch = e.kubectlAsync("", args...)
 	a2 := e.next(t)
 	if !strings.Contains(a2.Repeat, "the object changed") {
