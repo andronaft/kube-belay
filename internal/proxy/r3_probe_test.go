@@ -220,3 +220,32 @@ func TestR3HelmGrantCoversGenuineRecordsOnly(t *testing.T) {
 	h.q.Answer(h.next(), approve.Verdict{Action: policy.Deny})
 	wait(t, ch)
 }
+
+// R3-M2 follow-up, seen in a make try run: a refused scale registered the
+// Scale object as the Deployment's baseline, and the next read reported
+// the Deployment as changed. A subresource write's baseline is the first
+// read.
+func TestR3OutOfBandScaleBaseline(t *testing.T) {
+	h := newHarness(t, "", 5*time.Second)
+	h.fake.quiet = true
+	dp := "/apis/apps/v1/namespaces/default/deployments/web"
+	h.fake.mu.Lock()
+	h.fake.put(dp, map[string]any{"apiVersion": "apps/v1", "kind": "Deployment", "metadata": map[string]any{"name": "web", "namespace": "default", "generation": float64(1)}, "spec": map[string]any{"replicas": float64(3)}})
+	h.fake.put(dp+"/scale", map[string]any{"apiVersion": "autoscaling/v1", "kind": "Scale", "metadata": map[string]any{"name": "web", "namespace": "default"}, "spec": map[string]any{"replicas": float64(3)}})
+	h.fake.mu.Unlock()
+	ch := h.async("PATCH", dp+"/scale", `{"spec":{"replicas":0}}`)
+	h.q.Answer(h.next(), approve.Verdict{Action: policy.Deny})
+	wait(t, ch)
+	h.srv.checkOutOfBand(context.Background(), true)
+	h.srv.checkOutOfBand(context.Background(), true)
+	if got := h.srv.OutOfBand(); len(got) != 0 {
+		t.Errorf("a refused scale reported the Deployment as changed: %q", got)
+	}
+	h.fake.mu.Lock()
+	delete(h.fake.objs, dp)
+	h.fake.mu.Unlock()
+	h.srv.checkOutOfBand(context.Background(), true)
+	if got := h.srv.OutOfBand(); len(got) != 1 || !strings.Contains(got[0], "was deleted") {
+		t.Errorf("%q", got)
+	}
+}

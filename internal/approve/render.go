@@ -161,7 +161,7 @@ func RestAllowed(a *Ask) bool {
 
 // RestScope says in words what [r] covers after the ask itself.
 func RestScope(a *Ask) string {
-	return fmt.Sprintf("up to %d more %s in namespace %s, from this same connection (%s, %s), each with no finding above info and each printed here; everything else is asked; it ends after %s without a write from it, or after %s",
+	return fmt.Sprintf("up to %d more creates of %s in namespace %s, from this same connection (%s, %s), each with no finding above info and each printed here; changes, deletes and everything else are asked; it ends after %s without a write from it, or after %s",
 		RestMaxCount, PlainKinds, consequence.SafeText(a.Req.Namespace, 63), ShortUA(a.Req.UserAgent), consequence.SafeText(a.Peer, 60), RestIdle, RestMax)
 }
 
@@ -388,7 +388,7 @@ func RenderBatch(asks []*Ask) string {
 		}
 	}
 	if separate > 0 {
-		fmt.Fprintf(&b, "  %d of them are not plain (plain: %s; no finding above info): they are asked one by one whatever you answer here.\n", separate, PlainKinds)
+		fmt.Fprintf(&b, "  %d of them are not plain (plain: creates of %s, with no finding above info): they are asked one by one whatever you answer here.\n", separate, PlainKinds)
 	}
 	return b.String()
 }

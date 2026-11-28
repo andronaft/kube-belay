@@ -135,7 +135,10 @@ func (s *Server) watchRefused(p *request, refused bool) {
 		}
 	default:
 		var before map[string]any
-		if p.sim != nil {
+		if p.sim != nil && r.Subresource == "" {
+			// A subresource's Before (a Scale, a status) is not the object: the
+			// first read sets the baseline (a Scale baseline made a refused
+			// scale report the Deployment as changed).
 			before = p.sim.Before
 		}
 		add(r.Name, before)

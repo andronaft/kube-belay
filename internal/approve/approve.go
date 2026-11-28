@@ -512,7 +512,7 @@ var plainResources = map[string]bool{
 }
 
 // PlainKinds names what "yes to the rest" covers, for the prompt.
-const PlainKinds = "creates of new ConfigMaps, ServiceAccounts, Events and ClusterIP Services without externalIPs; no changes to existing objects, no deletes, nothing in kube-system, kube-public or kube-node-lease"
+const PlainKinds = "new ConfigMaps, ServiceAccounts, Events and ClusterIP Services without externalIPs"
 
 // ProtectedNamespace reports whether writes in ns are always shown one by
 // one: [r], [a] and a batch yes never cover them.
