@@ -52,7 +52,7 @@ func TestServeRefusesWithoutATerminal(t *testing.T) {
 }
 
 func TestPolicyCheck(t *testing.T) {
-	if code, out, _ := run("policy", "check", "../../belay.yaml"); code != 0 || !strings.Contains(out, "OK: ../../belay.yaml") {
+	if code, out, _ := run("policy", "check", "../../examples/belay.yaml"); code != 0 || !strings.Contains(out, "OK: ../../examples/belay.yaml") {
 		t.Fatal(out)
 	}
 	bad := filepath.Join(t.TempDir(), "belay.yaml")
@@ -124,5 +124,41 @@ current-context: prod-admin
 	}
 	if strings.Contains(out, "SUPERSECRETTOKEN") {
 		t.Fatal("doctor printed a token")
+	}
+}
+
+// log does not blame the person for a refusal caused by stopping
+// kube-belay, says when the agent stopped waiting, and hides discovery.
+func TestLogAttribution(t *testing.T) {
+	dir := t.TempDir()
+	w, _ := audit.Open(dir, "s")
+	w.Log(audit.Event{Event: "request", Req: "#1", Class: "discovery", Verb: "get", Verdict: &audit.Verdict{Action: "allow", By: "policy"}})
+	w.Log(audit.Event{Event: "request", Req: "#2", Class: "write", Verb: "patch", Target: "configmap/a in shop",
+		Verdict: &audit.Verdict{Action: "deny", By: "kube-belay", Reason: "kube-belay was stopped while the request waited"}})
+	w.Log(audit.Event{Event: "request", Req: "#3", Class: "write", Verb: "patch", Target: "configmap/b in shop",
+		Verdict: &audit.Verdict{Action: "abandoned", By: "agent", Reason: "the client stopped waiting"}})
+	w.Close()
+	_, out, _ := run("log", "--dir", dir)
+	if strings.Contains(out, "#1 ") || !strings.Contains(out, "kube-belay was stopped") || !strings.Contains(out, "the agent stopped waiting") || strings.Contains(out, "you") {
+		t.Fatal(out)
+	}
+	if _, out, _ = run("log", "--dir", dir, "--all"); !strings.Contains(out, "discovery") {
+		t.Fatal(out)
+	}
+}
+
+// doctor notices an admin kubeconfig in the current folder, and not
+// kube-belay's own agent kubeconfig.
+func TestDoctorSeesTheCurrentFolder(t *testing.T) {
+	h := t.TempDir()
+	t.Setenv("HOME", h)
+	t.Setenv("KUBECONFIG", "")
+	wd := t.TempDir()
+	t.Chdir(wd)
+	os.WriteFile(filepath.Join(wd, "envtest.kubeconfig"), []byte("apiVersion: v1\nkind: Config\nclusters: [{name: e, cluster: {server: \"https://127.0.0.1:1\"}}]\nusers: [{name: a, user: {token: x}}]\ncontexts: [{name: envtest, context: {cluster: e, user: a}}]\n"), 0o600)
+	os.WriteFile(filepath.Join(wd, "agent.kubeconfig"), []byte("apiVersion: v1\nkind: Config\nclusters: [{name: b, cluster: {server: \"https://127.0.0.1:2\"}}]\nusers: [{name: b, user: {token: y}}]\ncontexts: [{name: belay-envtest, context: {cluster: b, user: b}}]\n"), 0o600)
+	_, out, _ := run("doctor")
+	if !strings.Contains(out, "envtest.kubeconfig is readable and holds 1 context(s): envtest") || strings.Contains(out, "agent.kubeconfig") {
+		t.Fatal(out)
 	}
 }

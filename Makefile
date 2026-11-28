@@ -4,7 +4,7 @@ SETUP_ENVTEST ?= $(shell $(GO) env GOPATH)/bin/setup-envtest
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -X github.com/andronaft/kube-belay/internal/cli.Version=$(VERSION)
 
-.PHONY: build test e2e-envtest test-all vet envtest-assets e2e-kind demo envcluster clean
+.PHONY: build test e2e-envtest test-all vet envtest-assets e2e-kind demo envcluster try clean
 
 build: ## build bin/kube-belay
 	$(GO) build -ldflags "$(LDFLAGS)" -o bin/kube-belay ./cmd/kube-belay
@@ -26,8 +26,12 @@ e2e-envtest: ## real kube-apiserver + etcd + kubectl, no Docker needed
 
 test-all: vet test e2e-envtest
 
-envcluster: ## a local envtest API server to try kube-belay against (no kubelet)
-	$(GO) run ./test/envcluster -out envtest.kubeconfig
+try: build ## try kube-belay in 2 minutes: local API server, demo namespace, serve with the built-in rules (no Docker)
+	$(GO) build -o bin/envcluster ./test/envcluster
+	bash test/try.sh
+
+envcluster: ## a local envtest API server (no kubelet); admin kubeconfig in ~/.local/state/kube-belay/try
+	KUBEBUILDER_ASSETS="$$($(MAKE) -s envtest-assets)" $(GO) run ./test/envcluster
 
 e2e-kind: ## the scripted demo on kind, with checks (needs Docker + kind)
 	bash test/e2e/run.sh
