@@ -184,7 +184,7 @@ See [CHANGELOG.md](CHANGELOG.md).
 
 ## How it works
 
-<p align="center"><img src="docs/img/where-it-sits.svg" alt="kube-belay sits on your machine between the AI agent and the Kubernetes API server: the agent has only a session kubeconfig, kube-belay keeps your real credentials, reads pass, writes are dry-run and wait for your yes in your terminal, and every decision goes to a hash-chained audit log" width="900"></p>
+<p align="center"><img src="docs/img/where-it-sits.svg" alt="kube-belay sits on your machine between the AI agent and the Kubernetes API server: the agent has only a session kubeconfig, kube-belay keeps your real credentials, reads pass, writes are dry-run and wait for your yes in your terminal, the agent gets the answer or a 403 that says why, and every decision goes to a hash-chained audit log" width="900"></p>
 
 One write, step by step:
 
@@ -192,7 +192,7 @@ One write, step by step:
 
 And when nobody is at the keyboard:
 
-<p align="center"><img src="docs/img/no-answer.svg" alt="Timeline: the write is held; after 100 seconds the agent is told the request waits for its user and stops; a yes within 15 minutes gives a one-time pass for that exact request; the agent's retry of the same command passes once, anything else is asked again" width="900"></p>
+<p align="center"><img src="docs/img/no-answer.svg" alt="Timeline: the write is held; after 100 seconds the agent is told the request waits for its user and stops; your yes, whenever you are back, gives a one-time pass for that exact request; the agent's retry of the same command within 15 minutes of your yes passes once, anything else is asked again" width="900"></p>
 
 The same in text:
 

@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" width="960" height="540" role="img" aria-label="The path of one write through kube-belay: dry run, blast radius, consequences, policy, then allow, ask or deny">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 552" width="960" height="552" role="img" aria-label="The path of one write through kube-belay: dry run, blast radius, consequences, policy, then allow, ask or deny">
 <title>The path of one write through kube-belay: dry run, blast radius, consequences, policy, then allow, ask or deny</title>
 <style>
 .bg{fill:#ffffff}.card{fill:#f6f8fa;stroke:#d0d7de;stroke-width:1.2}.acc{fill:#eef1ff;stroke:#5b63d3;stroke-width:1.6}
@@ -10,6 +10,7 @@
 .k{fill:#1f2328;font:600 12.5px -apple-system,"Segoe UI",Helvetica,Arial,sans-serif}
 .m{fill:#57606a;font:400 11.5px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 .l{stroke:#6e7781;stroke-width:1.6;fill:none}.lh{fill:#6e7781}
+.lg{stroke:#2da44e;stroke-width:1.8;fill:none}.lgh{fill:#2da44e}.la{stroke:#bf8700;stroke-width:1.8;fill:none}.lah{fill:#bf8700}
 .n{fill:#5b63d3}.nt{fill:#ffffff;font:700 12px -apple-system,"Segoe UI",Helvetica,Arial,sans-serif}
 .term{fill:#0d1117;stroke:#30363d;stroke-width:1.2}.tm{fill:#e6edf3;font:400 12px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 .tw{fill:#f0b72f;font:400 12px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}.td{fill:#8b949e;font:400 11.5px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
@@ -17,18 +18,18 @@
 @media (prefers-color-scheme:dark){
 .bg{fill:#0d1117}.card{fill:#161b22;stroke:#30363d}.acc{fill:#1c2045;stroke:#8b93f8}
 .ok{fill:#12261a;stroke:#3fb950}.no{fill:#2a1416;stroke:#f85149}.ask{fill:#2b2209;stroke:#d29922}
-.h,.t,.k{fill:#e6edf3}.s,.sub,.m{fill:#9da7b3}.l{stroke:#8b949e}.lh{fill:#8b949e}.n{fill:#8b93f8}.nt{fill:#0d1117}
+.h,.t,.k{fill:#e6edf3}.s,.sub,.m{fill:#9da7b3}.l{stroke:#8b949e}.lh{fill:#8b949e}.lg{stroke:#3fb950}.lgh{fill:#3fb950}.la{stroke:#d29922}.lah{fill:#d29922}.n{fill:#8b93f8}.nt{fill:#0d1117}
 .term{fill:#010409;stroke:#30363d}.okt{fill:#3fb950}.not{fill:#f85149}.askt{fill:#d29922}}
 </style>
-<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="lh" d="M0 0L10 5L0 10z"/></marker></defs>
-<rect class="bg" width="960" height="540" rx="12"/>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="lh" d="M0 0L10 5L0 10z"/></marker><marker id="ag" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="lgh" d="M0 0L10 5L0 10z"/></marker><marker id="aa" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="lah" d="M0 0L10 5L0 10z"/></marker></defs>
+<rect class="bg" width="960" height="552" rx="12"/>
 <text class="h" x="40" y="46" text-anchor="start">What happens to one write</text>
-<text class="sub" x="40" y="70" text-anchor="start">Reads pass straight through. Every write takes this path before it can touch the cluster.</text>
+<text class="sub" x="40" y="70" text-anchor="start">Reads pass straight through; Secret values, exec and port-forward wait for you. Every write takes this path first.</text>
 <rect class="card" x="40" y="100" width="160" height="104" rx="10"/>
 <circle class="n" cx="62" cy="126" r="11"/><text class="nt" x="62" y="130" text-anchor="middle">1</text>
 <text class="t" x="80" y="131" text-anchor="start">Agent’s write</text>
-<text class="m" x="54" y="160" text-anchor="start">kubectl delete</text>
-<text class="m" x="54" y="178" text-anchor="start">namespace demo</text>
+<text class="m" x="54" y="160" text-anchor="start">kubectl delete pvc</text>
+<text class="m" x="54" y="178" text-anchor="start">data-postgres-0</text>
 <path class="l" d="M200 152H218" marker-end="url(#a)"/>
 <rect class="card" x="220" y="100" width="160" height="104" rx="10"/>
 <circle class="n" cx="242" cy="126" r="11"/><text class="nt" x="242" y="130" text-anchor="middle">2</text>
@@ -46,7 +47,7 @@
 <circle class="n" cx="602" cy="126" r="11"/><text class="nt" x="602" y="130" text-anchor="middle">4</text>
 <text class="t" x="620" y="131" text-anchor="start">Consequences</text>
 <text class="s" x="594" y="160" text-anchor="start">plain words from code:</text>
-<text class="s" x="594" y="178" text-anchor="start">“stops 3 pods”</text>
+<text class="s" x="594" y="178" text-anchor="start">“the data is destroyed”</text>
 <path class="l" d="M740 152H758" marker-end="url(#a)"/>
 <rect class="acc" x="760" y="100" width="160" height="104" rx="10"/>
 <circle class="n" cx="782" cy="126" r="11"/><text class="nt" x="782" y="130" text-anchor="middle">5</text>
@@ -57,29 +58,32 @@
 <path class="l" d="M180 236V268" marker-end="url(#a)"/>
 <path class="l" d="M480 236V268" marker-end="url(#a)"/>
 <path class="l" d="M780 236V268" marker-end="url(#a)"/>
-<rect class="ok" x="60" y="270" width="240" height="92" rx="10"/>
+<rect class="ok" x="60" y="270" width="240" height="104" rx="10"/>
 <text class="t okt" x="80" y="300" text-anchor="start">allow</text>
-<text class="s" x="80" y="322" text-anchor="start">forwarded exactly as sent</text>
-<text class="s" x="80" y="340" text-anchor="start">and written to the log</text>
-<rect class="ask" x="360" y="270" width="240" height="92" rx="10"/>
+<text class="s" x="80" y="322" text-anchor="start">forwarded exactly as sent,</text>
+<text class="s" x="80" y="340" text-anchor="start">findings go to the agent</text>
+<text class="s" x="80" y="358" text-anchor="start">as warnings</text>
+<rect class="ask" x="360" y="270" width="240" height="104" rx="10"/>
 <text class="t askt" x="380" y="300" text-anchor="start">ask</text>
 <text class="s" x="380" y="322" text-anchor="start">held; the prompt appears in</text>
-<text class="s" x="380" y="340" text-anchor="start">YOUR terminal, nowhere else</text>
-<rect class="no" x="660" y="270" width="240" height="92" rx="10"/>
+<text class="s" x="380" y="340" text-anchor="start">YOUR terminal, nowhere else.</text>
+<text class="s" x="380" y="358" text-anchor="start">Critical: y, then the word yes</text>
+<rect class="no" x="660" y="270" width="240" height="104" rx="10"/>
 <text class="t not" x="680" y="300" text-anchor="start">deny</text>
 <text class="s" x="680" y="322" text-anchor="start">HTTP 403 that tells the agent</text>
-<text class="s" x="680" y="340" text-anchor="start">to stop and tell you</text>
-<path class="l" d="M480 362V386"/>
-<path class="l" d="M330 386H630"/>
-<path class="l" d="M330 386V408" marker-end="url(#a)"/>
-<path class="l" d="M630 386V408" marker-end="url(#a)"/>
-<rect class="ok" x="200" y="410" width="260" height="76" rx="10"/>
-<text class="t okt" x="220" y="438" text-anchor="start">you press y</text>
-<text class="s" x="220" y="460" text-anchor="start">dry-run again; if nothing changed,</text>
-<text class="s" x="220" y="476" text-anchor="start">the same bytes go to the cluster</text>
-<rect class="no" x="500" y="410" width="260" height="76" rx="10"/>
-<text class="t not" x="520" y="438" text-anchor="start">you press n</text>
-<text class="s" x="520" y="460" text-anchor="start">403: “your user said no”,</text>
-<text class="s" x="520" y="476" text-anchor="start">with the note you typed</text>
-<text class="sub" x="480" y="518" text-anchor="middle">Rules are code, not a model. Every step lands in the audit log.</text>
+<text class="s" x="680" y="340" text-anchor="start">to stop and tell you;</text>
+<text class="s" x="680" y="358" text-anchor="start">nobody is asked</text>
+<path class="l" d="M480 374V398"/>
+<path class="l" d="M330 398H630"/>
+<path class="l" d="M330 398V420" marker-end="url(#a)"/>
+<path class="l" d="M630 398V420" marker-end="url(#a)"/>
+<rect class="ok" x="200" y="422" width="260" height="76" rx="10"/>
+<text class="t okt" x="220" y="450" text-anchor="start">you press y</text>
+<text class="s" x="220" y="472" text-anchor="start">dry-run again; if nothing changed,</text>
+<text class="s" x="220" y="488" text-anchor="start">the same bytes go to the cluster</text>
+<rect class="no" x="500" y="422" width="260" height="76" rx="10"/>
+<text class="t not" x="520" y="450" text-anchor="start">you press n</text>
+<text class="s" x="520" y="472" text-anchor="start">403: “your user said no”,</text>
+<text class="s" x="520" y="488" text-anchor="start">with a note if you typed one</text>
+<text class="sub" x="480" y="530" text-anchor="middle">Rules are code, not a model. Every step lands in the audit log.</text>
 </svg>
