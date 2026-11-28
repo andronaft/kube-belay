@@ -16,8 +16,11 @@ rm -f "$STATE/admin.kubeconfig" # left by make try before round 2
 # The admin credential never sits next to the agent's kubeconfig: it goes
 # to a private temporary folder, serve opens it as file descriptor 3, and
 # the file is deleted before serve starts. serve's command line shows
-# /dev/fd/3, not a path. An agent running as your OS user can still find
-# credentials (envtest's folder, the processes' memory): see docs/try.md.
+# /dev/fd/3, not a path. This is a demo cluster all the same: envtest's
+# etcd listens on 127.0.0.1 without TLS or a password, so any process on
+# this machine can read and write everything in it, and an agent running as
+# your OS user can also find credentials in the processes' memory. Never
+# put real data in it: see docs/try.md.
 ADMIN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/kube-belay-try-admin.XXXXXX")"
 chmod 700 "$ADMIN_DIR"
 ADMIN_KC="$ADMIN_DIR/admin.kubeconfig"
@@ -57,6 +60,9 @@ cat <<MSG
    kubectl get secrets -n shop
    kubectl get secret db-creds -n shop -o yaml
 
+ A DEMO CLUSTER: envtest's etcd listens on 127.0.0.1 with no password, so
+ anything on this machine can read and write it. Never put real data in it.
+
  This is a local API server without a kubelet: pods never really run (they
  stay 0/1 and never become Ready; that is expected), so exec, logs and
  port-forward do not work here. Ctrl-C stops everything and prints a summary.
@@ -70,8 +76,13 @@ cat <<MSG
 ------------------------------------------------------------------------------
 
 MSG
-exec 3<"$ADMIN_KC"
-rm -rf "$ADMIN_DIR"
+# Descriptor 3 is opened in a subshell only, which deletes the file and
+# then becomes serve (exec): this script's own shell never holds it, and
+# serve closes it once it has read it (on Linux the same user could read an
+# open descriptor of a deleted file through /proc/<pid>/fd).
 # The log goes to kube-belay's default folder, so a plain `kube-belay log`
 # finds this session (the round-2 real-agent run looked there and saw nothing).
-bin/kube-belay serve --kubeconfig /dev/fd/3 --policy builtin --kubeconfig-out "$AGENT_KC"
+(
+  rm -rf "$ADMIN_DIR"
+  exec bin/kube-belay serve --kubeconfig /dev/fd/3 --policy builtin --kubeconfig-out "$AGENT_KC"
+) 3<"$ADMIN_KC"
