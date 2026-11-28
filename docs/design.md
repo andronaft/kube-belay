@@ -533,7 +533,45 @@ watch per object, or the audit log of the API server, would see more and is for 
 - Rules KB118, KB132, KB134; ServiceAccount power summaries for workloads; managedFields owners for
   `force` server-side apply; consumers of a changed ConfigMap.
 - resourceVersion / uid preconditions on the forwarded request (v0.1 re-reads right before forwarding instead).
-- Release packaging: goreleaser, Homebrew, krew. Until then: `go install` or build from source.
+- A release: `.goreleaser.yaml` and a draft krew manifest are prepared (round 3), nothing is published; no Homebrew
+  tap. Until then: `go install` or build from source.
+
+### Not built yet: `kube-belay run -- <agent>`
+
+The proposal from the round-3 real-agent report, written down here and deliberately **not built in round 3**: it adds
+new attack surface (a socket that approves writes, a sandbox launcher), and that needs its own design review and its
+own adversarial round before it ships. Round 3 was for closing holes, not opening new ones.
+
+**What it would do.** `kube-belay run -- claude` (or any agent command) starts `serve` without its prompt and the agent
+as a child process with a scrubbed environment: `KUBECONFIG` set to the agent kubeconfig and nothing else
+Kubernetes- or cloud-related (`AWS_*`, `GOOGLE_*`, `AZURE_*`, `KUBECONFIG` paths, `SSH_AUTH_SOCK`, `DOCKER_HOST`
+removed), optionally under an OS sandbox that hides `~/.kube`, `~/.aws`, `~/.config/gcloud`, `~/.azure`, kube-belay's
+own state folder and the Docker socket (macOS `sandbox-exec` profiles, Linux bubblewrap or Landlock, or the agent's own
+sandbox such as Claude Code's). Approvals move out of the agent's terminal: `kube-belay approve` (or `watch`) in a
+second terminal connects to `serve` over a unix socket.
+
+**Threat analysis.**
+
+- *The approval socket is the new crown jewel.* Anything that can connect to it can approve. It must be a unix socket
+  in a directory only the person's uid can enter (mode 0700, socket 0600), and `serve` must check the peer's uid on
+  every connection (`SO_PEERCRED` on Linux, `LOCAL_PEERCRED` / `getpeereid` on macOS) and refuse any other uid. That
+  stops other users, **not the agent**: the agent runs as the same uid unless the sandbox separates it. So the socket
+  is only a boundary together with a sandbox that hides the socket's directory from the agent (or runs the agent as
+  another uid). Without the sandbox, `run` is no stronger than today's `serve`, and the docs must say so.
+- *The approver must stay a person.* The `approve` client must keep today's protections: the guard time and input
+  flush, typed `yes` for critical findings, nothing read from files or pipes (`approve` refuses a non-terminal
+  stdin), and a box that names the request. A tmux split of the agent's own terminal is wrong (an agent that can send
+  keys to its pane can approve itself); a desktop notification may announce a request but must never answer one.
+- *The protocol is input from a peer.* Even from the right uid, every frame is parsed strictly, sized, versioned, and
+  answers only asks that exist (by id and digest, so a stale or replayed approval cannot approve a changed request).
+- *Scrubbing is not sandboxing.* A scrubbed environment stops the agent from inheriting credentials; it does not stop
+  it from reading `~/.kube/config` from disk. Each sandbox backend needs its own tests that the agent cannot read the
+  hidden paths, reach the socket directory, or ptrace `serve`.
+- *Failure must be closed.* If the sandbox cannot be set up, `run` must stop, not start the agent unsandboxed with a
+  warning.
+
+**Why not in v0.1.** Each of these is a place where a small mistake hands the agent its own approvals, which is worse
+than the honest seat belt v0.1 is. It gets built with tests for each point above and reviewed as its own round.
 
 ### Out of scope
 

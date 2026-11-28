@@ -106,4 +106,5 @@ None of these round-3 texts has been run with a real agent yet.
 ## 5. The real fix
 
 A separate OS user, a container or a VM for the agent, holding only kube-belay's kubeconfig. `kube-belay run -- <agent>`
-with such a sandbox is planned, not built.
+with such a sandbox is planned, not built: the proposal and its threat analysis are in
+[design.md](design.md), "Not built yet".
