@@ -173,3 +173,17 @@ func TestUpgradeOutsideConnectIsUnknown(t *testing.T) {
 		}
 	}
 }
+
+// TestR2WatchLikeTheAPIServer is R2-L2 of the round-2 review: watch=yes is
+// a watch for the API server, and was a list for kube-belay.
+func TestR2WatchLikeTheAPIServer(t *testing.T) {
+	for q, want := range map[string]string{
+		"watch=true": "watch", "watch=1": "watch", "watch=yes": "watch", "watch=": "watch", "watch=TRUE": "watch",
+		"watch=0": "list", "watch=false": "list", "watch=False": "list", "": "list", "watch=0&watch=1": "list",
+	} {
+		r := Classify(httptest.NewRequest("GET", "/api/v1/namespaces/a/secrets?"+q, nil), nil)
+		if r.Verb != want {
+			t.Errorf("%q: verb %s, want %s", q, r.Verb, want)
+		}
+	}
+}

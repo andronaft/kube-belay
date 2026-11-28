@@ -56,6 +56,10 @@ type Request struct {
 	// server's dry-run answer; set by the proxy), so prompts, logs and
 	// `names:` rules can name it.
 	CreateName string
+	// Targets are the names of the objects a deletecollection would delete
+	// (from the API server's dry-run answer; set by the proxy). nil means
+	// unknown; an empty, non-nil list means none.
+	Targets []string
 
 	// DryRun is set when the API server will treat the request as a dry
 	// run: for DELETE the body decides when there is one (see deleteopts),
@@ -240,7 +244,7 @@ func parsePath(req *Request, q url.Values) {
 }
 
 func setVerb(req *Request, q url.Values) {
-	if w := q.Get("watch"); w == "true" || w == "1" {
+	if queryBool(q["watch"]) {
 		req.Watch = true
 	}
 	switch req.Method {
@@ -279,6 +283,23 @@ func setVerb(req *Request, q url.Values) {
 		}
 	}
 	// services/<name>:<port>/proxy and nodes/<name>/proxy/... both end up here.
+}
+
+// queryBool reads a boolean query parameter the way the API server does
+// (Convert_Slice_string_To_bool in apimachinery): only the first value
+// counts, and anything but "0" and "false" (any case) is true, the empty
+// string included. kube-belay
+// used to accept only true and 1, so watch=yes was classed as a list
+// (R2-L2 of the round-2 review).
+func queryBool(v []string) bool {
+	if len(v) == 0 {
+		return false
+	}
+	switch {
+	case v[0] == "0", strings.EqualFold(v[0], "false"):
+		return false
+	}
+	return true
 }
 
 func nonResourceVerb(method string) string {
