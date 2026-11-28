@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-Fixes for noise a simulated working hour found; nothing here changes what is forwarded, and nothing passes without a
+Fixes for noise a simulated working hour found; nothing here lets more through: nothing passes without a
 prompt that did not before. Each fix has a regression test ([docs/tested.md](docs/tested.md), "Wave 1").
 
 - An approved `kubectl scale` is no longer reported as "changed NOT through kube-belay" (nor in the session summary).
