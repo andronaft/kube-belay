@@ -18,10 +18,13 @@ kind get clusters 2>/dev/null | grep -qx "$CLUSTER" || { echo "no kind cluster $
 kind get kubeconfig --name "$CLUSTER" > "$WORK/scenarios-admin.kubeconfig"
 admin() { "$KUBECTL" --kubeconfig "$WORK/scenarios-admin.kubeconfig" "$@"; }
 
-echo "== loading the test images into every node"
-for i in $IMAGES; do docker pull -q "$i"; done
-# shellcheck disable=SC2086
-kind load docker-image --name "$CLUSTER" $IMAGES
+echo "== pulling the test images on every node"
+# Each node pulls itself: `kind load docker-image` fails on runners whose
+# Docker keeps multi-platform images ("content digest … not found").
+for n in $(kind get nodes --name "$CLUSTER"); do
+  for i in $IMAGES; do docker exec "$n" crictl pull "$i" >/dev/null & done
+done
+wait
 
 echo "== metrics-server (a real aggregated API)"
 admin apply -f test/e2e/metrics-server.yaml
