@@ -1,0 +1,34 @@
+name: vuln
+
+# govulncheck on main and once a week, with the release toolchain: a new
+# advisory for the Go standard library or a dependency shows up here before
+# the next tag (release.yml runs the same check and refuses to publish).
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 6 * * 1" # Mondays 06:17 UTC
+
+permissions:
+  contents: read
+
+# Keep in step with release.yml.
+env:
+  GO_VERSION: "1.27.4"
+  GOTOOLCHAIN: local
+  GOVULNCHECK_VERSION: v1.9.0
+
+jobs:
+  govulncheck:
+    name: govulncheck
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: govulncheck (fails on vulnerabilities in called code)
+        run: go run "golang.org/x/vuln/cmd/govulncheck@$GOVULNCHECK_VERSION" ./...
