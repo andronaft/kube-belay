@@ -220,17 +220,36 @@ func TestDrainWithPDB(t *testing.T) {
 		claim(t, "eviction of %s (budget allows 0): findings %s, dry run %s", guardedPod, findingIDs(a), a.Sim.State())
 	}
 
-	// The fix pack of wave 1 changes these; until it merges they are logged.
+	// The wave-1 fix pack changed these; the job lists both ids in
+	// BELAY_E2E_FIXED, so they are enforced there.
 	p := prompt(fa[0])
 	knownBroken(t, "eviction-wording", !strings.Contains(p, "a new object is created") && strings.Contains(strings.ToLower(p), "evict"),
 		"an eviction prompt should say it evicts (deletes) the pod, not that a new object is created:\n%s", p)
+	// After the fix a PDB 429 on the dry run is a refusal of the real
+	// write: nobody is asked, nothing is forwarded, and the agent gets a
+	// 403 that names the budget (kubectl drain stops instead of retrying).
 	kb152 := 0
 	for _, a := range evictions[guardedPod] {
 		if _, _, ok := finding(a, "KB152"); ok {
 			kb152++
 		}
 	}
-	knownBroken(t, "eviction-pdb-429", kb152 == 0,
-		"a PDB 429 on the dry run of an eviction should be shown as the API server's refusal, not as KB152 \"could not preview\" (%d of %d prompts for %s had KB152)",
-		kb152, len(evictions[guardedPod]), guardedPod)
+	out := r.stderr + r.stdout
+	knownBroken(t, "eviction-pdb-429", kb152 == 0 && len(evictions[guardedPod]) == 0 && forwarded == 0 &&
+		strings.Contains(out, "a PodDisruptionBudget does not allow this eviction"),
+		"a PDB 429 on the dry run of an eviction should be answered 403 naming the budget, without a prompt and without forwarding (%d prompts for %s, %d with KB152; %d forwarded; agent output:\n%s)",
+		len(evictions[guardedPod]), guardedPod, kb152, forwarded, out)
+	if len(evictions[guardedPod]) == 0 {
+		saw(t, "the eviction of %s was refused without a prompt: %q", guardedPod, firstLineWith(out, "PodDisruptionBudget"))
+	}
+}
+
+// firstLineWith returns the first line of s that contains sub, or "".
+func firstLineWith(s, sub string) string {
+	for _, l := range strings.Split(s, "\n") {
+		if strings.Contains(l, sub) {
+			return l
+		}
+	}
+	return ""
 }
