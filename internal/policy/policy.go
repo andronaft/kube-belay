@@ -214,6 +214,8 @@ func (m Match) matches(t Target, r *classify.Request) bool {
 	ns := r.Namespace
 	if r.Resource == "namespaces" && r.Group == "" && r.Name != "" {
 		ns = r.Name // a Namespace object counts as being "in" itself
+	} else if r.Resource == "namespaces" && r.Group == "" && r.CreateName != "" {
+		ns = r.CreateName
 	}
 	res := []string{r.Resource, r.GroupResource()}
 	if r.Subresource != "" {
@@ -221,7 +223,7 @@ func (m Match) matches(t Target, r *classify.Request) bool {
 	}
 	return anyMatch(m.Contexts, t.Context) && anyMatch(m.Clusters, t.Cluster) && anyMatch(m.Namespaces, ns) &&
 		anyMatch(m.Resources, res...) && anyMatch(m.Verbs, r.Verb) && anyMatch(m.Classes, string(r.Class)) &&
-		anyMatch(m.Names, r.Name) && anyMatch(m.UserAgents, r.UserAgent)
+		anyMatch(m.Names, r.Name, r.CreateName) && anyMatch(m.UserAgents, r.UserAgent)
 }
 
 // anyMatch reports whether one of the patterns matches one of the values; an
@@ -377,6 +379,9 @@ func Default() *Policy {
 // Find returns the policy file to use: the flag, else ./belay.yaml, else
 // $XDG_CONFIG_HOME/kube-belay/belay.yaml (~/.config/...). "" means none.
 func Find(flag string) (string, error) {
+	if flag == BuiltInName {
+		return "", nil
+	}
 	if flag != "" {
 		if _, err := os.Stat(flag); err != nil {
 			return "", fmt.Errorf("policy file: %w", err)
@@ -427,7 +432,7 @@ func Parse(b []byte, source string) (*Policy, error) {
 		if errors.Is(err, io.EOF) {
 			return nil, fmt.Errorf("%s: the file is empty", source)
 		}
-		return nil, fmt.Errorf("%s: %w", source, err)
+		return nil, fmt.Errorf("%s: %s", source, friendlyYAMLError(err.Error()))
 	}
 	// Second pass for rule line numbers.
 	var doc yaml.Node
@@ -561,6 +566,9 @@ func contains(l []string, s string) bool {
 // Warnings are legal but probably unintended settings, for `policy check`.
 func (p *Policy) Warnings() []string {
 	var out []string
+	for i := range p.Rules {
+		out = append(out, p.Rules[i].matchWarnings()...)
+	}
 	for _, r := range p.Rules {
 		if r.When != nil && len(r.Match.Classes) > 0 && !contains(r.Match.Classes, "write") && !contains(r.Match.Classes, "*") {
 			out = append(out, fmt.Sprintf("rule %q (line %d): `when` needs a simulated write, but its classes exclude write, so it never matches", r.Name, r.Line))

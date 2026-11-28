@@ -52,6 +52,10 @@ type Request struct {
 	Resource    string
 	Subresource string
 	Name        string
+	// CreateName is the name of the object a create makes (from the API
+	// server's dry-run answer; set by the proxy), so prompts, logs and
+	// `names:` rules can name it.
+	CreateName string
 
 	// DryRun is set when the API server will treat the request as a dry
 	// run: for DELETE the body decides when there is one (see deleteopts),
@@ -86,12 +90,16 @@ func (r *Request) GroupResource() string {
 
 // Target is a short human form: "deployment/web in shop", "namespace shop".
 func (r *Request) Target() string {
-	if r.Resource == "namespaces" && r.Name != "" && r.Subresource == "" {
-		return "namespace " + r.Name
+	name := r.Name
+	if name == "" {
+		name = r.CreateName
+	}
+	if r.Resource == "namespaces" && name != "" && r.Subresource == "" {
+		return "namespace " + name
 	}
 	s := r.Resource
-	if r.Name != "" {
-		s = Singular(r.Resource) + "/" + r.Name
+	if name != "" {
+		s = Singular(r.Resource) + "/" + name
 	}
 	if r.Subresource != "" {
 		s += " (" + r.Subresource + ")"

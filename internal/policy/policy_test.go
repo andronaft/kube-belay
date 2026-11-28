@@ -201,7 +201,7 @@ func TestGlob(t *testing.T) {
 }
 
 func TestExampleFile(t *testing.T) {
-	p, err := Load("../../belay.yaml")
+	p, err := Load("../../examples/belay.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -249,5 +249,63 @@ rules:
 	// A plain write without findings is allowed.
 	if d := p.Decide(dev, req("PATCH", "/api/v1/namespaces/a/configmaps/c"), Facts{Simulated: true}); d.Action != Allow {
 		t.Fatalf("plain write: %+v", d)
+	}
+}
+
+// policy check warns about typos and rules that can never match (the
+// README promised it; the first-user review found it did not).
+func TestWarningsForTyposAndImpossibleRules(t *testing.T) {
+	p, err := Parse([]byte(`rules:
+  - name: typo
+    match: {resources: [deploymnets], namespaces: [kube-sytem]}
+    action: deny
+  - name: never
+    match: {classes: [read], verbs: [delete]}
+    action: deny
+  - name: secrets-read
+    match: {classes: [read], resources: [secrets]}
+    action: deny
+  - name: fine
+    match: {resources: [apps/deployments, pods/exec, example.com/widgets], classes: [write, connect], verbs: [patch, exec]}
+    action: ask
+`), "belay.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := strings.Join(p.Warnings(), "\n")
+	for _, want := range []string{`resource "deploymnets" is not a built-in resource name (did you mean "deployments"?)`,
+		`namespace "kube-sytem" looks like a typo of "kube-system"`, "never matches: classes read never have verbs delete",
+		"reads of Secrets are class sensitive-read"} {
+		if !strings.Contains(w, want) {
+			t.Errorf("missing warning %q in:\n%s", want, w)
+		}
+	}
+	if strings.Contains(w, `"fine"`) {
+		t.Errorf("false warning:\n%s", w)
+	}
+	_, err = Parse([]byte("rules:\n  - name: x\n    match: {namespace: [prod]}\n    action: ask\n"), "belay.yaml")
+	if err == nil || !strings.Contains(err.Error(), "unknown key `namespace` in match (did you mean `namespaces`?)") {
+		t.Errorf("unknown key: %v", err)
+	}
+}
+
+// serve says what a policy lets through without a person.
+func TestLetsThrough(t *testing.T) {
+	p, _ := Parse([]byte(`rules:
+  - name: kind-writes-pass
+    match: {contexts: ["kind-*"], classes: [write]}
+    action: allow
+`), "belay.yaml")
+	if got := p.LetsThrough(dev); len(got) != 1 || !strings.Contains(got[0], `write requests (rule "kind-writes-pass", line 2)`) {
+		t.Errorf("kind: %v", got)
+	}
+	if got := p.LetsThrough(prod); len(got) != 0 {
+		t.Errorf("prod: %v", got)
+	}
+	if got := Default().LetsThrough(dev); len(got) != 0 {
+		t.Errorf("built-in: %v", got)
+	}
+	if path, err := Find(BuiltInName); err != nil || path != "" {
+		t.Errorf("--policy builtin: %q %v", path, err)
 	}
 }
