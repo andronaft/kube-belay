@@ -36,6 +36,40 @@ func TestVisible(t *testing.T) {
 	}
 }
 
+// TestR2InvisibleCharacters is R2-M4 of the round-2 review: characters that
+// show as nothing or as a blank reached the terminal unchanged, so
+// "cluster-admin" + a Hangul filler looked like cluster-admin, and tag
+// characters carried a hidden ASCII string.
+func TestR2InvisibleCharacters(t *testing.T) {
+	for _, c := range []struct{ name, in, want string }{
+		{"Hangul filler U+3164", "cluster-admin\u3164", `cluster-admin\u3164`},
+		{"Hangul choseong filler U+115F", "a\u115fb", `a\u115fb`},
+		{"Hangul jungseong filler U+1160", "a\u1160b", `a\u1160b`},
+		{"halfwidth Hangul filler U+FFA0", "a\uffa0b", `a\uffa0b`},
+		{"soft hyphen U+00AD", "a\u00adb", `a\xadb`},
+		{"combining grapheme joiner U+034F", "a\u034fb", `a\u034fb`},
+		{"invisible times U+2062", "a\u2062b", `a\u2062b`},
+		{"word joiner U+2060", "a\u2060b", `a\u2060b`},
+		{"tag characters", "web\U000E0041\U000E0050", `web\U000e0041\U000e0050`},
+		{"variation selector U+FE0F", "a\ufe0fb", `a\ufe0fb`},
+		{"interlinear annotation U+FFF9", "a\ufff9b", `a\ufff9b`},
+		{"no-break space U+00A0", "admin\u00a0", `admin\xa0`},
+		{"ideographic space U+3000", "a\u3000b", `a\u3000b`},
+		{"braille blank U+2800", "a\u2800b", `a\u2800b`},
+		{"Arabic letter mark U+061C", "a\u061cb", `a\u061cb`},
+	} {
+		if got := Visible(c.in); got != c.want {
+			t.Errorf("%s: Visible(%q) = %q, want %q", c.name, c.in, got, c.want)
+		}
+	}
+	// Ordinary text in other scripts stays as it is.
+	for _, ok := range []string{"Привіт", "日本語", "한국어", "café", "naïve", "✓ ─ → …", "emoji 🙂"} {
+		if got := Visible(ok); got != ok {
+			t.Errorf("Visible(%q) = %q, want it unchanged", ok, got)
+		}
+	}
+}
+
 func TestWriterKeepsSplitRunes(t *testing.T) {
 	var b strings.Builder
 	w := NewWriter(&b)
