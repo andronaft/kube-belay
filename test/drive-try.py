@@ -140,6 +140,7 @@ agentout = "\n".join(log)
 def shorten(s):
     s = s.replace(STATE + "/home", "~").replace(STATE, "~/.local/state")
     s = s.replace(assets, "<envtest assets>")
+    s = s.replace(REPO, "<repo>")  # the checkout's own path says nothing about kube-belay
     s = s.replace(os.path.expanduser("~"), "~")
     return s
 
@@ -156,7 +157,7 @@ with open(OUT, "w") as f:
     f.write("# `make try`, driven once\n\n")
     f.write("A real run of `make try` on %s, driven through a pseudo-terminal by `test/drive-try.py`: the keys were typed\n"
             "into the serve terminal by the script, and kubectl played the agent in a second process. Paths are\n"
-            "shortened (`~`, `<envtest assets>`); nothing else was edited.\n\n" % time.strftime("%d.%m.%Y"))
+            "shortened (`~`, `<envtest assets>`, `<repo>` for the checkout); nothing else was edited.\n\n" % time.strftime("%d.%m.%Y"))
     f.write("Keys typed, in order: `m` + note `deploy v2 first` (the Service patch); `n` (the scale to 0); `y`, then\n"
             "`no` at the typed-yes question, then `n` (the PVC delete, which is critical); `n` (the Secret read); `r`\n"
             "(the first ConfigMap of the apply: yes to the rest of the command); Ctrl-C at the end.\n\n")
