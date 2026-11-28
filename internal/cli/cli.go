@@ -23,6 +23,7 @@ Usage:
   kube-belay log verify [files]     check the log's hash chain
   kube-belay policy check [file]    validate belay.yaml (--print-default shows the built-in rules)
   kube-belay doctor                 list easy ways around kube-belay on this machine
+  kube-belay agent-rules            print instructions for your agent (>> CLAUDE.md, AGENTS.md)
   kube-belay --version
 
 Run "kube-belay <command> --help" for the flags of a command.
@@ -67,6 +68,8 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		return Policy(args[1:], stdout, stderr)
 	case "doctor":
 		return Doctor(args[1:], stdout, stderr)
+	case "agent-rules":
+		return AgentRulesCmd(args[1:], stdout, stderr)
 	}
 	fmt.Fprintf(stderr, "kube-belay: unknown command %q\n\n%s", args[0], usage)
 	return 2

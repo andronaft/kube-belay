@@ -23,8 +23,10 @@ func Log(args []string, stdout, stderr io.Writer) int {
 	}
 	fs := flag.NewFlagSet("log", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	dir := fs.String("dir", "", "log directory (default: ~/.local/state/kube-belay/audit)")
+	dir := fs.String("log-dir", "", "log directory, as serve --log-dir (default: ~/.local/state/kube-belay/audit)")
+	fs.StringVar(dir, "dir", "", "the same as --log-dir")
 	since := fs.Duration("since", 0, "only requests newer than this (e.g. 1h)")
+	summary := fs.Bool("summary", false, "one summary per session: passed, asked, approved, rejected, timed out, changes not through kube-belay")
 	writes := fs.Bool("writes", false, "only writes, connects and refused requests")
 	all := fs.Bool("all", false, "also discovery requests (hidden by default)")
 	asJSON := fs.Bool("json", false, "print the raw JSON lines")
@@ -46,6 +48,23 @@ func Log(args []string, stdout, stderr io.Writer) int {
 	cutoff := time.Time{}
 	if *since > 0 {
 		cutoff = time.Now().Add(-*since)
+	}
+	if *summary {
+		var keep []audit.Event
+		for _, e := range events {
+			ts, _ := time.Parse("2006-01-02T15:04:05.000Z", e.TS)
+			if (*sess == "" || e.Session == *sess) && (cutoff.IsZero() || !ts.Before(cutoff)) {
+				keep = append(keep, e)
+			}
+		}
+		sums := Summarize(keep)
+		if len(sums) == 0 {
+			fmt.Fprintf(stdout, "no sessions in %s\n", home(d))
+		}
+		for _, s := range sums {
+			s.Print(stdout)
+		}
+		return 0
 	}
 	// One row per request: its last request/decision line wins.
 	type row struct {
@@ -193,7 +212,8 @@ func logDir(d string) string {
 func logVerify(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("log verify", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	dir := fs.String("dir", "", "log directory (default: ~/.local/state/kube-belay/audit)")
+	dir := fs.String("log-dir", "", "log directory, as serve --log-dir (default: ~/.local/state/kube-belay/audit)")
+	fs.StringVar(dir, "dir", "", "the same as --log-dir")
 	expect := fs.String("expect", "", "the \"Last log hash\" serve printed when it stopped: proves nothing was cut after it")
 	if err := fs.Parse(args); err != nil {
 		return 2

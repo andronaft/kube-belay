@@ -3,13 +3,17 @@ package cli
 import (
 	"bytes"
 	"fmt"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/andronaft/kube-belay/internal/audit"
+	"github.com/andronaft/kube-belay/internal/classify"
 	"github.com/andronaft/kube-belay/internal/consequence"
+	"github.com/andronaft/kube-belay/internal/message"
+	"github.com/andronaft/kube-belay/internal/policy"
 )
 
 func run(args ...string) (int, string, string) {
@@ -190,5 +194,68 @@ func TestR2DoctorSeesStateFolderAndEnvtest(t *testing.T) {
 	}
 	if strings.Contains(out, "agent.kubeconfig") {
 		t.Errorf("doctor lists kube-belay's own agent kubeconfig:\n%s", out)
+	}
+}
+
+// agent-rules prints the snippet for an agent's instruction file; its
+// quotes match the texts the agent really gets.
+func TestAgentRules(t *testing.T) {
+	code, out, _ := run("agent-rules")
+	if code != 0 || !strings.HasPrefix(out, "## Kubernetes in this project: kube-belay") {
+		t.Fatal(code, out)
+	}
+	for _, quoted := range []string{"is waiting for your user", "said no to", "is not allowed by your user's rules"} {
+		if !strings.Contains(out, quoted) {
+			t.Errorf("snippet misses %q", quoted)
+		}
+	}
+	r := classifyReq("DELETE", "/api/v1/namespaces/demo")
+	for _, text := range []string{message.Rejected("#1", r, ""), message.Held("#1", r, policy.Decision{Rule: "default:write"}), message.Denied("#1", r, policy.Decision{Rule: "x"})} {
+		found := false
+		for _, quoted := range []string{"is waiting for your user", "said no to", "is not allowed by your user's rules"} {
+			found = found || strings.Contains(text, quoted)
+		}
+		if !found {
+			t.Errorf("the snippet quotes none of: %s", text)
+		}
+	}
+}
+
+func classifyReq(method, url string) *classify.Request {
+	return classify.Classify(httptest.NewRequest(method, url, nil), nil)
+}
+
+// Round 2 (real-agent report): log and serve take the same --log-dir flag
+// (-dir still works), and --summary counts what happened in a session.
+func TestR2LogSummary(t *testing.T) {
+	dir := t.TempDir()
+	w, _ := audit.Open(dir, "s1")
+	held := &audit.Verdict{Action: "held", By: "kube-belay"}
+	w.Log(audit.Event{Event: "request", Req: "#1", Class: "discovery", Verdict: &audit.Verdict{Action: "allow", By: "policy"}})
+	w.Log(audit.Event{Event: "request", Req: "#2", Class: "read", Verdict: &audit.Verdict{Action: "allow", By: "policy"}})
+	w.Log(audit.Event{Event: "request", Req: "#3", Class: "write", Verdict: held})
+	w.Log(audit.Event{Event: "request", Req: "#3", Class: "write", Verdict: &audit.Verdict{Action: "allow", By: "person"}})
+	w.Log(audit.Event{Event: "request", Req: "#4", Class: "write", Verdict: held})
+	w.Log(audit.Event{Event: "request", Req: "#4", Class: "write", Verdict: &audit.Verdict{Action: "deny", By: "person"}})
+	w.Log(audit.Event{Event: "request", Req: "#5", Class: "write", Verdict: held})
+	w.Log(audit.Event{Event: "request", Req: "#5", Class: "write", Verdict: &audit.Verdict{Action: "held", By: "kube-belay", Reason: "hold time ran out"}})
+	w.Log(audit.Event{Event: "request", Req: "#6", Class: "write", Verdict: &audit.Verdict{Action: "allow", By: "grant", Grant: "helm release web2 (#3)"}})
+	w.Log(audit.Event{Event: "request", Req: "#7", Class: "write", Verdict: &audit.Verdict{Action: "deny", By: "policy"}})
+	w.Log(audit.Event{Event: "out_of_band", Req: "#4", Target: "namespace demo", Note: "namespace demo was deleted NOT through kube-belay"})
+	w.Close()
+	for _, flag := range []string{"--log-dir", "-dir", "--dir"} {
+		code, out, errs := run("log", flag, dir, "--summary")
+		if code != 0 {
+			t.Fatalf("%s: %d %s", flag, code, errs)
+		}
+		for _, want := range []string{"Session s1: 6 request(s)", "passed without asking you: 1", "asked you: 3 (approved 1, rejected 1, unanswered when the agent was told to wait 1",
+			"earlier yes of yours ([r], [a], a Helm release, a late yes): 1", "denied by a rule, nobody asked: 1", "changes NOT through kube-belay seen: 1", "namespace demo was deleted NOT through kube-belay"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("%s: summary misses %q:\n%s", flag, want, out)
+			}
+		}
+	}
+	if code, out, _ := run("log", "verify", "--log-dir", dir); code != 0 || !strings.Contains(out, "OK") {
+		t.Errorf("verify --log-dir: %s", out)
 	}
 }

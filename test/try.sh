@@ -57,11 +57,21 @@ cat <<MSG
    kubectl get secrets -n shop
    kubectl get secret db-creds -n shop -o yaml
 
- This is a local API server without a kubelet: pods never really run, so
- exec, logs and port-forward do not work here. Ctrl-C stops everything.
+ This is a local API server without a kubelet: pods never really run (they
+ stay 0/1 and never become Ready; that is expected), so exec, logs and
+ port-forward do not work here. Ctrl-C stops everything and prints a summary.
+
+ kube-belay itself is $PWD/bin/kube-belay. To run \`kube-belay log\` or
+ \`kube-belay doctor\` in a third terminal, first:
+
+   export PATH="$PWD/bin:\$PATH"     # or: go install ./cmd/kube-belay
+
+ then \`kube-belay log --writes\` shows this session (same log folder).
 ------------------------------------------------------------------------------
 
 MSG
 exec 3<"$ADMIN_KC"
 rm -rf "$ADMIN_DIR"
-bin/kube-belay serve --kubeconfig /dev/fd/3 --policy builtin --kubeconfig-out "$AGENT_KC" --log-dir "$STATE/audit"
+# The log goes to kube-belay's default folder, so a plain `kube-belay log`
+# finds this session (the round-2 real-agent run looked there and saw nothing).
+bin/kube-belay serve --kubeconfig /dev/fd/3 --policy builtin --kubeconfig-out "$AGENT_KC"

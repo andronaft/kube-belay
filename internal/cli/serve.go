@@ -169,6 +169,7 @@ func Serve(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "  wait      a held request waits %s, then the agent is told to wait for you\n", pol.HoldTimeout.Duration)
 	fmt.Fprintf(stdout, "  log       %s\n", home(dir))
 	fmt.Fprintf(stdout, "  agent     export KUBECONFIG=%s\n", kcPath)
+	fmt.Fprintf(stdout, "            and give the agent the rules: kube-belay agent-rules >> CLAUDE.md (or AGENTS.md)\n")
 	if answers != "" {
 		fmt.Fprintf(stdout, "\n  *** DEMO BUILD: answers come from %s, not from a person ***\n", answers)
 	}
@@ -234,6 +235,15 @@ func Serve(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	_ = logw.Log(audit.Event{Event: "session_end", Context: up.Context, Note: fmt.Sprintf("%d lines before this one", logw.Lines())})
+	if sum, err := sessionSummary(dir, sessionID); err == nil {
+		fmt.Fprintln(stdout)
+		sum.Print(stdout)
+		fmt.Fprintf(stdout, "  (again later: kube-belay log --summary --session %s", sessionID)
+		if *logDir != "" {
+			fmt.Fprintf(stdout, " --log-dir %s", home(dir))
+		}
+		fmt.Fprintln(stdout, ")")
+	}
 	fmt.Fprintf(stdout, "\nkube-belay stopped. The agent's kubeconfig now points at a closed port: its requests fail with \"connection refused\" until you start serve again (the kubeconfig path stays the same, so the agent needs no restart).\nLast log hash: %s\n(later, `kube-belay log verify --expect %s` shows whether anything was cut from the end of this session's log)\n", logw.LastHash(), logw.LastHash())
 	_ = safeOut.Flush()
 	return code
