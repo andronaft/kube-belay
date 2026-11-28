@@ -1,0 +1,48 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: unit + envtest
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: vet and format
+        run: make vet
+      - name: build
+        run: go build ./...
+      - name: envtest binaries (kube-apiserver, etcd, kubectl)
+        run: echo "KUBEBUILDER_ASSETS=$(make -s envtest-assets)" >> "$GITHUB_ENV"
+      - name: go test ./... (unit, fake API server, envtest)
+        run: go test -race -count=1 ./... 2>&1 | tee test.log
+      - name: test summary
+        if: always()
+        run: tail -n 40 test.log
+
+  e2e-kind:
+    name: e2e on kind (demo, exec, port-forward)
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: install kind and kubectl
+        run: |
+          go install sigs.k8s.io/kind@v0.30.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          curl -fsSLo kubectl "https://dl.k8s.io/release/v1.34.1/bin/linux/amd64/kubectl"
+          chmod +x kubectl && sudo mv kubectl /usr/local/bin/
+      - name: run test/e2e/run.sh
+        run: bash test/e2e/run.sh

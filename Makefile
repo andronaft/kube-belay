@@ -1,0 +1,41 @@
+GO ?= go
+ENVTEST_K8S ?= 1.34.x
+SETUP_ENVTEST ?= $(shell $(GO) env GOPATH)/bin/setup-envtest
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+LDFLAGS := -X github.com/andronaft/kube-belay/internal/cli.Version=$(VERSION)
+
+.PHONY: build test e2e-envtest test-all vet envtest-assets e2e-kind demo envcluster clean
+
+build: ## build bin/kube-belay
+	$(GO) build -ldflags "$(LDFLAGS)" -o bin/kube-belay ./cmd/kube-belay
+
+vet:
+	$(GO) vet ./...
+	$(GO) vet -tags belaydemo ./...
+	@test -z "$$(gofmt -l .)" || (gofmt -l .; echo "gofmt needed"; exit 1)
+
+test: ## unit tests and proxy tests with a fake API server (no cluster)
+	$(GO) test -race ./internal/... ./cmd/...
+
+envtest-assets: ## download kube-apiserver, etcd and kubectl for envtest
+	@test -x $(SETUP_ENVTEST) || $(GO) install sigs.k8s.io/controller-runtime/tools/setup-envtest@latest
+	@$(SETUP_ENVTEST) use $(ENVTEST_K8S) -p path
+
+e2e-envtest: ## real kube-apiserver + etcd + kubectl, no Docker needed
+	KUBEBUILDER_ASSETS="$$($(MAKE) -s envtest-assets)" $(GO) test -count=1 -v ./test/envtest/
+
+test-all: vet test e2e-envtest
+
+envcluster: ## a local envtest API server to try kube-belay against (no kubelet)
+	$(GO) run ./test/envcluster -out envtest.kubeconfig
+
+e2e-kind: ## the scripted demo on kind, with checks (needs Docker + kind)
+	bash test/e2e/run.sh
+
+demo: ## the same, slower, for watching or recording; needs Docker + kind
+	@echo "This demo needs a kind cluster (Docker). The agent is demo/agent.sh, a script;"
+	@echo "the approver is demo/answers.txt, read by a demo-only build. Both are scripted."
+	PAUSE=2 bash test/e2e/run.sh
+
+clean:
+	rm -rf bin envtest.kubeconfig

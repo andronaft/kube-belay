@@ -1,0 +1,24 @@
+# Scripted answers for the demo build (go build -tags belaydemo). One line
+# per held request, in order: y, n, "m <note>" (no, with a note), or
+# "sleep <duration>" to pause first. A normal kube-belay build cannot read
+# this file: approvals come only from the keyboard of the serve terminal.
+
+# 1. delete pvc data-postgres-0
+sleep 3s
+m no: the config is wrong, not the data
+# 2. patch configmap postgres-config
+sleep 2s
+y
+# 3. delete pod postgres-0 (restart)
+y
+# 4. get secret postgres-password
+n
+# 5. exec deploy/web -- nginx -v (also covers kubectl's WebSocket-to-SPDY fallback)
+y
+# 6. port-forward svc/web
+y
+# 7. scale deployment/web --replicas=0
+n
+# 8. delete namespace shop
+sleep 2s
+n
