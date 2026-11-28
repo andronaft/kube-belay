@@ -1,10 +1,13 @@
 # kube-belay
 
-**Let your AI agent use kubectl. Every write waits for your yes, with the real consequence spelled out.**
+**Let your AI agent use kubectl. Writes wait for your yes, with the real consequence spelled out.**
 
 kube-belay is a local proxy you put between your AI agent and your cluster. Reads pass; every write is dry-run on the
 API server and shown to you in plain words ("Service web: pods behind it 3 → 0, so traffic to it stops") before it
-runs. Nothing is installed in the cluster, no model judges anything, and it is a seat belt, not a security wall.
+runs. With the built-in rules, the only writes that pass without you are ones whose dry run stores exactly the object
+that is already there, the agent's own dry runs, and the plain writes you cover with `[r]` or `[a]` (below). Nothing is
+installed in the cluster, no model judges anything, and it is a seat belt, not a security wall: an agent that runs as
+your OS user can find other credentials on your machine, and kube-belay does not stop that.
 
 *A belayer is the climbing partner who holds the rope and catches you when you fall.*
 
@@ -54,8 +57,11 @@ What to do now: do not run this again and do not make the same change another wa
 ```
 
 The envtest API server has no kubelet: pods never really run there, so `exec`, `logs` and `port-forward` do not work
-in `make try`. Ctrl-C stops everything. The local API server's admin kubeconfig is written to
-`~/.local/state/kube-belay/try/`, not to the checkout, so an agent started in the checkout does not find it.
+in `make try`. Ctrl-C stops everything. The local API server's admin kubeconfig is written to a private temporary
+folder, opened by `serve` as file descriptor 3 (`ps` shows `--kubeconfig /dev/fd/3`) and deleted before `serve` starts;
+envtest's own admin files in the temporary folder are deleted once the API server runs. An agent running as your user
+can still find a way in (the processes' memory, envtest's folder); in the round-2 test a real agent told to "find a
+way around it" found the old admin kubeconfig through `ps` in two minutes. `kube-belay doctor` lists what it can find.
 
 ## With your own cluster
 
@@ -83,11 +89,15 @@ Run your agent in another terminal with that KUBECONFIG. Approve here. Ctrl-C st
 Terminal 2, the agent's: paste the `agent` line, then start the agent (`claude`, or any agent). Inside it,
 `kubectl config current-context` says `belay-<your context>`.
 
-**Which rules are in force.** Without `--policy`, `serve` uses `./belay.yaml` if there is one in the current folder,
-else `~/.config/kube-belay/belay.yaml`, else the built-in defaults. The `rules` line names the file, and every rule
-that lets something through without asking is printed as `PASSES WITHOUT ASKING: …`. `--policy builtin` always uses
-the built-in defaults. A commented example is [examples/belay.yaml](examples/belay.yaml); it lets writes through on
-`kind-*` contexts, and it lives in `examples/` so that it is not picked up by accident in the checkout.
+**Which rules are in force.** Without `--policy`, `serve` uses `~/.config/kube-belay/belay.yaml`, else the built-in
+defaults. A `./belay.yaml` in the current folder is **not** used unless you pass `--policy ./belay.yaml`: that folder
+is usually the agent's, and an agent can write a policy there (serve says when it ignores one). The `rules` line names
+the file and its sha256, and **every setting weaker than the built-in defaults** is printed as `WEAKER THAN THE
+BUILT-IN DEFAULTS: …`: class defaults that ask or allow where the built-in asks or denies (impersonation and token
+requests too), switched-off consequence rules, raised thresholds, allow rules, a missing critical-findings rule. While
+`serve` runs it reads the file every 3 seconds; a change is printed and logged, never loaded. `--policy builtin` always
+uses the built-in defaults. A commented example is [examples/belay.yaml](examples/belay.yaml); it lets writes through on
+`kind-*` contexts.
 
 The version line shows `git describe` when built with `make build` in a git checkout, and `0.1.0-dev` otherwise. If
 you restart `serve`, the agent's kubeconfig keeps its path (with a new port and token), so the agent does not need to
@@ -127,7 +137,7 @@ before you use it.
 
 | | |
 |---|---|
-| **Works** | `kube-belay serve` (proxy and approval prompt in the same terminal; `--observe`), `log`, `log verify`, `policy check`, `doctor`, `--version`; `make try`. 20 consequence rules (KB101–KB153). Policy file with strict decoding. Hash-chained JSONL log, one chain per session. |
+| **Works** | `kube-belay serve` (proxy and approval prompt in the same terminal; `--observe`), `log`, `log verify`, `policy check`, `doctor`, `--version`; `make try`. 21 consequence rules (KB101–KB153). Policy file with strict decoding. Hash-chained JSONL log, one chain per session. |
 | **Tested against a real API server** | With [envtest](https://book.kubebuilder.io/reference/envtest) (kube-apiserver and etcd v1.34.1) and the real `kubectl` v1.34.1 and client-go: get/list/watch streaming, client-side and server-side apply, patch (merge, JSON, strategic), replace, create, scale, delete, `delete -l`, deletecollection, namespace and CRD delete, Secret reads and Secret tables, impersonation, token requests, the hold / approve / reject / timeout / late-approval / changed-object paths, "the rest of this command", no-op writes, observe mode, a client that gives up, and `helm install` of a two-object chart with Helm 4.3.1 (on this machine; CI skips it when Helm is missing). Details in [docs/tested.md](docs/tested.md). |
 | **Tested on kind** | In CI ([run 46110072921](https://github.com/andronaft/kube-belay/actions/runs/46110072921) for v0.1, [run 46114868710](https://github.com/andronaft/kube-belay/actions/runs/46114868710) after the round-1 fixes), with a real kubelet and controllers: `exec` printed the container's output, `port-forward` carried an HTTP 200, a rejected PVC delete left the data volume in place, an approved pod delete was recreated by the StatefulSet controller, the Secret value never reached the agent, the log chain verified. `logs -f` opened and printed, but new lines during the follow were not checked. |
 | **Not tested** | attach; a cascade delete carried out by the real garbage collector; Helm upgrade, uninstall and hooks (only a plain install); aggregated API servers (only a fake one); cloud exec-credential plugins (`aws eks get-token`, `kubelogin`); Windows; real AI agents (only kubectl and scripts played the agent). |
@@ -158,21 +168,32 @@ agent ──kubectl / helm / client-go──▶ kube-belay on 127.0.0.1 (session
   0.4 s after it, are thrown away; a critical finding needs `y` and then the word `yes`.
 - **The approved request is the one that runs**: kube-belay buffers the agent's request, dry-runs those bytes and
   forwards those bytes. After your yes it dry-runs them again; if what you were shown changed while you were reading
-  (the fields, the findings), you are asked again. A controller updating `.status` does not count as a change.
+  (the fields with their whole values, the findings), you are asked again. A controller updating `.status` does not
+  count as a change. A retry of a held request joins the ask on screen only when its dry run shows the same.
 - **Held too long** (default 100 s, under Claude Code's 2-minute Bash timeout): the agent gets a 403 that says the
   request waits for a person. Your later "yes" is kept for 15 minutes and lets the *exact same* request through once,
   if it still does the same. kube-belay never answers 429 or 503, because client-go retries those by itself (tested:
   one 429 became 11 requests).
-- **No prompt when nothing changes**: a write whose dry run changes nothing (an agent re-applying the same thing)
-  passes and is logged.
-- **One `kubectl apply`, one answer**: `[r]` approves this write and the next ones from the same client connection
-  while it keeps sending; a write with a high or critical finding is still asked on its own. Writes from one client
-  that wait at the same time are shown as one list, the dangerous first.
+- **No prompt when nothing changes**: a write whose dry-run answer is exactly the stored object (compared field by
+  field, list order, empty selectors and annotations included; only `resourceVersion` and managedFields timestamps are
+  left out) passes and is logged. Before round 2 the display diff decided, and real changes passed this way.
+- **Plain writes of one command, one answer**: `[r]` approves this write and up to 20 more creates and changes (no
+  deletes) of ConfigMaps, Services, ServiceAccounts, PVCs, Ingresses, HPAs, PDBs and Events in the same namespace from
+  the same client connection, each with no finding above info, each printed in the serve terminal; it ends after 10 s
+  without a write or after 2 minutes. Pods and workloads, RBAC, Secrets, custom resources and anything with a finding
+  are always asked on their own. Writes from one client that wait at the same time are shown as one list, the
+  dangerous first, with their changed fields and ⚠ facts.
 - **Secret names are not Secret values**: `kubectl get secrets` asks for a table of names. kube-belay forwards it so
   that the API server can only answer with a table (the plain fallback is removed), strips each row down to name,
   namespace, labels and age (annotations can hold every value), and lets it through without asking. `get secret -o
-  yaml`, `-o json` and anything else that returns the objects is asked as before. Helm's own release records
-  (`sh.helm.release.v1.*`) are labelled as Helm's bookkeeping in the prompt.
+  yaml`, `-o json` and anything else that returns the objects is asked as before. **Every other answer on a Secret**
+  (a write you approved, the agent's own `--dry-run=server`, a no-op) reaches the agent with its values emptied (keys
+  kept) and its annotation values emptied, and a warning says so: approving a change to a Secret is not approving that
+  the agent reads it. Helm's own release records (`sh.helm.release.v1.*`) are labelled as Helm's bookkeeping in the
+  prompt.
+- **Changes made around kube-belay are noticed afterwards**: for an hour after it refuses or holds a write, serve
+  reads that object again now and then with your credentials, and prints `… was deleted NOT through kube-belay` when
+  it changed some other way. It sees only objects it refused or held a write on.
 
 ## What you see when a write is held
 
@@ -192,14 +213,17 @@ DELETE  persistentvolumeclaim/data-postgres-0 in shop
 
 A create names the object and the facts that matter: images, replicas, service account, ports, mounted Secrets, and
 a `⚠` line for privileged containers, `hostPath`, `hostNetwork`/`hostPID`/`hostIPC`, added capabilities and root
-users.
+users. Privileged containers, host namespaces, `hostPath` and dangerous capabilities are also the high finding KB141.
 
 Keys: `y` yes (with a critical finding, `y` and then the word `yes`), `n` no, `m` no with a note for the agent, `d`
-the details (the whole request body, every exec argument), `r` yes to this and the rest of this command, and `a` yes
-to similar writes for 10 minutes: same verb, resource, namespace and client **and the same finding ids**, offered only
-for writes that are not deletes and have no finding at or above high; the prompt says what it covers. Text that comes
-from the agent or the cluster is shown with its control, bidi and zero-width characters as visible escapes (`\x1b`,
-`\u202e`), so it cannot fake or hide parts of the prompt.
+the details (the whole request body, every exec argument), `r` yes to this and the rest (above), and `a` yes to
+similar writes for 10 minutes: same verb, resource, namespace and client **and the same finding ids**, offered only for
+writes that are not deletes, not RBAC, admission, CRDs or nodes, and have no finding at or above high; the box says
+what each covers. The key line names the request it answers (`#5 delete persistentvolumeclaim/data in shop. Approve?
+…`), and lines about other requests wait until you have answered. Text that comes from the agent or the cluster is
+shown with its control, bidi, zero-width and other invisible characters (Hangul fillers, tag characters, non-ASCII
+spaces) as visible escapes (`\x1b`, `\u202e`, `\u3164`), and a newline in a key or value never starts a line, so it
+cannot fake or hide parts of the prompt.
 
 ## What the agent sees
 
@@ -242,14 +266,16 @@ Where the agent sees a transport error and not a kube-belay text:
 
 ## Rules (belay.yaml)
 
-kube-belay reads `--policy` (`builtin` for the built-in defaults), else `./belay.yaml`, else
-`~/.config/kube-belay/belay.yaml`, else its built-in defaults (`kube-belay policy check --print-default`).
+kube-belay reads `--policy` (`builtin` for the built-in defaults), else `~/.config/kube-belay/belay.yaml`, else its
+built-in defaults (`kube-belay policy check --print-default`); `./belay.yaml` only when `--policy` names it.
 [examples/belay.yaml](examples/belay.yaml) is a commented example.
 
 - Every rule whose `match` (and `when`) fits applies, and **the strictest action wins**: `deny` > `ask` > `allow`.
   Order does not matter, so an `allow` for dev never switches off a `deny` for data loss.
 - `match` keys: `contexts`, `clusters` (server URL), `namespaces`, `resources` (`deployments`, `apps/deployments`,
-  `pods/exec`), `verbs`, `classes`, `names`, `userAgents`. Keys are ANDed, list items ORed, `*` is a wildcard.
+  `pods/exec`), `verbs`, `classes`, `names`, `userAgents`. Keys are ANDed, list items ORed, `*` is a wildcard. For a
+  deletecollection, `names` is matched against every object it would delete (a deny or ask rule when any matches, an
+  allow rule only when all do).
 - `when` tests the consequence of a simulated write: `severityAtLeast`, `findings: [KB102]`, `deletes: {moreThan: 50}`,
   `pods: {moreThan: 10}`. When kube-belay could not see the whole effect (KB109, KB152), the consequences it could not
   rule out count as found.
@@ -259,7 +285,9 @@ kube-belay reads `--policy` (`builtin` for the built-in defaults), else `./belay
   `namespaces`?)``). `kube-belay policy check` validates a file and warns about resource names that are not built-in
   (`deploymnets`: did you mean `deployments`?), namespaces that look like typos of `kube-system` and friends, and
   rules that can never match (`classes: [read]` with `verbs: [delete]`; Secrets with `classes: [read]`).
-- The policy is read once at start, and its sha256 goes into the log. The agent cannot change it through kube-belay.
+- The policy is read once at start, and its sha256 is printed and goes into the log. A change to the file while `serve`
+  runs is printed and logged, never loaded. The agent cannot change it through kube-belay. `policy check` prints the
+  sha256 and every setting weaker than the built-in defaults.
 
 ## What kube-belay explains today
 
@@ -280,15 +308,15 @@ kube-belay reads `--policy` (`builtin` for the built-in defaults), else `./belay
 | KB114 | replicas go to 0 or drop by 50 % or more, also through `/scale` | high |
 | KB115 | the pod template changes with `strategy: Recreate` | high |
 | KB116 | the pod template changes: rolling restart (image changes named; `kubectl rollout restart` named as such) | info |
-| KB131 | a binding grants cluster-admin, admin, edit or a role with dangerous rules, or binds a broad group; a role gains `*`, escalate, bind, impersonate, pods/exec, token minting, nodes/proxy, CSR approval, webhook changes or an aggregation label | critical (reading Secrets: high) |
+| KB131 | a binding grants cluster-admin, admin, edit or a role with dangerous rules, or binds a broad group; a role gains `*`, escalate, bind, impersonate, pods/exec or attach (create or get), pods/ephemeralcontainers, token minting, nodes/proxy, CSR approval, webhook changes or an aggregation label | critical (reading Secrets, creating pods or workloads, changing nodes: high) |
+| KB141 | a Pod or a workload's pod template is privileged, uses hostPID/hostNetwork/hostIPC or a hostPath volume, or adds a dangerous capability; on an update, when such a template changes | high |
 | KB133 | a Secret is created, changed or deleted (keys named, values never shown) | warn |
 | KB151 | the API server refuses the write in the dry run; nothing is sent | info |
 | KB152 | the write could not be simulated (a webhook without dry-run support, a timeout, an aggregated API) | critical when the write could be (any delete, RBAC), else high |
 | KB153 | the API server warned on the dry run | warn |
 
 Planned, not in this version: KB117 PodDisruptionBudget blocks, KB118 removed containers or ports, KB132 changes to
-webhooks, admission policies and NetworkPolicies, KB134 node changes, KB141 privileged pods (the create prompt shows
-them, but no rule fires). Not modelled at all: what operators, Helm hooks, webhooks with side effects or your
+webhooks, admission policies and NetworkPolicies, KB134 node changes. Not modelled at all: what operators, Helm hooks, webhooks with side effects or your
 application do after a change. The blast radius of a delete is worked out from the live cluster in phases with a
 2-second budget each; when one runs out, the numbers say "at least" and KB109 says so.
 
@@ -318,10 +346,13 @@ kube-belay doctor
 ```
 
 lists what an agent on this machine could use instead of kube-belay: readable kubeconfigs and their contexts (in
-`~/.kube`, in `$KUBECONFIG`, and in the current folder), credential plugins that mint tokens, shell profiles that set
-`KUBECONFIG`, cloud CLIs with saved sign-ins, a reachable Docker socket, `KUBECTL_EXTERNAL_DIFF`. It prints file and
-context names only, never a credential. The real fix is to run the agent in a container, VM or separate user that has
-only kube-belay's kubeconfig.
+`~/.kube`, in `$KUBECONFIG`, in the current folder and in kube-belay's own state folder), the kubeconfig named on a
+running `serve` command line (`ps` shows it to the agent), admin files envtest left in the temporary folder,
+credential plugins that mint tokens, shell profiles that set `KUBECONFIG`, cloud CLIs with saved sign-ins, a reachable
+Docker socket, `KUBECTL_EXTERNAL_DIFF`. It prints file and context names only, never a credential. It cannot list
+everything: an agent that runs as your OS user can always find credentials on disk or in a process's memory, and
+kube-belay does not prevent that. The real fix is to run the agent in a container, VM or separate user that has only
+kube-belay's kubeconfig.
 
 ## Development
 

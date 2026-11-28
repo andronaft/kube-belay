@@ -4,6 +4,11 @@ A real run of `make try` on 28.11.2026, driven through a pseudo-terminal by `tes
 into the serve terminal by the script, and kubectl played the agent in a second process. Paths are
 shortened (`~`, `<envtest assets>`); nothing else was edited.
 
+This transcript is from before the round-2 fixes. Since then the key line names the request
+(`#15 create configmap/cfg-1 in shop. Approve? …`), the `[a]` and `[r]` explanations are in the box, `[r]` covers only
+plain kinds (ConfigMaps like these, Services, …) in the same namespace, and the admin kubeconfig is no longer written
+to `~/.local/state/kube-belay/try/` (serve reads it from file descriptor 3).
+
 Keys typed, in order: `m` + note `deploy v2 first` (the Service patch); `n` (the scale to 0); `y`, then
 `no` at the typed-yes question, then `n` (the PVC delete, which is critical); `n` (the Secret read); `r`
 (the first ConfigMap of the apply: yes to the rest of the command); Ctrl-C at the end.

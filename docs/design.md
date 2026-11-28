@@ -83,8 +83,9 @@ terminal; the agent's own responses are forwarded raw, warnings included.
 
 ### 1.4 Helm
 
-Each write Helm sends is dry-run and judged on its own. `[r]` (yes to the rest of this command) covers the rest of one
-`helm install` unless a write has a high or critical finding, and the prompt labels Helm's own release records
+Each write Helm sends is dry-run and judged on its own. `[r]` (yes to the rest) covers the plain objects of one Helm
+command (ConfigMaps, Services and the like, never Deployments, Secrets or deletes, see 5.2), and the prompt labels
+Helm's own release records
 (`sh.helm.release.v1.<release>.v<revision>`, and the `owner=helm` list that reads them) as Helm's bookkeeping.
 envtest `TestHelmInstall` installs a two-object chart with Helm 4.3.1: 2 prompts (the release lookup and the release
 record) instead of 5. A Helm upgrade denied half-way leaves the release `failed`, so the release-aware single review
@@ -203,14 +204,15 @@ Deterministic code, no model. Severities: `critical`, `high`, `warn`, `info`. 20
 | KB114 | scale-down | replicas → 0 or a drop of 50 % or more (configurable), on the object or `/scale` | high |
 | KB115 | recreate-rollout | template change with `strategy: Recreate` | high |
 | KB116 | rolling-restart | template change: rolling restart of N pods, image changes named | info |
-| KB131 | rbac-escalation | a binding to cluster-admin, admin, edit or a role whose rules are dangerous (the bound role is read), broad group subjects; a role gaining `*`, escalate/bind/impersonate, pods/exec, token minting, nodes/proxy, CSR approval, webhook changes, aggregation labels; only what changes counts on an update | critical (reading Secrets: high) |
+| KB131 | rbac-escalation | a binding to cluster-admin, admin, edit or a role whose rules are dangerous (the bound role is read), broad group subjects; a role gaining `*`, escalate/bind/impersonate, pods/exec or attach (create or get), pods/ephemeralcontainers, token minting, nodes/proxy, CSR approval, webhook changes, aggregation labels; only what changes counts on an update | critical (reading Secrets, creating pods or workloads, changing nodes: high) |
+| KB141 | privileged-pod | a Pod or a workload's pod template (Deployment, ReplicaSet, StatefulSet, DaemonSet, Job, CronJob, ReplicationController, PodTemplate) is privileged, uses hostPID/hostNetwork/hostIPC or a hostPath volume, or adds one of SYS_ADMIN, NET_ADMIN, SYS_PTRACE, SYS_MODULE, SYS_RAWIO, DAC_READ_SEARCH, DAC_OVERRIDE, BPF, PERFMON, SYS_BOOT, SYS_TIME, MKNOD, NET_RAW, SYS_CHROOT, SETFCAP or ALL; on an update when such a template changes | high |
 | KB133 | secret-change | Secret created, changed or deleted; key names only | warn |
 | KB151 | server-rejected | the dry run is refused; nothing is sent | info |
 | KB152 | consequence-unknown | the write could not be simulated | critical when the write could be (any delete, RBAC), else high |
 | KB153 | server-warning | the API server warned on the dry run | warn |
 
 Planned (design rules not in v0.1): KB117 pdb-block, KB118 removes-container-or-port, KB132 guardrail-change, KB134
-node-change, KB141 privileged-pod.
+node-change.
 
 Allowed writes carry their findings back as `Warning: 299 - "kube-belay: KB116 …"` headers, which kubectl prints;
 held, rejected and denied writes carry the findings of severity `warn` and above.
@@ -268,14 +270,20 @@ argument; `a` allow similar writes for 10 minutes: same context, verb, resource,
 **and set of finding ids**, offered only for writes that are not deletes and have no finding at or above high, and
 the prompt prints what it covers. Keys typed before a prompt is drawn, and in the 0.4 s after (`approve.Guard`), are
 flushed from the terminal and never answer it; keys are read without a buffer (round 1, H1). A bell rings on each new
-prompt. Everything the console prints passes through `internal/textsafe`: control, bidi and zero-width characters
-from the agent or the cluster are shown as visible escapes (round 1, H2).
+prompt. Everything the console prints passes through `internal/textsafe`: control, bidi, format, default-ignorable,
+variation-selector and non-ASCII space characters from the agent or the cluster are shown as visible escapes (round 1,
+H2; round 2, R2-M4), and `Printf` makes every string argument one line, so only kube-belay's format strings start a
+line (R2-H4). While a prompt is up the console is held: other lines wait until the answer (at most 200, then
+counted), and the key line names the request it answers (R2-M1).
 
 Several asks from one client (the same TCP connection and user agent) that wait at the same time are shown as one
-list, the most severe first, with `[y]` yes to those without high findings (and the rest of the command), `[n]` no to
-all, `[o]` one by one. `[r]` on a single ask approves it and starts "the rest of this command": the next writes from
-the same connection pass while it keeps sending (15 s idle, 5 minutes at most), each still dry-run and logged, never
-one with a high or critical finding. A create prompt names the object (from the dry-run answer) and lists its facts:
+list, the most severe first, each with its changed fields and ⚠ facts, with `[y]` yes to the **plain** ones (and the
+rest), `[n]` no to all, `[o]` one by one. `[r]` on a single ask (a write in a namespace without a high finding)
+approves it and starts "the rest": up to 20 more plain writes from the same connection in the same namespace pass, 10 s
+idle and 2 minutes at most, each still dry-run, printed and logged with its count. Plain is `approve.RestCovers`: a
+create, update or patch (no delete) of a ConfigMap, Service, ServiceAccount, PVC, Ingress, HPA, PDB or Event, with no
+finding above info. Pods and everything with a pod template, RBAC, Secrets, custom resources (their operators may start
+pods), webhooks, CRDs, nodes and namespaces are never covered (R2-H1). A create prompt names the object (from the dry-run answer) and lists its facts:
 images, replicas, service account, ports, mounted Secrets, and `⚠` lines for privileged containers, `hostPath`,
 host namespaces, added capabilities and root users.
 
@@ -283,15 +291,17 @@ host namespaces, added capabilities and root users.
 
 1. The HTTP call is held open up to `holdTimeout` (default 100 s, `--wait`). kubectl has no request timeout by default;
    the binding limit is the agent's own tool timeout (Claude Code's Bash tool: 2 minutes).
-2. Answered in time: allow → the request is dry-run again; if what the person saw changed (the changed fields, the
-   findings or the dry-run state; not just the `resourceVersion`, which a controller writing `.status` moves all the
-   time: round 1, M1), it is asked again ("you approved it, but … while you were reading"); otherwise the buffered
-   bytes are forwarded. Deny → `403`.
+2. Answered in time: allow → the request is dry-run again; if what the person saw changed (the digest of the
+   dry-run state, every changed field with its whole value, the facts of a new object and the findings; not just the
+   `resourceVersion`, which a controller writing `.status` moves all the time: round 1, M1; whole values: R2-M6), it
+   is asked again ("you approved it, but … while you were reading"); otherwise the buffered bytes are forwarded.
+   Deny → `403`.
 3. Not answered in time, or the client went away: `403` with the held text; the prompt stays. A later yes becomes a
    **one-shot grant** for the request fingerprint `sha256(context, method, path, query without dryRun, body sha256)` for
    15 minutes, together with a digest of what the person saw. The retry passes once if its dry run shows the same,
    and is asked again otherwise. (kubectl's client-side apply retry sends the same bytes: proven.) A retry that
-   arrives while the first ask is still on screen joins it instead of opening a second one.
+   arrives while the first ask is still on screen joins it instead of opening a second one, but only when its own dry
+   run has the same digest; otherwise it is a new ask that says why (R2-H2).
 4. Never `429`/`503`/`Retry-After`.
 5. A yes to exec or port-forward also covers kubectl's identical retry for 30 s: kubectl tries WebSocket (GET) and
    falls back to SPDY (POST) on the same URL, so for connect requests the fingerprint ignores the method.
@@ -341,9 +351,12 @@ README.
 
 ## 6. Policy file (`internal/policy`)
 
-Location: `--policy` (`builtin` for the built-in default), else `./belay.yaml`, else
-`$XDG_CONFIG_HOME/kube-belay/belay.yaml`, else the built-in default. `serve` prints the file it loaded and every
-rule or default that lets something through without asking (`PASSES WITHOUT ASKING: …`).
+Location: `--policy` (`builtin` for the built-in default), else `$XDG_CONFIG_HOME/kube-belay/belay.yaml`, else the
+built-in default. `./belay.yaml` is read only when `--policy` names it: the folder serve starts in is usually the
+agent's, and the agent can write there (R2-H3). `serve` prints the file it loaded with its sha256, and every setting
+weaker than the built-in defaults (`WEAKER THAN THE BUILT-IN DEFAULTS: …`: class defaults, disabled rules, raised
+thresholds, allow rules, a missing critical-findings rule). It reads the file every 3 s and prints and logs
+(`policy_changed`) a change; it never reloads.
 `kube-belay policy check [file]` validates and warns; `--print-default` prints the built-in policy, `--rules` the rule
 catalogue. An annotated example is [examples/belay.yaml](../examples/belay.yaml) (moved out of the repository root so that
 `serve` in the checkout does not pick it up). `policy check` also warns about resource names that are not built-in,
@@ -455,13 +468,26 @@ aggregated APIs, KB131 on real power) and, for the first run, `make try`, `--pol
 create facts, `[r]` and batch lists, no-op passes, Secret tables, the stop and give-up texts, the exec no for both
 protocols, `--observe`, more `policy check` warnings, `log` attribution and `doctor` in the current folder.
 
+### Out-of-band changes (round 2)
+
+serve holds the person's credentials, so it can look at what it refused. `internal/proxy/outofband.go`: every write
+that is refused, held or abandoned registers its object (each target of a deletecollection; the named object of a
+create), at most 50 at a time, the oldest dropped. The baseline is the dry run's `Before` (exists, resourceVersion,
+generation, deletionTimestamp), so registering costs no request. A background loop reads each object 2 s and 10 s
+after the refusal, then every 30 s, for an hour, and compares: gone, created, being deleted, a new generation, or for
+kinds without a generation a new resourceVersion. A write kube-belay forwards to a watched object re-reads the
+baseline instead of reporting. A difference is printed as `!!! <object> was deleted NOT through kube-belay, after
+kube-belay refused or held #13 on it …` with the newest managedFields entry, logged as `out_of_band`, and counted. It
+sees nothing about objects it was never asked about, nor a change undone between two reads, nor who made a change; a
+watch per object, or the audit log of the API server, would see more and is for later.
+
 ### Not in v0.1
 
 - `kube-belay run -- <agent>` and a separate `watch` window (the approver interface is ready for it); a read-only
   status socket; `policy explain`; `init claude`.
 - Helm release-aware review (one review of a whole release); a list of a whole `kubectl apply` before its first write
   (kubectl sends one write at a time and waits, so v0.1 offers `[r]` instead).
-- Rules KB117, KB118, KB132, KB134, KB141; ServiceAccount power summaries for workloads; managedFields owners for
+- Rules KB117, KB118, KB132, KB134; ServiceAccount power summaries for workloads; managedFields owners for
   `force` server-side apply; consumers of a changed ConfigMap.
 - resourceVersion / uid preconditions on the forwarded request (v0.1 re-reads right before forwarding instead).
 - Release packaging: goreleaser, Homebrew, krew. Until then: `go install` or build from source.

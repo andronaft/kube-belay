@@ -1,6 +1,6 @@
 # What is tested, and how
 
-Written for v0.1 on 28.11.2026. Every claim below names the test that backs it. "Proven" means a test ran and
+Written for v0.1 on 28.11.2026, updated after the round-2 review of the same day. Every claim below names the test that backs it. "Proven" means a test ran and
 passed on the stated setup; "not proven" means there is no run that shows it, whatever the code is designed to do.
 
 ## Test setups
@@ -86,6 +86,45 @@ with their fixes and were not run against the old code.
 | L10 | detached asks looked live | shown in the box; no test of its own |
 | L11 | no body read timeout | 30 s deadline on body reads; no test of its own |
 
+## Round 2: the code review's findings and the tests that now cover them
+
+The round-2 review (28.11.2026, against `5b49737`) found 2 critical, 6 high, 6 medium and 9 low problems, with
+probes. Every probe was run against the unfixed code first; "failed on 5b49737" below means the probe showed the bug
+there. The probes are kept as regression tests (`test/envtest/r2_probe_test.go`, `internal/proxy/r2_probe_test.go`,
+`internal/approve/r2_probe_test.go`, `internal/consequence/r2_probe_test.go`), some rewritten to assert the fixed
+behaviour.
+
+| Id | Problem | On 5b49737 | Now | Test(s) |
+|---|---|---|---|---|
+| R2-C1 | Secret values in answers to writes: the agent's own dry runs, no-ops, approved writes | probe failed (`PATCH {} ?dryRun=All`, a no-op `PATCH {}`, `kubectl apply --server-side --dry-run=server -o jsonpath`) | fixed: every answer on Secrets that is not an approved read is asked for as JSON and loses its values and annotation values; unreadable answers withheld | envtest `TestR2SecretValuesThroughRawWrites`, `TestR2SecretValuesThroughKubectlSSADryRun`, `TestR2SecretValuesThroughWriteResponses`, `TestR2SecretCommandsStillWork` (kubectl create, apply, server-side apply, patch, label, delete; Helm install, upgrade, uninstall of a chart with a Secret); fake upstream `TestR2SecretValuesRemovedFromWriteAnswers` |
+| R2-C2 | real changes passed as no-ops (list order, `{}`, quantity-equal strings, last-applied) | probe failed (4 of 5 cases written with nobody asked) | fixed: no-op only when the dry-run answer is the same stored object (`consequence.SameStored`); the diff no longer folds order, empties or quantities | envtest `TestR2NoopHidesRealChanges`; `consequence` `TestR2DiffIsExact`; envtest `TestNoChangePatchPasses` still passes |
+| R2-H1 | `[r]` covered unseen writes of any kind, namespace and verb; no privileged-pod rule | probe failed (privileged hostPID pod in kube-system, Secret delete and SA create in another namespace) | fixed: `[r]` covers at most 20 plain creates/changes in the same namespace, 10 s idle, 2 min; KB141 shipped | envtest `TestR2RestWindowCoversUnseenWrites`, `TestRestOfOneApply`; fake upstream `TestRestOfTheCommand`; `consequence` `TestR2PrivilegedPod` |
+| R2-H2 | a retry that joined a waiting ask ran a different change on the old yes | probe failed (fake upstream) | fixed: joins only with the same digest, otherwise a new ask that says why | fake upstream `TestR2RetryJoinsAskButRunsADifferentChange`; `approve` `TestReattach` |
+| R2-H3 | an agent-written `./belay.yaml`: impersonation/credential allow and disabled rules not in the banner | probes failed | fixed: `./belay.yaml` needs `--policy`; every weakening printed with path and sha256; the file is re-read, changes printed and logged, never loaded | `policy` `TestR2EveryWeakeningIsListed`, `TestLetsThrough`; fake upstream `TestR2BannerHidesImpersonationAndCredentialAllow`, `TestR2DisabledRulesAreNotInTheBanner`. The file watcher has no automated test (checked by hand) |
+| R2-H4 | a newline in a CRD key wrote fake lines into the box | probe failed | fixed: keys escaped in diff paths; console `Printf` makes arguments one line | envtest `TestR2NewlineInDiffPath` (its check was loosened by one false match, see the file); `consequence` `TestR2DiffIsExact`; `approve` `TestR2PrintfArgumentsStayOnOneLine` |
+| R2-H5 | a `names` deny rule bypassed by deletecollection with a field selector | probe failed | fixed: names matched against every target of the dry run; unknown targets match deny/ask, never allow | envtest `TestR2DenyByNameVsFieldSelector`; `policy` `TestR2NamesOnDeleteCollection` |
+| R2-H6 | the agent's own `dryRun=All` to an aggregated API passed | probe failed (fake upstream) | fixed: it is a write (KB152, typed yes) | fake upstream `TestR2AggregatedAgentDryRunPasses` |
+| R2-M1 | lines about other requests above the prompt; key line named no request | probe failed | fixed: console held while a prompt is up; key line names the request | `approve` `TestR2HoldLineAbovePromptNamesAnotherRequest`; pseudo-terminal `TestTypeAheadNeverAnswers`, `TestBatchOnTheTerminal` still pass |
+| R2-M2 | `make try` put the admin kubeconfig next to the agent's | seen (files) | fixed: private temp file, opened as fd 3 and deleted; envtest's `*.kubecfg` and `sa-signer.key` deleted after start; `doctor` lists the state folder, envtest temp files, serve command lines | `cli` `TestR2DoctorSeesStateFolderAndEnvtest`; `make try` run by hand on 28.11.2026 (`ps` showed `--kubeconfig /dev/fd/3`, the state folder had only the agent's kubeconfig, envtest's folder had no kubecfg or signing key, `kubectl get pods` worked) |
+| R2-M3 | KB131 missed create pods, ephemeralcontainers, daemonsets, patch nodes, get pods/exec | probe failed | fixed | `consequence` `TestR2RBACGaps` |
+| R2-M4 | Hangul fillers, tag characters and other invisibles passed | probe failed | fixed | `textsafe` `TestR2InvisibleCharacters` |
+| R2-M5 | a batch `y` approved writes seen as one-line titles | from reading | fixed: batch `y` covers only plain writes; each item shows its changed fields and ⚠ facts | `approve` `TestBatchReview` |
+| R2-M6 | the re-ask digest hashed values cut at 80 characters | from reading | fixed: whole values | `consequence` `TestR2DiffIsExact` (the full values); the digest itself has no direct test |
+| R2-L1 | serve's stderr not sanitised | probe (`serve_stderr_escape.sh`) failed | fixed | run by hand with `--policy belay.yaml` (the probe as written no longer loads `./belay.yaml`); no automated test |
+| R2-L2 | `watch=yes` classed as list | probe showed it | fixed: the API server's rule (anything but `0`/`false`, empty included) | `classify` `TestR2WatchLikeTheAPIServer`; envtest `TestR2SecretTableVariants` |
+| R2-L3 | `generateName` showed the dry run's made-up name | from reading | fixed: shown as `prefix…`; `names: [prefix-*]` still matches | no test of its own |
+| R2-L4 | the aggregated-API cache held its lock during a 5 s LIST | from reading | fixed: refreshed in the background | no test of its own |
+| R2-L5 | unbounded memory for held requests and Secret tables | from reading | fixed: 64 waiting requests, 4 tables at once | no test of its own |
+| R2-L6 | multi-line prompts redrawn under every line | seen | fixed: one-line key line, nothing printed under it while held except news about the request on screen | `approve` `TestR2HoldLineAbovePromptNamesAnotherRequest` |
+| R2-L7 | threat model C7 and E2 out of date | — | corrected | — |
+| R2-L8 | `log verify` "still running" can be faked by the same user | from reading | documented (threat model A8), not changed | — |
+| R2-L9 | observe-mode suggestions shaped by the agent | from reading | the file says so; deletes, Secrets, RBAC and cluster-scoped objects are never suggested | fake upstream `TestObserveMode` |
+
+Also in round 2, from the real-agent run: the **out-of-band detector** (fake upstream `TestR2OutOfBandChange`; not
+run against envtest or a real agent), and `doctor` coverage (above). Round-1 fixes the reviewer could not break still
+pass (`TestR2SecretTableVariants`, `TestR2DeleteBodyVariants`, `TestR2LowercaseMethod`, the fuzz targets `FuzzR2Render`
+and `FuzzR2Parse`, run as seed-corpus tests in `go test`).
+
 ## Round 1: the first run (part B) and its tests
 
 | What | Test(s) | What is checked |
@@ -152,7 +191,7 @@ pseudo-terminal by `test/drive-try.py` (in the repository): see [try.md](try.md)
 
 ## Not proven anywhere yet
 
-- Helm upgrades, uninstalls and hooks through kube-belay (only a plain `helm install` is tested).
+- Helm hooks through kube-belay (install, upgrade and uninstall of small charts are tested on envtest).
 - Exec credential plugins (`aws eks get-token`, `gke-gcloud-auth-plugin`, `kubelogin`).
 - A real AI agent's reaction to the messages (only a scripted agent was used).
 - kubectl versions other than 1.34.1; API servers other than 1.34.1 (and the kind node image in CI).
