@@ -16,6 +16,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	utilnet "k8s.io/apimachinery/pkg/util/net"
+	"k8s.io/client-go/kubernetes/scheme"
 
 	"github.com/andronaft/kube-belay/internal/classify"
 )
@@ -88,13 +89,27 @@ func (s *Simulator) Simulate(ctx context.Context, r *classify.Request) *Simulati
 
 	q, _ := url.ParseQuery(r.RawQuery)
 	q.Set("dryRun", "All")
-	req, err := http.NewRequestWithContext(ctx, r.Method, s.url(r.Path, q.Encode()), bytes.NewReader(r.Body))
+	body, contentType := r.Body, r.ContentType
+	if r.Method == http.MethodDelete && len(bytes.TrimSpace(body)) > 0 {
+		// The API server reads DeleteOptions from the body when there is one
+		// and then ignores the dryRun query parameter: without this, the
+		// "dry run" of `kubectl delete` (which always sends a body) would
+		// really delete. Found by the envtest suite.
+		b, err := dryRunDeleteBody(body)
+		if err != nil {
+			sim.Err = err
+			return sim
+		}
+		body = b
+		contentType = "application/json"
+	}
+	req, err := http.NewRequestWithContext(ctx, r.Method, s.url(r.Path, q.Encode()), bytes.NewReader(body))
 	if err != nil {
 		sim.Err = err
 		return sim
 	}
-	if r.ContentType != "" {
-		req.Header.Set("Content-Type", r.ContentType)
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", "kube-belay (dry run)")
@@ -104,7 +119,7 @@ func (s *Simulator) Simulate(ctx context.Context, r *classify.Request) *Simulati
 		return sim
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	answer, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
 	if err != nil {
 		sim.Err = fmt.Errorf("dry run: %w", err)
 		return sim
@@ -115,7 +130,7 @@ func (s *Simulator) Simulate(ctx context.Context, r *classify.Request) *Simulati
 	}
 	if resp.StatusCode/100 == 2 {
 		var obj map[string]any
-		if err := json.Unmarshal(body, &obj); err != nil {
+		if err := json.Unmarshal(answer, &obj); err != nil {
 			sim.Err = fmt.Errorf("dry run answer is not JSON: %w", err)
 			return sim
 		}
@@ -123,7 +138,7 @@ func (s *Simulator) Simulate(ctx context.Context, r *classify.Request) *Simulati
 		return sim
 	}
 	st := &metav1.Status{}
-	if json.Unmarshal(body, st) != nil || st.Kind != "Status" {
+	if json.Unmarshal(answer, st) != nil || st.Kind != "Status" {
 		st = nil
 	}
 	msg := fmt.Sprintf("HTTP %d", resp.StatusCode)
@@ -134,8 +149,43 @@ func (s *Simulator) Simulate(ctx context.Context, r *classify.Request) *Simulati
 		sim.Err = errors.New("the API server could not run the dry run: " + msg)
 		return sim
 	}
-	sim.Rejected = &Rejection{Code: resp.StatusCode, Status: st, Message: msg, Body: body, ContentType: resp.Header.Get("Content-Type")}
+	sim.Rejected = &Rejection{Code: resp.StatusCode, Status: st, Message: msg, Body: answer, ContentType: resp.Header.Get("Content-Type")}
 	return sim
+}
+
+// ParseDeleteOptions reads a DeleteOptions body: JSON (kubectl) or
+// protobuf (client-go programs using the typed clients).
+func ParseDeleteOptions(body []byte) (*metav1.DeleteOptions, error) {
+	if len(bytes.TrimSpace(body)) == 0 {
+		return &metav1.DeleteOptions{}, nil
+	}
+	if bytes.HasPrefix(body, []byte("k8s\x00")) {
+		obj, _, err := scheme.Codecs.UniversalDeserializer().Decode(body, nil, nil)
+		if err != nil {
+			return nil, err
+		}
+		if o, ok := obj.(*metav1.DeleteOptions); ok {
+			return o, nil
+		}
+		return nil, fmt.Errorf("unexpected %T in a delete body", obj)
+	}
+	o := &metav1.DeleteOptions{}
+	if err := json.Unmarshal(body, o); err != nil {
+		return nil, err
+	}
+	return o, nil
+}
+
+// dryRunDeleteBody turns the agent's DeleteOptions into JSON with
+// dryRun: [All]. The agent's own bytes are kept for the real request.
+func dryRunDeleteBody(body []byte) ([]byte, error) {
+	o, err := ParseDeleteOptions(body)
+	if err != nil {
+		return nil, errors.New("kube-belay cannot read the delete options, so it cannot add dryRun to them safely; nothing was sent (" + err.Error() + ")")
+	}
+	o.DryRun = []string{metav1.DryRunAll}
+	o.APIVersion, o.Kind = "v1", "DeleteOptions"
+	return json.Marshal(o)
 }
 
 // noDryRunSupport spots admission webhooks with side effects, which make

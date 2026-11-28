@@ -72,6 +72,10 @@ func FromConfig(cfg *rest.Config, context, namespace string) (*Upstream, error) 
 	// kube-belay forwards the agent's own requests; it must not throttle or
 	// change them. Its own reads (dry runs, blast radius) are few.
 	cfg.QPS, cfg.Burst = 100, 200
+	// Warnings on kube-belay's own reads (deprecated APIs found while
+	// working out a blast radius) must not print into the approval
+	// terminal. The agent's own requests are forwarded raw, warnings included.
+	cfg.WarningHandler = rest.NoWarnings{}
 	server, err := url.Parse(cfg.Host)
 	if err != nil || server.Host == "" {
 		// rest.Config.Host may be "host:port" without a scheme.

@@ -9,7 +9,6 @@ package blast
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -554,21 +553,19 @@ func stringList(in []any) []string {
 	return out
 }
 
-// propagation reads propagationPolicy from a JSON DeleteOptions body.
-// Without a body (or with one we cannot read) the API server's default for
-// most kinds applies: Background.
+// propagation reads propagationPolicy from the DeleteOptions body. Without
+// one (or one we cannot read) the API server's default for most kinds
+// applies: Background.
 func propagation(body []byte) string {
-	var o struct {
-		PropagationPolicy string `json:"propagationPolicy"`
-		OrphanDependents  *bool  `json:"orphanDependents"`
+	o, err := simulate.ParseDeleteOptions(body)
+	if err != nil {
+		return "Background"
 	}
-	if json.Unmarshal(body, &o) == nil {
-		if o.PropagationPolicy != "" {
-			return o.PropagationPolicy
-		}
-		if o.OrphanDependents != nil && *o.OrphanDependents {
-			return "Orphan"
-		}
+	if o.PropagationPolicy != nil && *o.PropagationPolicy != "" {
+		return string(*o.PropagationPolicy)
+	}
+	if o.OrphanDependents != nil && *o.OrphanDependents {
+		return "Orphan"
 	}
 	return "Background"
 }

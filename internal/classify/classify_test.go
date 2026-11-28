@@ -92,6 +92,11 @@ func TestFingerprint(t *testing.T) {
 	if a.Fingerprint("ctx") == c.Fingerprint("ctx") {
 		t.Error("a different body must change the fingerprint")
 	}
+	ws := Classify(httptest.NewRequest(http.MethodGet, "/api/v1/namespaces/a/pods/p/exec?command=ls", nil), nil)
+	spdy := Classify(httptest.NewRequest(http.MethodPost, "/api/v1/namespaces/a/pods/p/exec?command=ls", nil), nil)
+	if ws.Fingerprint("ctx") != spdy.Fingerprint("ctx") {
+		t.Error("the WebSocket and SPDY forms of one exec must match")
+	}
 	if a.Fingerprint("ctx") == a.Fingerprint("other") {
 		t.Error("the context must change the fingerprint")
 	}

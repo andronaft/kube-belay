@@ -340,8 +340,14 @@ func classOf(r *Request) Class {
 func (r *Request) Fingerprint(context string) string {
 	q, _ := url.ParseQuery(r.RawQuery)
 	q.Del("dryRun")
+	method := r.Method
+	if r.Class == Connect && (method == http.MethodGet || method == http.MethodPost) {
+		// exec and port-forward go as GET over WebSocket and as POST over
+		// SPDY; kubectl retries one with the other on the same URL.
+		method = "CONNECT"
+	}
 	h := sha256.New()
-	for _, s := range []string{context, r.Method, r.Path, q.Encode(), r.BodySHA256} {
+	for _, s := range []string{context, method, r.Path, q.Encode(), r.BodySHA256} {
 		h.Write([]byte(s))
 		h.Write([]byte{0})
 	}

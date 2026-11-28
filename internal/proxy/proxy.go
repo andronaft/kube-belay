@@ -32,6 +32,10 @@ import (
 	"github.com/andronaft/kube-belay/internal/upstream"
 )
 
+// ConnectRetryWindow is how long a yes to exec or port-forward also covers
+// the client's identical protocol-fallback retry.
+const ConnectRetryWindow = 30 * time.Second
+
 // MaxBody is the largest write body kube-belay buffers (the API server's
 // default request size limit is 3 MiB).
 const MaxBody = 3 << 20
@@ -232,6 +236,12 @@ func (s *Server) handle(w http.ResponseWriter, p *request, repeat string) {
 	if v.Similar {
 		s.Grants.AddSimilar(approve.SimilarKey(t, req))
 	}
+	if req.Class == classify.Connect {
+		// kubectl tries exec and port-forward over WebSocket first and falls
+		// back to SPDY with the same URL when the server does not take it.
+		// One yes covers that identical retry for a short while.
+		s.Grants.AddOneShot(approve.OneShot{AskID: p.id, Fingerprint: req.Fingerprint(t.Context), Expires: s.now().Add(ConnectRetryWindow)})
+	}
 	// The person saw the object at BeforeRV. If it moved while they read
 	// the prompt, what they approved is no longer what would happen.
 	if p.sim != nil && p.sim.Err == nil {
@@ -292,6 +302,16 @@ func (s *Server) simulate(p *request) {
 	defer cancel()
 	req := p.req
 	p.sim = s.Sim.Simulate(ctx, req)
+	if req.Subresource == "scale" && p.sim.After != nil {
+		// Scale.spec.replicas is omitted when 0.
+		if spec, ok := p.sim.After["spec"].(map[string]any); ok {
+			if _, set := spec["replicas"]; !set {
+				spec["replicas"] = float64(0)
+			}
+		} else {
+			p.sim.After["spec"] = map[string]any{"replicas": float64(0)}
+		}
+	}
 	in := &consequence.Input{Req: req, Sim: p.sim}
 	if p.sim.Err == nil && p.sim.Rejected == nil {
 		switch req.Verb {
