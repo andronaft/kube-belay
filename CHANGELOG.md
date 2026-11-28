@@ -1,10 +1,10 @@
 # Changelog
 
-## v0.1.0 (unreleased)
+## v0.1.0 (2026-11-28)
 
-Not released: no tag, no binaries, no packages. `make snapshot` builds release archives locally with goreleaser
-(nothing is published). What is proven and how is in [docs/tested.md](docs/tested.md); what is not is listed there
-too.
+The first pre-release. Archives for darwin and linux (amd64, arm64) and `checksums.txt` are attached to the GitHub
+release; they were built with goreleaser on the author's machine and are not signed. No packages, no krew-index
+entry. What is proven and how is in [docs/tested.md](docs/tested.md); what is not is listed there too.
 
 ### What v0.1 is
 

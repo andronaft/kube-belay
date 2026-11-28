@@ -30,7 +30,8 @@ PATCH  service/web in shop
 credentials on your machine, and kube-belay does not stop that (`kube-belay doctor` lists the easy ones). Nothing is
 installed in the cluster, and no model judges anything.
 
-**Status:** v0.1, pre-release: no binaries yet, build from source. Three adversarial review rounds and real-agent runs;
+**Status:** v0.1.0, a first pre-release: binaries for macOS and Linux are on the
+[releases page](https://github.com/andronaft/kube-belay/releases). Four adversarial review rounds and real-agent runs;
 what is proven and what is not is in [docs/tested.md](docs/tested.md).
 
 *A belayer is the climbing partner who holds the rope and catches you when you fall.*
@@ -167,11 +168,12 @@ before you use it.
 
 ## Status
 
-**v0.1, not released.** There are no binaries, packages or plugin-index entries yet; build it from source
-(`go install github.com/andronaft/kube-belay/cmd/kube-belay@latest` with Go 1.26 or newer, or `make build`). The
-release is prepared, not made: `.goreleaser.yaml` (darwin and linux, amd64 and arm64; `make snapshot` builds the
-archives locally when goreleaser is installed), a draft krew manifest in `deploy/krew/` that has not been submitted,
-and [CHANGELOG.md](CHANGELOG.md).
+**v0.1.0, a first pre-release.** Archives for darwin and linux (amd64 and arm64) with `checksums.txt` are on the
+[releases page](https://github.com/andronaft/kube-belay/releases); they are built with `.goreleaser.yaml` on the
+author's machine, not in CI, and are not signed. Or build it from source
+(`go install github.com/andronaft/kube-belay/cmd/kube-belay@latest` with Go 1.26 or newer, or `make build`). There
+are no packages or plugin-index entries: the krew manifest in `deploy/krew/` is a draft that has not been submitted.
+See [CHANGELOG.md](CHANGELOG.md).
 
 | | |
 |---|---|
