@@ -163,12 +163,28 @@ type Facts struct {
 	Blast     *blast.Blast
 }
 
+// refusedClasses are the classes the built-in defaults refuse. A rule
+// that asks or allows can lower them only when it names the class in
+// `classes:`: a rule for a namespace or a context does not turn a refused
+// token request into a question (R3-L1 of the round-3 review: `{match:
+// {namespaces: [dev]}, action: ask}` made token requests in dev an ask, and
+// the banner said nothing). LetsThrough lists every rule that does.
+func refusedClass(c classify.Class) bool {
+	return c == classify.Credential || c == classify.Impersonation
+}
+
+// namesClass reports whether a rule names class c itself (not `*`).
+func (m Match) namesClass(c classify.Class) bool { return contains(m.Classes, string(c)) }
+
 // Decide applies the policy.
 func (p *Policy) Decide(t Target, r *classify.Request, f Facts) Decision {
 	var best *Decision
 	for i := range p.Rules {
 		rule := &p.Rules[i]
 		if !rule.Match.matches(t, r) || !rule.Match.namesMatch(r, rule.Action) {
+			continue
+		}
+		if rule.Action != Deny && refusedClass(r.Class) && p.Defaults.For(r.Class) == Deny && !rule.Match.namesClass(r.Class) {
 			continue
 		}
 		ok, unsure := rule.When.matches(f)

@@ -52,7 +52,20 @@ func (p *Policy) LetsThrough(t Target) []string {
 	}
 	for _, r := range p.Rules {
 		every := t == Target{} // policy check: every context
-		if r.Action != Allow || !every && (!anyMatch(r.Match.Contexts, t.Context) || !anyMatch(r.Match.Clusters, t.Cluster)) {
+		if !every && (!anyMatch(r.Match.Contexts, t.Context) || !anyMatch(r.Match.Clusters, t.Cluster)) {
+			continue
+		}
+		if r.Action == Ask {
+			// An ask rule that names a class the built-in refuses turns those
+			// refusals into questions (R3-L1).
+			for _, c := range []classify.Class{classify.Credential, classify.Impersonation} {
+				if r.Match.namesClass(c) && p.Defaults.For(c) == Deny {
+					out = append(out, fmt.Sprintf("rule %q%s asks about %s requests instead of refusing them: %s", r.Name, lineOf(r), c, weakerDefault(c, Ask)))
+				}
+			}
+			continue
+		}
+		if r.Action != Allow {
 			continue
 		}
 		allows = true
@@ -60,16 +73,19 @@ func (p *Policy) LetsThrough(t Target) []string {
 		if r.When != nil {
 			what += " when " + describeWhen(r.When)
 		}
-		loc := ""
-		if r.Line > 0 {
-			loc = fmt.Sprintf(", line %d", r.Line)
-		}
-		out = append(out, fmt.Sprintf("rule %q%s allows %s", r.Name, loc, what))
+		out = append(out, fmt.Sprintf("rule %q%s allows %s", r.Name, lineOf(r), what))
 	}
 	if allows && !p.asksOnCritical() {
 		out = append(out, "no rule asks on a critical finding (the built-in critical-findings-ask is not in this file): what a rule or default lets through passes even with one")
 	}
 	return out
+}
+
+func lineOf(r Rule) string {
+	if r.Line > 0 {
+		return fmt.Sprintf(", line %d", r.Line)
+	}
+	return ""
 }
 
 // asksOnCritical reports whether a rule asks or denies on every critical
