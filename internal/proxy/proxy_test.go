@@ -369,7 +369,7 @@ func TestWriteHeldThenApprovedForwardsTheSameBytes(t *testing.T) {
 	if len(w) != 1 || w[0] != "PATCH "+cmPath+" "+patch {
 		t.Fatalf("writes %v", w)
 	}
-	if !strings.Contains(strings.Join(r.warning, "|"), "approved by a person") {
+	if !strings.Contains(strings.Join(r.warning, "|"), "your user approved") {
 		t.Fatalf("warnings %v", r.warning)
 	}
 	evs := h.verifyLog()
@@ -393,7 +393,7 @@ func TestRejectedWithANote(t *testing.T) {
 	a := h.next()
 	h.q.Answer(a, approve.Verdict{Action: policy.Deny, Note: "keep it"})
 	r := wait(t, ch)
-	if r.code != 403 || !strings.Contains(r.body, "a person rejected request #1 (delete configmap/cm in default)") || !strings.Contains(r.body, `keep it`) {
+	if r.code != 403 || !strings.Contains(r.body, "said no to request #1 (delete configmap/cm in default)") || !strings.Contains(r.body, `keep it`) {
 		t.Fatalf("%d %s", r.code, r.body)
 	}
 	var st metav1.Status
@@ -410,7 +410,7 @@ func TestTimeoutThenLateApprovalLetsTheExactRetryThrough(t *testing.T) {
 	ch := h.async("PATCH", cmPath, patch)
 	a := h.next()
 	r := wait(t, ch)
-	if r.code != 403 || !strings.Contains(r.body, "is waiting for a person to approve it") {
+	if r.code != 403 || !strings.Contains(r.body, "is waiting for your user") {
 		t.Fatalf("%d %s", r.code, r.body)
 	}
 	// The person answers after the agent was told to wait.
@@ -511,7 +511,7 @@ func TestClientGoneClosesThePrompt(t *testing.T) {
 func TestDeniedByRule(t *testing.T) {
 	h := newHarness(t, "rules:\n  - name: no-cm-delete\n    match: {resources: [configmaps], verbs: [delete]}\n    action: deny\n    message: Config maps stay.\n", time.Second)
 	r := h.do("DELETE", cmPath, "", nil)
-	if r.code != 403 || !strings.Contains(r.body, `rule \"no-cm-delete\" (belay.yaml, line 2). Config maps stay.`) || !strings.Contains(r.body, "No person was asked") {
+	if r.code != 403 || !strings.Contains(r.body, `rule \"no-cm-delete\" (belay.yaml, line 2). Config maps stay.`) || !strings.Contains(r.body, "Nobody was asked") {
 		t.Fatalf("%d %s", r.code, r.body)
 	}
 	if h.q.Len() != 0 || len(h.writes()) != 0 {
@@ -868,7 +868,7 @@ func TestStopAnswersWaitingRequests(t *testing.T) {
 	h.next()
 	h.q.StopAll(approve.Verdict{Action: policy.Deny, By: "kube-belay", Note: approve.StopNote})
 	r := wait(t, ch)
-	if r.code != 403 || !strings.Contains(r.body, "the person stopped kube-belay while it waited") || !strings.Contains(r.body, "connection refused") {
+	if r.code != 403 || !strings.Contains(r.body, "stopped kube-belay while it waited") || !strings.Contains(r.body, "connection refused") {
 		t.Fatalf("%d %s", r.code, r.body)
 	}
 }
@@ -891,21 +891,15 @@ func TestSecretTable(t *testing.T) {
 	if r.code != 200 || h.q.Len() != 0 || strings.Contains(r.body, "aHVudGVyMg") || !strings.Contains(r.body, `"db"`) || !strings.Contains(r.body, `"app":"x"`) {
 		t.Fatalf("%d queue=%d %s", r.code, h.q.Len(), r.body)
 	}
-	// Asking for the full objects inside the table, or for plain JSON, asks.
-	for _, hdr := range []map[string]string{{"Accept": table}, {"Accept": "application/json"}} {
-		path := list
-		if hdr["Accept"] == table {
-			path += "?includeObject=Object"
-		}
-		ch := make(chan result, 1)
-		go func() { ch <- h.do("GET", path, "", hdr) }()
-		a := h.next()
-		if a.Req.Class != "sensitive-read" {
-			t.Fatal(a.Req.Class)
-		}
-		h.q.Answer(a, approve.Verdict{Action: policy.Deny})
-		wait(t, ch)
+	// Asking for the full objects inside the table asks.
+	ch := make(chan result, 1)
+	go func() { ch <- h.do("GET", list+"?includeObject=Object", "", map[string]string{"Accept": table}) }()
+	a := h.next()
+	if a.Req.Class != "sensitive-read" {
+		t.Fatal(a.Req.Class)
 	}
+	h.q.Answer(a, approve.Verdict{Action: policy.Deny})
+	wait(t, ch)
 	// A table request answered with something else is refused.
 	h.fake.mu.Lock()
 	h.fake.put(list, map[string]any{"kind": "SecretList", "apiVersion": "v1", "metadata": map[string]any{}, "items": []any{map[string]any{"data": map[string]any{"password": "aHVudGVyMg=="}}}})
@@ -913,6 +907,21 @@ func TestSecretTable(t *testing.T) {
 	r = h.do("GET", list, "", map[string]string{"Accept": table})
 	if r.code != 403 || strings.Contains(r.body, "aHVudGVyMg") {
 		t.Fatalf("non-table answer passed: %d %s", r.code, r.body)
+	}
+	// A plain list (kubectl get secrets -o name or -o yaml) passes with
+	// the values removed (round 2); a single Secret is still asked.
+	r = h.do("GET", list, "", map[string]string{"Accept": "application/json"})
+	if r.code != 200 || h.q.Len() != 0 || strings.Contains(r.body, "aHVudGVyMg") || !strings.Contains(r.body, `"password":""`) ||
+		!strings.Contains(strings.Join(r.warning, " "), "values were removed") {
+		t.Fatalf("plain list: %d %s %v", r.code, r.body, r.warning)
+	}
+	h.fake.mu.Lock()
+	h.fake.put(list+"/db", map[string]any{"kind": "Secret", "apiVersion": "v1", "metadata": map[string]any{"name": "db"}, "data": map[string]any{"password": "aHVudGVyMg=="}})
+	h.fake.mu.Unlock()
+	go func() { ch <- h.do("GET", list+"/db", "", map[string]string{"Accept": "application/json"}) }()
+	h.q.Answer(h.next(), approve.Verdict{Action: policy.Deny})
+	if r = wait(t, ch); r.code != 403 {
+		t.Fatalf("single Secret: %d", r.code)
 	}
 }
 

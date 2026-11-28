@@ -6,6 +6,7 @@ package proxy
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"testing"
@@ -200,4 +201,51 @@ func TestR2OutOfBandChange(t *testing.T) {
 	if got := h.srv.OutOfBand(); len(got) != 2 || !strings.Contains(got[1], "was created") {
 		t.Errorf("%q", got)
 	}
+}
+
+// Round 2, PR D item 3: after a yes to a request of a Helm release, Helm's
+// record requests for that release from the same connection pass as one
+// HELM line each; other Secrets and other connections are still asked.
+func TestR2HelmReleaseGrant(t *testing.T) {
+	h := newHarness(t, "", 5*time.Second)
+	out := &lines{}
+	h.srv.Out = out
+	h.fake.quiet = true
+	list := "/api/v1/namespaces/default/secrets"
+	rec := list + "/sh.helm.release.v1.web2.v1"
+	h.fake.mu.Lock()
+	h.fake.put(list, map[string]any{"kind": "SecretList", "apiVersion": "v1", "metadata": map[string]any{}, "items": []any{}})
+	h.fake.put(rec, map[string]any{"kind": "Secret", "apiVersion": "v1", "metadata": map[string]any{"name": "sh.helm.release.v1.web2.v1", "namespace": "default"}, "data": map[string]any{"release": "eA=="}})
+	h.fake.put(list+"/db", map[string]any{"kind": "Secret", "apiVersion": "v1", "metadata": map[string]any{"name": "db", "namespace": "default"}, "data": map[string]any{"password": "eA=="}})
+	h.fake.mu.Unlock()
+	helmUA := map[string]string{"User-Agent": "Helm/4.3.1", "Accept": "application/json"}
+	ch := make(chan result, 1)
+	go func() { ch <- h.do("GET", list+"?labelSelector=name%3Dweb2%2Cowner%3Dhelm", "", helmUA) }()
+	a := h.next()
+	h.q.Answer(a, approve.Verdict{Action: policy.Allow})
+	if r := wait(t, ch); r.code != 200 {
+		t.Fatalf("list: %d", r.code)
+	}
+	// The record: covered, values kept for Helm on the read, a HELM line.
+	if r := h.do("GET", rec, "", helmUA); r.code != 200 || h.q.Len() != 0 || !strings.Contains(r.body, "eA==") {
+		t.Fatalf("record read: %d queue %d %s", r.code, h.q.Len(), r.body)
+	}
+	if r := h.do("PATCH", rec, `{"metadata":{"labels":{"status":"deployed"}}}`, helmUA); r.code != 200 || h.q.Len() != 0 ||
+		!strings.Contains(strings.Join(r.warning, " "), "Helm's own record of release web2, covered by your user's yes to request "+a.ID) {
+		t.Fatalf("record write: %d queue %d %v", r.code, h.q.Len(), r.warning)
+	}
+	if !strings.Contains(out.all(), "HELM") {
+		t.Errorf("no HELM line:\n%s", out.all())
+	}
+	// Another Secret from the same connection is asked.
+	go func() { ch <- h.do("PATCH", list+"/db", `{"metadata":{"labels":{"a":"b"}}}`, helmUA) }()
+	h.q.Answer(h.next(), approve.Verdict{Action: policy.Deny})
+	wait(t, ch)
+	// The same record from another connection with the same User-Agent is asked.
+	other := &http.Client{Transport: h.client.Transport.(*http.Transport).Clone()}
+	h2 := *h
+	h2.client = other
+	go func() { ch <- h2.do("PATCH", rec, `{"metadata":{"labels":{"status":"x"}}}`, helmUA) }()
+	h.q.Answer(h.next(), approve.Verdict{Action: policy.Deny})
+	wait(t, ch)
 }

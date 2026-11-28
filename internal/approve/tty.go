@@ -187,6 +187,10 @@ type TTY struct {
 
 	mu      sync.Mutex
 	restore func()
+	// explained is set once [r] was explained in full; later prompts show
+	// one short line (the round-2 real-agent run: two long help lines on
+	// every prompt).
+	explained bool
 }
 
 // IsTerminal reports whether f is an interactive terminal.
@@ -253,7 +257,7 @@ func (t *TTY) answer(q *Queue, a *Ask) (stop bool, err error) {
 	case v.By != "":
 		c.Now("  → REJECTED %s: %s", a.ID, v.Note)
 	case v.Action == policy.Allow && v.Rest:
-		c.Now("  → APPROVED %s by you, and the rest of this command: %s", a.ID, RestScope(a))
+		c.Now("  → APPROVED %s by you, and up to %d more plain writes in %s from this connection ([r])", a.ID, RestMaxCount, consequence.SafeText(a.Req.Namespace, 63))
 	case v.Action == policy.Allow && v.Similar:
 		c.Now("  → APPROVED %s by you, and for 10 minutes: %s", a.ID, SimilarScope(a))
 	case v.Action == policy.Allow:
@@ -296,7 +300,7 @@ func (t *TTY) askBatch(q *Queue, batch []*Ask) (bool, error) {
 					n++
 				}
 			}
-			c.Now("  → APPROVED %d of %d by you, and the rest of this command: %s; the others are asked one by one", n, len(batch), RestScope(batch[0]))
+			c.Now("  → APPROVED %d of %d by you, and up to %d more plain writes from this connection; the others are asked one by one", n, len(batch), RestMaxCount)
 			return true, nil
 		case 'n', 'N':
 			for _, a := range batch {
@@ -326,8 +330,14 @@ func (t *TTY) ask(a *Ask) (Verdict, error) {
 		c.Bell()
 	}
 	full := false
+	help := KeyHelp(a, !t.explained)
+	t.explained = t.explained || RestAllowed(a)
 	for {
-		c.Block(Render(a, full))
+		box := Render(a, full)
+		for _, h := range help {
+			box += "  (" + h + ")\n"
+		}
+		c.Block(box)
 		key, err := t.key(Keys(a)+" ", a.Done(), a.nudge)
 		if err != nil {
 			return Verdict{Action: policy.Deny}, err

@@ -331,13 +331,14 @@ type Grants struct {
 	oneShots map[string]OneShot
 	similar  map[string]time.Time
 	rest     map[string]*Rest
+	helm     map[string]*Helm
 	denies   map[string]Deny
 	now      func() time.Time
 }
 
 // NewGrants returns an empty store.
 func NewGrants() *Grants {
-	return &Grants{oneShots: map[string]OneShot{}, similar: map[string]time.Time{}, rest: map[string]*Rest{}, denies: map[string]Deny{}, now: time.Now}
+	return &Grants{oneShots: map[string]OneShot{}, similar: map[string]time.Time{}, rest: map[string]*Rest{}, helm: map[string]*Helm{}, denies: map[string]Deny{}, now: time.Now}
 }
 
 // Rest is "yes to the rest of this command": the plain writes that follow
@@ -387,6 +388,56 @@ func (g *Grants) TakeRest(batchKey string, r *classify.Request, findings []conse
 	rest.last = now
 	rest.Count++
 	return *rest, true
+}
+
+// HelmIdle and HelmMax bound a Helm release grant: Helm's own record reads
+// and writes for one release, from one connection, after the person said
+// yes to a request of that release.
+const (
+	HelmIdle = 30 * time.Second
+	HelmMax  = 10 * time.Minute
+)
+
+// Helm is a Helm release grant.
+type Helm struct {
+	AskID string
+	Count int
+	last  time.Time
+	until time.Time
+}
+
+// HelmKey is the connection (address and user agent, never the user agent
+// alone), the release's namespace and its name.
+func HelmKey(batchKey, ns, release string) string {
+	return batchKey + "\x00" + ns + "\x00" + release
+}
+
+// AddHelm starts or extends a Helm release grant.
+func (g *Grants) AddHelm(key, askID string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	now := g.now()
+	if h, ok := g.helm[key]; ok && !now.After(h.until) {
+		h.last = now
+		return
+	}
+	g.helm[key] = &Helm{AskID: askID, last: now, until: now.Add(HelmMax)}
+}
+
+// TakeHelm reports whether a Helm release grant covers one more record
+// request, and counts it.
+func (g *Grants) TakeHelm(key string) (Helm, bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	h, ok := g.helm[key]
+	now := g.now()
+	if !ok || now.After(h.until) || now.Sub(h.last) > HelmIdle {
+		delete(g.helm, key)
+		return Helm{}, false
+	}
+	h.last = now
+	h.Count++
+	return *h, true
 }
 
 // Deny remembers a no for the identical retry of a connect request

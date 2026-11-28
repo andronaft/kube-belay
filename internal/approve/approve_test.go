@@ -148,8 +148,8 @@ func TestSimilarScope(t *testing.T) {
 	a := ask("#5")
 	a.Req = classify.Classify(httptest.NewRequest("PATCH", "/apis/apps/v1/namespaces/shop/deployments/web", nil), []byte("{}"))
 	a.Target = policy.Target{Context: "kind-dev"}
-	if !SimilarAllowed(a) || !strings.Contains(strings.Join(KeyHelp(a), "\n"), "patch apps/deployments in shop") || !strings.Contains(Keys(a), "[a] yes to similar") {
-		t.Fatalf("plain patch: %v %s %q", SimilarAllowed(a), Keys(a), KeyHelp(a))
+	if !SimilarAllowed(a) || !strings.Contains(strings.Join(KeyHelp(a, true), "\n"), "patch apps/deployments in shop") || !strings.Contains(Keys(a), "[a] yes to similar") {
+		t.Fatalf("plain patch: %v %s %q", SimilarAllowed(a), Keys(a), KeyHelp(a, true))
 	}
 	a.Findings = []consequence.Finding{{ID: "KB114", Severity: consequence.High}}
 	if SimilarAllowed(a) {

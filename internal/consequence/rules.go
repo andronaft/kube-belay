@@ -577,7 +577,17 @@ func (c *checker) privileged(before, after map[string]any) {
 	if before != nil {
 		what = "changes"
 	}
-	c.add("KB141", "%s %s whose pods reach the node: %s", what, safeText(c.in.Req.Target(), 120), strings.Join(risks, "; "))
+	its := "its pods reach"
+	if kobj.Kind(after) == "Pod" {
+		its = "it reaches"
+	}
+	where := ""
+	if ns := kobj.Namespace(after); ns != "" {
+		where = " in " + ns
+	} else if c.in.Req.Namespace != "" {
+		where = " in " + c.in.Req.Namespace
+	}
+	c.add("KB141", "%s %s %s%s: %s the node: %s", what, safeText(kobj.Kind(after), 40), safeText(kobj.Name(after), 120), safeText(where, 70), its, strings.Join(risks, "; "))
 }
 
 // ---- security --------------------------------------------------------------

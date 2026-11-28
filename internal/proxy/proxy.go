@@ -183,6 +183,7 @@ type request struct {
 	changes  []consequence.Change
 	decision policy.Decision
 	started  time.Time
+	hide     bool // remove Secret values from the answer whatever the class
 }
 
 // ServeHTTP implements http.Handler.
@@ -288,8 +289,13 @@ func (s *Server) handle(w http.ResponseWriter, p *request, repeat string) {
 		s.forward(w, p, audit.Verdict{Action: "allow", By: "kube-belay", Reason: why}, []string{message.NoChangeWarning(p.id)})
 		return
 	}
-	// A list of Secret names (a table without values) is a read.
-	if s.secretsTable(w, p) {
+	// Helm's own release records, after a yes to the same release.
+	if s.helmCovered(w, p) {
+		return
+	}
+	// A list of Secret names (a table without values) is a read, and so is
+	// a plain list with the values removed.
+	if s.secretsTable(w, p) || s.secretsNamesOnly(w, p) {
 		return
 	}
 
@@ -385,6 +391,7 @@ func (s *Server) handle(w http.ResponseWriter, p *request, repeat string) {
 	if v.Rest && req.Class == classify.Write && req.Namespace != "" && consequence.MaxSeverity(p.findings).Rank() < consequence.High.Rank() {
 		s.Grants.AddRest(batch, a.ID, req.Namespace)
 	}
+	s.helmApproved(p, a.ID)
 	if v.Similar && approve.SimilarCovers(req, p.findings) {
 		s.Grants.AddSimilar(approve.SimilarKey(t, req, p.findings))
 	}
@@ -642,7 +649,7 @@ func (s *Server) forward(w http.ResponseWriter, p *request, v audit.Verdict, war
 		out.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(req.Body)), nil }
 	}
 	px := s.proxyFor(r)
-	if hidesSecretValues(req) {
+	if hidesSecretValues(req) || p.hide {
 		if isUpgrade(r) {
 			// A stream cannot be checked for values.
 			s.deny(w, p, audit.Verdict{Action: "deny", By: "kube-belay", Reason: "a protocol upgrade on Secrets"}, message.SecretAnswerWithheld("a streamed answer"))
@@ -671,8 +678,14 @@ func (s *Server) forward(w http.ResponseWriter, p *request, v audit.Verdict, war
 		label = "APPROVED"
 	case "grant":
 		label = "GRANT"
+		if strings.HasPrefix(v.Grant, "helm") {
+			label = "HELM"
+		}
 	case "kube-belay":
 		label = "NO-OP"
+		if req.Class == classify.SensitiveRead {
+			label = "pass"
+		}
 	}
 	suffix := ""
 	switch {
@@ -680,6 +693,8 @@ func (s *Server) forward(w http.ResponseWriter, p *request, v audit.Verdict, war
 		suffix = ": " + v.Reason
 	case v.By == "grant" && strings.HasPrefix(v.Grant, "the rest of"):
 		suffix = ": " + v.Grant
+	case v.By == "grant" && strings.HasPrefix(v.Grant, "helm"):
+		suffix = ": Helm's own record, covered by your yes to the " + v.Grant
 	}
 	if v.By != "observe" {
 		s.printf("%s  %-6s %-8s %s %s %s%s", s.clock(), short(req.Class), label, p.id, req.Action(), consequence.SafeText(req.Target(), 100), suffix)

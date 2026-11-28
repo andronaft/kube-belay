@@ -33,9 +33,18 @@ func TestSecretsListIsNamesOnly(t *testing.T) {
 		t.Fatalf("get secrets -A: %s", r)
 	}
 	t.Logf("kubectl get secrets through kube-belay, no prompt:\n%s", r.stdout)
+	// Round 2: a plain list (-o name, -o yaml) passes too, with the values
+	// emptied and a warning.
+	for _, o := range []string{"name", "yaml"} {
+		r = e.kubectlRun("", "get", "secrets", "-n", ns, "-o", o)
+		if r.err != nil || e.q.Len() != 0 || !strings.Contains(r.stdout, "db") || strings.Contains(r.stdout, "aHVudGVyMg") || strings.Contains(r.stdout, "hunter2") ||
+			!strings.Contains(r.stderr, "values were removed") {
+			t.Fatalf("get secrets -o %s: %s", o, r)
+		}
+	}
 	ch := e.kubectlAsync("", "get", "secret", "db", "-n", ns, "-o", "yaml")
 	a := e.next(t)
-	if a.Req.Class != "sensitive-read" || !strings.Contains(renderAsk(a), "names, metadata and values") {
+	if a.Req.Class != "sensitive-read" || !strings.Contains(renderAsk(a), "Its client receives every value") {
 		t.Fatalf("-o yaml: %s\n%s", a.Req.Class, renderAsk(a))
 	}
 	e.answer(a, policy.Deny, "")

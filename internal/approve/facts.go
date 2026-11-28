@@ -2,6 +2,7 @@ package approve
 
 import (
 	"fmt"
+	"net/url"
 	"sort"
 	"strings"
 
@@ -192,6 +193,55 @@ func orDash(s string) string {
 		return "none"
 	}
 	return s
+}
+
+// HelmRelease says which Helm release a request belongs to: Helm's own
+// release records (Secrets sh.helm.release.v1.<release>.v<N>, and lists of
+// them selected by owner=helm,name=<release>; record is true), or an
+// object of a chart (annotations meta.helm.sh/release-name and
+// release-namespace on obj, the dry-run answer or the live object).
+// Nothing here trusts the User-Agent.
+func HelmRelease(r *classify.Request, obj map[string]any) (release, ns string, record, ok bool) {
+	if r.GroupResource() == "secrets" && r.Namespace != "" && r.Subresource == "" {
+		name := r.Name
+		if name == "" {
+			name = r.CreateName
+		}
+		if name == "" && obj != nil && r.Verb == "create" {
+			name = kobj.Name(obj)
+		}
+		if rest, found := strings.CutPrefix(name, "sh.helm.release.v1."); found {
+			if i := strings.LastIndex(rest, ".v"); i > 0 {
+				return rest[:i], r.Namespace, true, true
+			}
+		}
+		if name == "" && (r.Verb == "list" || r.Verb == "watch") {
+			q, _ := url.ParseQuery(r.RawQuery)
+			owner, rel := false, ""
+			for _, part := range strings.Split(q.Get("labelSelector"), ",") {
+				k, v, _ := strings.Cut(strings.ReplaceAll(strings.TrimSpace(part), "==", "="), "=")
+				switch k {
+				case "owner":
+					owner = v == "helm"
+				case "name":
+					rel = v
+				}
+			}
+			if owner && rel != "" {
+				return rel, r.Namespace, true, true
+			}
+		}
+		return "", "", false, false
+	}
+	an := kobj.Map(obj, "metadata", "annotations")
+	if rel, _ := an["meta.helm.sh/release-name"].(string); rel != "" {
+		ns, _ := an["meta.helm.sh/release-namespace"].(string)
+		if ns == "" {
+			ns = r.Namespace
+		}
+		return rel, ns, false, true
+	}
+	return "", "", false, false
 }
 
 // HelmNote says what a request is when it is Helm's own bookkeeping: the

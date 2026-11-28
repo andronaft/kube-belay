@@ -25,7 +25,7 @@ func Render(a *Ask, full bool) string {
 	var b strings.Builder
 	r := a.Req
 	s := consequence.SafeText
-	title := fmt.Sprintf("──── kube-belay ─ request %s ─ %s ─ %s ", a.ID, s(a.Target.Context, 60), s(r.UserAgent, 40))
+	title := fmt.Sprintf("──── kube-belay ─ request %s ─ %s ─ %s ", a.ID, s(a.Target.Context, 60), ShortUA(r.UserAgent))
 	if n := 76 - len([]rune(title)); n > 0 {
 		title += strings.Repeat("─", n)
 	}
@@ -48,12 +48,16 @@ func Render(a *Ask, full bool) string {
 	case classify.Write:
 		writeBody(&b, a, full)
 	case classify.SensitiveRead:
+		if rel, ns, _, ok := HelmRelease(r, nil); ok {
+			fmt.Fprintf(&b, "  What goes to Helm: the records of release %s in %s, with the chart's values. Helm reads them itself to install, upgrade or uninstall; `helm get values` would print them.\n", s(rel, 100), s(ns, 63))
+			break
+		}
 		what := "the values of " + s(r.Target(), 120)
 		if r.Verb != "get" {
 			what = "every Secret in it, with its values (" + s(r.Target(), 120) + ")"
 		}
-		fmt.Fprintf(&b, "  What goes to the agent: %s, in full: names, metadata and values (and so into its model's context).\n", what)
-		b.WriteString("  (A plain `kubectl get secrets` asks for a table of names and passes without this prompt; this request asked for the objects themselves.)\n")
+		fmt.Fprintf(&b, "  What goes to the agent: %s, in full. Its client receives every value; whether the agent's model sees them depends on its command (-o name prints names only, -o yaml prints the values).\n", what)
+		b.WriteString("  (`kubectl get secrets` and `-o name`/`-o yaml` lists pass without this prompt, with names and keys only.)\n")
 	case classify.Connect:
 		connectBody(&b, a, full)
 	default:
@@ -71,10 +75,29 @@ func Render(a *Ask, full bool) string {
 		from += " from " + a.Peer
 	}
 	fmt.Fprintf(&b, "  From: %s\n", from)
-	for _, h := range KeyHelp(a) {
-		fmt.Fprintf(&b, "  (%s)\n", h)
+	if rel, ns, _, ok := HelmRelease(r, objOf(a)); ok {
+		fmt.Fprintf(&b, "  (A yes also lets through Helm's own reads and writes of release %s's records in %s from this connection, until it is quiet for %s: not other Secrets, not the chart's objects.)\n", s(rel, 100), s(ns, 63), HelmIdle)
 	}
 	return b.String()
+}
+
+// ShortUA is the client's name and version ("kubectl/v1.34.1"), not the
+// platform and commit that follow it.
+func ShortUA(ua string) string {
+	if i := strings.IndexByte(ua, ' '); i > 0 {
+		ua = ua[:i]
+	}
+	return consequence.SafeText(ua, 40)
+}
+
+func objOf(a *Ask) map[string]any {
+	if a.Sim == nil {
+		return nil
+	}
+	if a.Sim.After != nil && a.Req.Verb != "delete" {
+		return a.Sim.After
+	}
+	return a.Sim.Before
 }
 
 // Keys is the key line for an ask. It names the request it answers, so a
@@ -96,14 +119,20 @@ func Keys(a *Ask) string {
 	return fmt.Sprintf("  %s %s %s. Approve? %s", a.ID, a.Req.Action(), consequence.SafeText(a.Req.Target(), 70), k)
 }
 
-// KeyHelp says what [a] and [r] would cover, for the box.
-func KeyHelp(a *Ask) []string {
+// KeyHelp says what [a] and [r] would cover, under the box. long is the
+// whole explanation (the first time in a session); otherwise one short
+// line each.
+func KeyHelp(a *Ask, long bool) []string {
 	var out []string
 	if SimilarAllowed(a) {
 		out = append(out, "[a] also lets through, for 10 minutes: "+SimilarScope(a))
 	}
 	if RestAllowed(a) {
-		out = append(out, "[r] also lets through "+RestScope(a))
+		if long {
+			out = append(out, "[r] also lets through "+RestScope(a))
+		} else {
+			out = append(out, fmt.Sprintf("[r]: this and up to %d more plain writes in %s from this connection", RestMaxCount, consequence.SafeText(a.Req.Namespace, 63)))
+		}
 	}
 	return out
 }
@@ -120,7 +149,7 @@ func RestAllowed(a *Ask) bool {
 // RestScope says in words what [r] covers after the ask itself.
 func RestScope(a *Ask) string {
 	return fmt.Sprintf("up to %d more creates and changes (no deletes) of %s in namespace %s, from this same connection (%s, %s), each with no finding above info and each printed here; it ends after %s without a write from it, or after %s",
-		RestMaxCount, PlainKinds, consequence.SafeText(a.Req.Namespace, 63), consequence.SafeText(a.Req.UserAgent, 40), consequence.SafeText(a.Peer, 60), RestIdle, RestMax)
+		RestMaxCount, PlainKinds, consequence.SafeText(a.Req.Namespace, 63), ShortUA(a.Req.UserAgent), consequence.SafeText(a.Peer, 60), RestIdle, RestMax)
 }
 
 // SimilarAllowed reports whether "yes to similar" is offered: only for
@@ -144,7 +173,7 @@ func SimilarScope(a *Ask) string {
 	} else {
 		f = "findings " + f
 	}
-	return fmt.Sprintf("%s %s %s from %s with %s", r.Action(), consequence.SafeText(res, 80), where, consequence.SafeText(r.UserAgent, 40), f)
+	return fmt.Sprintf("%s %s %s from %s with %s", r.Action(), consequence.SafeText(res, 80), where, ShortUA(r.UserAgent), f)
 }
 
 // NeedsTypedYes reports whether approving needs the word yes typed out, not
@@ -195,7 +224,9 @@ func writeBody(b *strings.Builder, a *Ask, full bool) {
 		if bl.Truncated {
 			at = "at least "
 		}
-		fmt.Fprintf(b, "  Deleted with it: %s%d objects (%s)\n", at, bl.Total, bl.KindSummaryWithout("", 6))
+		// The target is not counted, as in KB101 (the round-2 real-agent
+		// run saw "3 objects (… Namespace 1)" next to KB101's "2 objects").
+		fmt.Fprintf(b, "  Deleted with it: %s%d more object(s) (%s)\n", at, bl.Total-1, bl.OthersSummary(6))
 	}
 	b.WriteString("  What follows (kube-belay's reading, not the API server's):\n")
 	if len(a.Findings) == 0 {

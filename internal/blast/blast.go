@@ -783,6 +783,23 @@ func Propagation(body []byte) string { return propagation(body) }
 
 // KindSummaryWithout is "Deployment 3, Pod 9, Service 3" sorted by count,
 // at most n kinds, leaving out one kind (the target's own).
+// OthersSummary is the kinds of the objects deleted with the target (the
+// target itself not counted), as KindSummaryWithout.
+func (b *Blast) OthersSummary(n int) string {
+	c := *b
+	c.ByKind = map[string]int{}
+	for k, v := range b.ByKind {
+		c.ByKind[k] = v
+	}
+	if c.ByKind[b.Target.Kind] > 0 {
+		c.ByKind[b.Target.Kind]--
+		if c.ByKind[b.Target.Kind] == 0 {
+			delete(c.ByKind, b.Target.Kind)
+		}
+	}
+	return c.KindSummaryWithout("", n)
+}
+
 func (b *Blast) KindSummaryWithout(skip string, n int) string {
 	type kc struct {
 		k string
