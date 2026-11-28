@@ -26,6 +26,7 @@ func Log(args []string, stdout, stderr io.Writer) int {
 	dir := fs.String("dir", "", "log directory (default: ~/.local/state/kube-belay/audit)")
 	since := fs.Duration("since", 0, "only requests newer than this (e.g. 1h)")
 	writes := fs.Bool("writes", false, "only writes, connects and refused requests")
+	all := fs.Bool("all", false, "also discovery requests (hidden by default)")
 	asJSON := fs.Bool("json", false, "print the raw JSON lines")
 	sess := fs.String("session", "", "only this session")
 	if err := fs.Parse(args); err != nil {
@@ -97,6 +98,9 @@ func Log(args []string, stdout, stderr io.Writer) int {
 				continue
 			}
 		}
+		if f.Class == "discovery" && !*all && v == "pass" {
+			continue
+		}
 		n++
 		counts[f.Class+" "+v]++
 		ts, _ := time.Parse("2006-01-02T15:04:05.000Z", f.TS)
@@ -133,6 +137,8 @@ func verdictWord(e audit.Event) string {
 		return "denied"
 	case "rejected-by-server":
 		return "refused"
+	case "abandoned":
+		return "abandoned"
 	}
 	return e.Verdict.Action
 }
@@ -143,6 +149,17 @@ func decidedBy(l, f audit.Event) string {
 		return ""
 	}
 	switch v.By {
+	case "kube-belay":
+		switch {
+		case v.Action == "allow" && v.Reason != "":
+			return "kube-belay: " + v.Reason
+		case v.Reason != "" && strings.Contains(v.Reason, "stopped"):
+			return "kube-belay was stopped"
+		}
+	case "agent":
+		return "the agent stopped waiting"
+	case "observe":
+		return "observe mode: " + v.Reason
 	case "person":
 		s := "you"
 		if v.WaitMs > 0 {

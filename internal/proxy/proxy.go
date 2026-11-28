@@ -78,6 +78,12 @@ type Server struct {
 	upgrades *httputil.ReverseProxy
 	simSem   chan struct{}
 	agg      aggregatedCache
+
+	// observe forwards everything: every write is still dry-run,
+	// explained on the screen and logged with what would have happened,
+	// but nothing is blocked or held. It protects nothing.
+	observe atomic.Bool
+	Stats   Stats
 }
 
 // New wires a server. Call it once, then use it as an http.Handler.
@@ -105,6 +111,9 @@ func (s *Server) SetPolicy(p *policy.Policy) {
 		s.Blast.SetBudget(p.BlastBudget.Duration)
 	}
 }
+
+// SetObserve turns observe mode on or off.
+func (s *Server) SetObserve(on bool) { s.observe.Store(on) }
 
 // SetHold changes how long a request waits for a person.
 func (s *Server) SetHold(d time.Duration) { s.hold.Store(int64(d)) }
@@ -222,7 +231,14 @@ func (s *Server) handle(w http.ResponseWriter, p *request, repeat string) {
 	if simulated && p.sim == nil {
 		s.simulate(p)
 	}
+	if simulated && req.Verb == "create" && req.Name == "" && req.Subresource == "" && p.sim.After != nil {
+		req.CreateName = kobj.Name(p.sim.After)
+	}
 	p.decision = s.Policy().Decide(t, req, policy.Facts{Simulated: simulated, Findings: p.findings, Blast: p.blast})
+	if s.observe.Load() {
+		s.observed(w, p)
+		return
+	}
 
 	// A dry run the API server refused: the real write would fail the same
 	// way, so nothing is forwarded and the agent gets the server's own
@@ -240,7 +256,24 @@ func (s *Server) handle(w http.ResponseWriter, p *request, repeat string) {
 		return
 	}
 
+	// A write the dry run shows changes nothing passes without a person
+	// (it is logged): agents re-apply all the time.
+	if why := noop(p); why != "" {
+		s.forward(w, p, audit.Verdict{Action: "allow", By: "kube-belay", Reason: why}, []string{message.NoChangeWarning(p.id)})
+		return
+	}
+	// A list of Secret names (a table without values) is a read.
+	if s.secretsTable(w, p) {
+		return
+	}
+
 	fp := req.Fingerprint(t.Context)
+	// A no to exec or port-forward also answers kubectl's identical retry
+	// over the other protocol, with the same note.
+	if d, ok := s.Grants.TakeDeny(fp); ok {
+		s.deny(w, p, audit.Verdict{Action: "deny", By: "person", Reason: d.Note, Grant: "the same answer as " + d.AskID}, message.Rejected(d.AskID, req, d.Note))
+		return
+	}
 	// Ask. A late approval of this exact request may already be waiting.
 	if g, ok := s.Grants.TakeOneShot(fp); ok {
 		if g.Reviewed == "" || g.Reviewed == reviewed(p) {
@@ -252,6 +285,14 @@ func (s *Server) handle(w http.ResponseWriter, p *request, repeat string) {
 	if approve.SimilarCovers(req, p.findings) && s.Grants.Similar(approve.SimilarKey(t, req, p.findings)) {
 		s.forward(w, p, audit.Verdict{Action: "allow", By: "grant", Grant: "similar (10 min)"}, nil)
 		return
+	}
+	batch := p.r.RemoteAddr + "\x00" + req.UserAgent
+	if approve.RestCovers(req, p.findings) {
+		if g, ok := s.Grants.TakeRest(batch); ok {
+			s.forward(w, p, audit.Verdict{Action: "allow", By: "grant", Grant: fmt.Sprintf("the rest of %s's command (%d)", g.AskID, g.Count)},
+				[]string{message.RestWarning(g.AskID)})
+			return
+		}
 	}
 
 	a, joined := s.Queue.Reattach(fp)
@@ -284,15 +325,32 @@ func (s *Server) handle(w http.ResponseWriter, p *request, repeat string) {
 			return
 		}
 	case <-p.r.Context().Done():
-		if _, ok := s.Queue.Detach(a); !ok {
-			s.logRequest(p, &audit.Verdict{Action: "held", By: "kube-belay", Reason: "the client stopped waiting", WaitMs: s.since(p)}, 0, "")
-			return
+		// The client gave up (its own timeout, or the agent's tool killed
+		// it): the prompt closes, nothing is sent, and the log says so.
+		// Nothing is forwarded to a client that is gone, even when the
+		// person answered at the same moment.
+		reason := "the client stopped waiting; the prompt was closed"
+		if v, answered := s.Queue.Cancel(a); answered {
+			reason = fmt.Sprintf("the client stopped waiting just as the person answered (%s); nothing was sent", v.Action)
+		} else {
+			s.printf("%s  %-6s CLOSED %s: the agent stopped waiting; nothing was sent", s.clock(), short(req.Class), a.ID)
 		}
+		s.logRequest(p, &audit.Verdict{Action: "abandoned", By: "agent", Reason: reason, WaitMs: s.since(p)}, 0, "")
 		return
 	}
 	if v.Action != policy.Allow {
-		s.deny(w, p, audit.Verdict{Action: "deny", By: verdictBy(v), Reason: v.Note, WaitMs: s.since(p)}, message.Rejected(a.ID, req, v.Note))
+		text := message.Rejected(a.ID, req, v.Note)
+		if v.By == "kube-belay" {
+			text = message.Stopped(a.ID, req)
+		}
+		if req.Class == classify.Connect && v.By == "" {
+			s.Grants.AddDeny(fp, approve.Deny{AskID: a.ID, Note: v.Note, Expires: s.now().Add(ConnectRetryWindow)})
+		}
+		s.deny(w, p, audit.Verdict{Action: "deny", By: verdictBy(v), Reason: v.Note, WaitMs: s.since(p)}, text)
 		return
+	}
+	if v.Rest && approve.RestCovers(req, p.findings) {
+		s.Grants.AddRest(batch, a.ID)
 	}
 	if v.Similar && approve.SimilarCovers(req, p.findings) {
 		s.Grants.AddSimilar(approve.SimilarKey(t, req, p.findings))
@@ -495,6 +553,20 @@ func (s *Server) deny(w http.ResponseWriter, p *request, v audit.Verdict, text s
 		label = "HELD→403"
 	}
 	s.printf("%s  %-6s %-8s %s %s %s", s.clock(), short(p.req.Class), label, p.id, p.req.Action(), consequence.SafeText(p.req.Target(), 100))
+	if v.By == "policy" {
+		// A rule refused it without asking: say which, and why, so the most
+		// dangerous request of the day is not one grey line.
+		why := "rule " + consequence.SafeText(p.decision.Rule, 80)
+		if p.decision.Message != "" {
+			why += ": " + consequence.SafeText(p.decision.Message, 160)
+		}
+		s.printf("            %s", why)
+		for _, f := range p.findings {
+			if f.Severity.Rank() >= consequence.High.Rank() {
+				s.printf("            %s %s", f.ID, consequence.SafeText(f.Message, 200))
+			}
+		}
+	}
 	s.logRequest(p, &v, status, "")
 }
 
@@ -528,8 +600,19 @@ func (s *Server) forward(w http.ResponseWriter, p *request, v audit.Verdict, war
 		label = "APPROVED"
 	case "grant":
 		label = "GRANT"
+	case "kube-belay":
+		label = "NO-OP"
 	}
-	s.printf("%s  %-6s %-8s %s %s %s", s.clock(), short(req.Class), label, p.id, req.Action(), consequence.SafeText(req.Target(), 100))
+	suffix := ""
+	switch {
+	case v.By == "kube-belay":
+		suffix = ": " + v.Reason
+	case v.By == "grant" && strings.HasPrefix(v.Grant, "the rest of"):
+		suffix = ": " + v.Grant
+	}
+	if v.By != "observe" {
+		s.printf("%s  %-6s %-8s %s %s %s%s", s.clock(), short(req.Class), label, p.id, req.Action(), consequence.SafeText(req.Target(), 100), suffix)
+	}
 	s.logRequest(p, &v, 0, "")
 	s.proxyFor(r).ServeHTTP(rec, out)
 	s.logEvent(audit.Event{Event: "response", Req: p.id, Context: s.Up.Context, Method: req.Method, Path: req.Path, Target: req.Target(),

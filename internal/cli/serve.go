@@ -21,6 +21,7 @@ import (
 	"github.com/andronaft/kube-belay/internal/policy"
 	"github.com/andronaft/kube-belay/internal/proxy"
 	"github.com/andronaft/kube-belay/internal/session"
+	"github.com/andronaft/kube-belay/internal/textsafe"
 	"github.com/andronaft/kube-belay/internal/upstream"
 )
 
@@ -34,7 +35,8 @@ func Serve(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	kubeconfig := fs.String("kubeconfig", "", "kubeconfig with the real credentials (default: $KUBECONFIG or ~/.kube/config)")
 	kctx := fs.String("context", "", "kubeconfig context (default: the current one)")
-	policyPath := fs.String("policy", "", "policy file (default: ./belay.yaml, then ~/.config/kube-belay/belay.yaml, then built-in defaults)")
+	policyPath := fs.String("policy", "", "policy file, or \"builtin\" for the built-in defaults (default: ./belay.yaml, then ~/.config/kube-belay/belay.yaml, then built-in defaults)")
+	observe := fs.Bool("observe", false, "OBSERVE MODE: block and hold nothing; still dry-run, explain and log every write, and print a summary and a suggested belay.yaml at the end. It protects nothing.")
 	port := fs.Int("port", 0, "port on 127.0.0.1 (default: a free one)")
 	wait := fs.Duration("wait", 0, "how long a request waits for you before the agent is told it is held (default: holdTimeout from the policy, 100s)")
 	out := fs.String("kubeconfig-out", "", "where to write the agent's kubeconfig (default: ~/.local/state/kube-belay/<context>/agent.kubeconfig)")
@@ -123,22 +125,49 @@ func Serve(args []string, stdout, stderr io.Writer) int {
 
 	q := approve.NewQueue()
 	srv := proxy.New(up, sess, pol, q, logw, console)
+	srv.SetObserve(*observe)
 
-	rules := pol.Source
-	if ppath == "" {
-		rules = "built-in defaults (no ./belay.yaml): reads pass, Secret reads and writes wait for you"
+	// Say loudly which rules are in force and what they let through: a
+	// belay.yaml found in the current folder must not pass writes unseen.
+	var rules string
+	switch {
+	case ppath == "":
+		rules = "built-in defaults: reads pass; Secret reads, writes, exec and port-forward wait for you"
+	case *policyPath == "":
+		abs, _ := filepath.Abs(ppath)
+		rules = home(abs) + " (found in the current folder or ~/.config; --policy builtin uses the built-in defaults)"
+	default:
+		rules = home(ppath)
 	}
+	safeOut := textsafe.NewWriter(stdout) // the banner shows names from the kubeconfig and the policy file
+	stdout = safeOut
 	fmt.Fprintf(stdout, "kube-belay %s\n", Version)
+	if *observe {
+		fmt.Fprintf(stdout, "\n  *** OBSERVE MODE: NOTHING IS PROTECTED. Every request goes through to the cluster; ***\n")
+		fmt.Fprintf(stdout, "  *** writes are dry-run and explained here first, and logged, but never blocked.   ***\n\n")
+	}
 	fmt.Fprintf(stdout, "  cluster   %s (%s, Kubernetes %s)\n", up.Context, up.Server, version)
 	fmt.Fprintf(stdout, "  proxy     %s  (session %s)\n", proxyURL, sessionID)
 	fmt.Fprintf(stdout, "  rules     %s\n", rules)
+	through := pol.LetsThrough(policy.Target{Context: up.Context, Cluster: up.Server.String()})
+	if len(through) == 0 {
+		fmt.Fprintf(stdout, "            nothing that changes the cluster passes without you\n")
+	}
+	for _, t := range through {
+		fmt.Fprintf(stdout, "            PASSES WITHOUT ASKING: %s\n", t)
+	}
 	fmt.Fprintf(stdout, "  wait      a held request waits %s, then the agent is told to wait for you\n", pol.HoldTimeout.Duration)
 	fmt.Fprintf(stdout, "  log       %s\n", home(dir))
 	fmt.Fprintf(stdout, "  agent     export KUBECONFIG=%s\n", kcPath)
 	if answers != "" {
 		fmt.Fprintf(stdout, "\n  *** DEMO BUILD: answers come from %s, not from a person ***\n", answers)
 	}
-	fmt.Fprintf(stdout, "\nRun your agent in another terminal with that KUBECONFIG. Approve here. Ctrl-C stops kube-belay.\n\n")
+	if *observe {
+		fmt.Fprintf(stdout, "\nRun your agent in another terminal with that KUBECONFIG. Nothing is asked here. Ctrl-C stops kube-belay and prints the summary.\n\n")
+	} else {
+		fmt.Fprintf(stdout, "\nRun your agent in another terminal with that KUBECONFIG. Approve here. Ctrl-C stops kube-belay.\n\n")
+	}
+	_ = safeOut.Flush()
 
 	tty, _ := front.(*approve.TTY)
 	if front == nil {
@@ -170,9 +199,29 @@ func Serve(args []string, stdout, stderr io.Writer) int {
 	if tty != nil {
 		tty.Close()
 	}
+	// Every request still waiting gets a clear answer before the port
+	// closes ("kube-belay was stopped", not a raw EOF), then the server
+	// shuts down, giving open requests a moment to finish.
+	if n := q.StopAll(approve.Verdict{Action: policy.Deny, By: "kube-belay", Note: approve.StopNote}); n > 0 {
+		fmt.Fprintf(stdout, "\nkube-belay is stopping: %d waiting request(s) refused, and the agent was told why.\n", n)
+	}
+	sctx, scancel := context.WithTimeout(context.Background(), 3*time.Second)
+	_ = hs.Shutdown(sctx)
+	scancel()
 	_ = hs.Close()
+	if *observe {
+		summary, suggested := srv.ObserveSummary(up.Context)
+		fmt.Fprintf(stdout, "\n%s", summary)
+		sp := filepath.Join(session.StateDir(), session.SafeDirName(up.Context), "suggested-belay.yaml")
+		if err := os.WriteFile(sp, []byte(suggested), 0o600); err == nil {
+			fmt.Fprintf(stdout, "  a suggested starting belay.yaml is in %s:\n\n%s\n", home(sp), suggested)
+		} else {
+			fmt.Fprintf(stdout, "  a suggested starting belay.yaml:\n\n%s\n", suggested)
+		}
+	}
 	_ = logw.Log(audit.Event{Event: "session_end", Context: up.Context, Note: fmt.Sprintf("%d lines before this one", logw.Lines())})
-	fmt.Fprintf(stdout, "\nkube-belay stopped. The agent's kubeconfig now points at a closed port.\nLast log hash: %s\n(later, `kube-belay log verify --expect %s` shows whether anything was cut from the end of this session's log)\n", logw.LastHash(), logw.LastHash())
+	fmt.Fprintf(stdout, "\nkube-belay stopped. The agent's kubeconfig now points at a closed port: its requests fail with \"connection refused\" until you start serve again (the kubeconfig path stays the same, so the agent needs no restart).\nLast log hash: %s\n(later, `kube-belay log verify --expect %s` shows whether anything was cut from the end of this session's log)\n", logw.LastHash(), logw.LastHash())
+	_ = safeOut.Flush()
 	return code
 }
 

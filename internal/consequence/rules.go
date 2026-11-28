@@ -441,7 +441,24 @@ func (c *checker) rollout(before, after map[string]any, kind string) {
 		c.add("KB115", "the pod template changes and the strategy is Recreate: all%s stop before new ones start (downtime)%s", strings.Replace(n, " of", "", 1), img)
 		return
 	}
+	if len(imgs) == 0 && onlyRestartAnnotation(before, after) {
+		c.add("KB116", "kubectl rollout restart: a rolling restart%s, nothing else changes", n)
+		return
+	}
 	c.add("KB116", "the pod template changes: rolling restart%s%s", n, img)
+}
+
+// onlyRestartAnnotation reports whether the only change to the pod
+// template is kubectl's restartedAt annotation.
+func onlyRestartAnnotation(before, after map[string]any) bool {
+	var ch []Change
+	walk(kobj.Get(after, "spec", "template"), kobj.Get(before, "spec", "template"), "", &ch)
+	for _, c := range ch {
+		if !strings.Contains(c.Path, "kubectl.kubernetes.io/restartedAt") && c.Path != "metadata.annotations" {
+			return false
+		}
+	}
+	return len(ch) > 0
 }
 
 func (c *checker) service(before, after map[string]any) {

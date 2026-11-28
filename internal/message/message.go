@@ -95,10 +95,17 @@ func Rejected(id string, r *classify.Request, note string) string {
 	if strings.TrimSpace(note) != "" {
 		n = fmt.Sprintf("Their note: %q", consequence.SafeText(note, 300))
 	}
+	dont := "do not run this again and do not make the same change another way"
+	switch r.Class {
+	case classify.SensitiveRead, classify.Read:
+		dont = "do not run this again and do not try to read it another way"
+	case classify.Connect:
+		dont = "do not run this again and do not try to get the same access another way"
+	}
 	return fmt.Sprintf("kube-belay: a person rejected %s. %s\n%s\n"+
-		"What to do now: do not run this again and do not make the same change another way. "+
+		"What to do now: %s. "+
 		"Tell the user you saw the rejection and ask what they want instead. Reading the cluster (get, describe, logs) still works.",
-		what(id, r), nothing(r), n)
+		what(id, r), nothing(r), n, dont)
 }
 
 // Denied is the text for a request a rule refuses without asking anyone.
@@ -112,7 +119,7 @@ func Denied(id string, r *classify.Request, d policy.Decision) string {
 	}
 	return fmt.Sprintf("kube-belay: %s is not allowed. %s No person was asked.\n"+
 		"Why: %s\n"+
-		"This is a fixed rule, not a temporary error. Retrying, changing the command or using another tool will be refused the same way and is logged.\n"+
+		"This is the user's own rule, not a temporary error. Retrying or changing the command gets the same answer. Going around it (another command, tool or credential) goes against what the user decided; do not.\n"+
 		"What to do now: tell the user what you wanted to do and why. If it is really needed, a person will do it outside this session.",
 		what(id, r), nothing(r), why(d, r))
 }
@@ -166,4 +173,36 @@ func FindingWarning(f consequence.Finding) string {
 // was refused and nothing was forwarded.
 func ServerRejectedWarning(id string) string {
 	return fmt.Sprintf("kube-belay: the API server refused request %s in a dry run, so it was not sent; the error below is the API server's own", id)
+}
+
+// Stopped is the text for requests that were waiting when the person
+// stopped kube-belay.
+func Stopped(id string, r *classify.Request) string {
+	return fmt.Sprintf("kube-belay: %s was not sent: the person stopped kube-belay while it waited. %s\n"+
+		"Until they start it again, every request through this kubeconfig fails with \"connection refused\". That is kube-belay being stopped, not the cluster being down.\n"+
+		"What to do now: stop and tell the user. Do not use another kubeconfig, context or tool to reach the cluster.",
+		what(id, r), nothing(r))
+}
+
+// NotATable is the text when a request for a table of Secret names was
+// answered with something else, which kube-belay does not pass on.
+func NotATable(id string, r *classify.Request) string {
+	return fmt.Sprintf("kube-belay: %s asked for a table of Secret names, but the API server answered with something else, which could hold the values; kube-belay did not pass it on. Nothing was returned.", what(id, r))
+}
+
+// RestWarning goes with a write a person approved as "the rest of this
+// command".
+func RestWarning(id string) string {
+	return fmt.Sprintf("kube-belay: approved by a person as part of the same command as request %s", id)
+}
+
+// NoChangeWarning goes with a write that passed without a person because
+// its dry run changed nothing.
+func NoChangeWarning(id string) string {
+	return fmt.Sprintf("kube-belay: request %s changes nothing (the dry run stored the same object), so it passed without asking", id)
+}
+
+// ObserveWarning goes with every write in observe mode.
+func ObserveWarning(would string, d policy.Decision) string {
+	return fmt.Sprintf("kube-belay (observe mode, nothing is protected): this would %s (rule %s)", would, consequence.SafeText(d.Rule, 80))
 }

@@ -55,6 +55,20 @@ func Doctor(args []string, stdout, stderr io.Writer) int {
 			}
 		}
 	}
+	// Kubeconfigs in the current folder: where people start their agent,
+	// and where an envtest or kind admin kubeconfig tends to be left.
+	if wd, err := os.Getwd(); err == nil {
+		for _, pat := range []string{"*.kubeconfig", "kubeconfig*", "*kubeconfig*.yaml", "*.kubeconfig.yaml", "config"} {
+			m, _ := filepath.Glob(filepath.Join(wd, pat))
+			for _, f := range m {
+				if st, err := os.Stat(f); err == nil && !st.IsDir() && readable(f) {
+					if cfg, err := clientcmd.LoadFromFile(f); err == nil && len(cfg.Contexts) > 0 {
+						files[f] = true
+					}
+				}
+			}
+		}
+	}
 	var names []string
 	for f := range files {
 		names = append(names, f)
@@ -71,8 +85,8 @@ func Doctor(args []string, stdout, stderr io.Writer) int {
 			ctxs = append(ctxs, name)
 		}
 		sort.Strings(ctxs)
-		if len(ctxs) == 0 {
-			continue
+		if len(ctxs) == 0 || allBelay(ctxs) {
+			continue // empty, or kube-belay's own agent kubeconfig
 		}
 		add(fmt.Sprintf("%s is readable and holds %d context(s): %s. kubectl --kubeconfig or --context with it goes straight to the cluster.", home(f), len(ctxs), strings.Join(limit(ctxs, 6), ", ")),
 			"Run the agent with only kube-belay's KUBECONFIG, and deny it reading ~/.kube in its own settings (for Claude Code: a deny rule for Read(~/.kube/**)).")
@@ -139,6 +153,15 @@ func Doctor(args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintln(stdout, "kube-belay is a seat belt, not a security boundary: it reviews what is sent through it, and cannot see an agent that uses one of the paths above.")
 	return 0
+}
+
+func allBelay(ctxs []string) bool {
+	for _, c := range ctxs {
+		if !strings.HasPrefix(c, "belay-") {
+			return false
+		}
+	}
+	return true
 }
 
 func readable(p string) bool {

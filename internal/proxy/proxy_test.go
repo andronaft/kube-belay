@@ -38,6 +38,7 @@ type fake struct {
 	dryRuns int
 	auth    map[string]bool
 	echoed  bool
+	quiet   bool // no Warning header on dry runs
 }
 
 func newFake() *fake {
@@ -133,7 +134,9 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer f.mu.Unlock()
 	if dry {
 		f.dryRuns++
-		w.Header().Add("Warning", `299 - "fake server warning"`)
+		if !f.quiet {
+			w.Header().Add("Warning", `299 - "fake server warning"`)
+		}
 	}
 	path := r.URL.Path
 	write := func(code int, o map[string]any) {
@@ -471,7 +474,10 @@ func TestObjectChangedWhileThePersonReadsIsAskedAgain(t *testing.T) {
 	}
 }
 
-func TestClientGoneLateYesBecomesGrant(t *testing.T) {
+// When the client gives up (its own timeout, or the agent's tool killed
+// it), the prompt closes and the log says the agent stopped waiting; a
+// later retry is asked afresh.
+func TestClientGoneClosesThePrompt(t *testing.T) {
 	h := newHarness(t, "", 10*time.Second)
 	req, _ := http.NewRequest("PATCH", h.url+cmPath, strings.NewReader(patch))
 	req.Header.Set("Authorization", "Bearer "+h.token)
@@ -483,16 +489,22 @@ func TestClientGoneLateYesBecomesGrant(t *testing.T) {
 	a := h.next()
 	cancel()
 	<-done
-	deadline := time.Now().Add(3 * time.Second)
-	for !a.Detached() && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
+	select {
+	case <-a.Done():
+	case <-time.After(3 * time.Second):
+		t.Fatal("the prompt was not closed after the client left")
 	}
-	if !a.Detached() {
-		t.Fatal("ask not detached after the client left")
+	if h.q.Len() != 0 || len(h.writes()) != 0 {
+		t.Fatalf("queue %d writes %v", h.q.Len(), h.writes())
 	}
-	h.q.Answer(a, approve.Verdict{Action: policy.Allow})
-	if r := h.do("PATCH", cmPath, patch, nil); r.code != 200 {
-		t.Fatal(r.code, r.body)
+	found := false
+	for _, e := range h.verifyLog() {
+		if e.Verdict != nil && e.Verdict.Action == "abandoned" && e.Verdict.By == "agent" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("no abandoned line in the log")
 	}
 }
 
@@ -766,5 +778,148 @@ func TestAggregatedAPIs(t *testing.T) {
 	// A write to an ordinary group under the same policy still passes.
 	if r := h.do("PATCH", cmPath, patch, nil); r.code != 200 {
 		t.Fatal(r.code, r.body)
+	}
+}
+
+// A write whose dry run changes nothing passes without a person, and is
+// logged as such.
+func TestNoopWritePasses(t *testing.T) {
+	h := newHarness(t, "", 5*time.Second)
+	h.fake.quiet = true
+	r := h.do("PATCH", cmPath, `{"data":{"k":"old"}}`, nil)
+	if r.code != 200 || h.q.Len() != 0 || !strings.Contains(strings.Join(r.warning, "|"), "changes nothing") {
+		t.Fatalf("%d queue=%d %v", r.code, h.q.Len(), r.warning)
+	}
+	found := false
+	for _, e := range h.verifyLog() {
+		if e.Verdict != nil && e.Verdict.By == "kube-belay" && e.Verdict.Reason == "the dry run changes nothing" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("no-op not logged")
+	}
+}
+
+// "Yes to the rest of this command": later writes from the same client
+// connection pass, unless one has a high or critical finding.
+func TestRestOfTheCommand(t *testing.T) {
+	h := newHarness(t, "", 5*time.Second)
+	ch := h.async("PATCH", cmPath, `{"data":{"k":"one"}}`)
+	a := h.next()
+	if !approve.RestAllowed(a) {
+		t.Fatal("[r] not offered")
+	}
+	h.q.Answer(a, approve.Verdict{Action: policy.Allow, Rest: true})
+	if r := wait(t, ch); r.code != 200 {
+		t.Fatal(r.code, r.body)
+	}
+	if r := h.do("PATCH", cmPath, `{"data":{"k":"two"}}`, nil); r.code != 200 || h.q.Len() != 0 {
+		t.Fatalf("the rest was asked again: %d queue %d", r.code, h.q.Len())
+	}
+	// A delete of a Secret has KB133 (warn): covered. A different client
+	// connection is not.
+	other := &http.Client{Transport: h.client.Transport.(*http.Transport).Clone()}
+	h2 := *h
+	h2.client = other
+	ch = h2.async("PATCH", cmPath, `{"data":{"k":"three"}}`)
+	a = h.next()
+	h.q.Answer(a, approve.Verdict{Action: policy.Deny})
+	wait(t, ch)
+}
+
+// A no to exec also answers kubectl's identical retry over the other
+// protocol, with the same note, without asking twice.
+func TestConnectNoAnswersTheRetry(t *testing.T) {
+	h := newHarness(t, "", 5*time.Second)
+	exec := "/api/v1/namespaces/default/pods/p/exec?command=ls"
+	ch := h.async("GET", exec, "")
+	a := h.next()
+	h.q.Answer(a, approve.Verdict{Action: policy.Deny, Note: "no shell here"})
+	wait(t, ch)
+	r := h.do("POST", exec, "", nil)
+	if r.code != 403 || !strings.Contains(r.body, "no shell here") || h.q.Len() != 0 {
+		t.Fatalf("%d %s queue %d", r.code, r.body, h.q.Len())
+	}
+}
+
+// Stopping kube-belay answers every waiting request with a clear text.
+func TestStopAnswersWaitingRequests(t *testing.T) {
+	h := newHarness(t, "", 10*time.Second)
+	ch := h.async("PATCH", cmPath, patch)
+	h.next()
+	h.q.StopAll(approve.Verdict{Action: policy.Deny, By: "kube-belay", Note: approve.StopNote})
+	r := wait(t, ch)
+	if r.code != 403 || !strings.Contains(r.body, "the person stopped kube-belay while it waited") || !strings.Contains(r.body, "connection refused") {
+		t.Fatalf("%d %s", r.code, r.body)
+	}
+}
+
+// kubectl get secrets asks for a table: it passes without a person, and
+// only names, labels and ages arrive (no annotations, which can hold
+// every value). The full objects are still asked.
+func TestSecretTable(t *testing.T) {
+	h := newHarness(t, "", 5*time.Second)
+	list := "/api/v1/namespaces/default/secrets"
+	h.fake.mu.Lock()
+	h.fake.put(list, map[string]any{"kind": "Table", "apiVersion": "meta.k8s.io/v1", "metadata": map[string]any{},
+		"columnDefinitions": []any{map[string]any{"name": "Name"}, map[string]any{"name": "Type"}, map[string]any{"name": "Data"}},
+		"rows": []any{map[string]any{"cells": []any{"db", "Opaque", 2}, "object": map[string]any{"kind": "PartialObjectMetadata", "apiVersion": "meta.k8s.io/v1",
+			"metadata": map[string]any{"name": "db", "namespace": "default", "labels": map[string]any{"app": "x"},
+				"annotations": map[string]any{"kubectl.kubernetes.io/last-applied-configuration": `{"data":{"password":"aHVudGVyMg=="}}`}}}}}})
+	h.fake.mu.Unlock()
+	table := "application/json;as=Table;v=v1;g=meta.k8s.io,application/json;as=Table;v=v1beta1;g=meta.k8s.io,application/json"
+	r := h.do("GET", list+"?limit=500", "", map[string]string{"Accept": table})
+	if r.code != 200 || h.q.Len() != 0 || strings.Contains(r.body, "aHVudGVyMg") || !strings.Contains(r.body, `"db"`) || !strings.Contains(r.body, `"app":"x"`) {
+		t.Fatalf("%d queue=%d %s", r.code, h.q.Len(), r.body)
+	}
+	// Asking for the full objects inside the table, or for plain JSON, asks.
+	for _, hdr := range []map[string]string{{"Accept": table}, {"Accept": "application/json"}} {
+		path := list
+		if hdr["Accept"] == table {
+			path += "?includeObject=Object"
+		}
+		ch := make(chan result, 1)
+		go func() { ch <- h.do("GET", path, "", hdr) }()
+		a := h.next()
+		if a.Req.Class != "sensitive-read" {
+			t.Fatal(a.Req.Class)
+		}
+		h.q.Answer(a, approve.Verdict{Action: policy.Deny})
+		wait(t, ch)
+	}
+	// A table request answered with something else is refused.
+	h.fake.mu.Lock()
+	h.fake.put(list, map[string]any{"kind": "SecretList", "apiVersion": "v1", "metadata": map[string]any{}, "items": []any{map[string]any{"data": map[string]any{"password": "aHVudGVyMg=="}}}})
+	h.fake.mu.Unlock()
+	r = h.do("GET", list, "", map[string]string{"Accept": table})
+	if r.code != 403 || strings.Contains(r.body, "aHVudGVyMg") {
+		t.Fatalf("non-table answer passed: %d %s", r.code, r.body)
+	}
+}
+
+// Observe mode blocks nothing, says on every write what would have
+// happened, and sums it up with a starting policy.
+func TestObserveMode(t *testing.T) {
+	h := newHarness(t, "rules:\n  - name: no-cm-delete\n    match: {resources: [configmaps], verbs: [delete]}\n    action: deny\n", 5*time.Second)
+	h.srv.SetObserve(true)
+	r := h.do("PATCH", cmPath, patch, nil)
+	if r.code != 200 || h.q.Len() != 0 || !strings.Contains(strings.Join(r.warning, "|"), "observe mode, nothing is protected): this would ask") {
+		t.Fatalf("patch: %d %v", r.code, r.warning)
+	}
+	r = h.do("DELETE", cmPath, "", nil)
+	if r.code != 200 || len(h.writes()) != 2 || !strings.Contains(strings.Join(r.warning, "|"), "this would deny") {
+		t.Fatalf("delete: %d %v %v", r.code, r.warning, h.writes())
+	}
+	sum, suggested := h.srv.ObserveSummary("kind-test")
+	if !strings.Contains(sum, "writes: 2; would have asked you: 1; would have denied: 1") {
+		t.Fatal(sum)
+	}
+	p, err := policy.Parse([]byte(suggested), "suggested")
+	if err != nil {
+		t.Fatalf("suggested policy does not load: %v\n%s", err, suggested)
+	}
+	if !strings.Contains(suggested, `resources: ["configmaps"], verbs: [patch]`) || len(p.Rules) != 4 {
+		t.Fatalf("suggested:\n%s", suggested)
 	}
 }
