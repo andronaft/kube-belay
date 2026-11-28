@@ -1,0 +1,127 @@
+// Package upstream loads the human's kubeconfig context and builds the
+// transports that carry the real credentials. Only the proxy process holds
+// them; the agent never sees them.
+package upstream
+
+import (
+	"fmt"
+	"net/http"
+	"net/url"
+
+	"k8s.io/client-go/discovery"
+	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/clientcmd"
+)
+
+// Upstream is one API server with the human's credentials.
+type Upstream struct {
+	Context   string
+	Server    *url.URL
+	Namespace string
+
+	Config *rest.Config
+	// Transport carries normal requests (HTTP/2 allowed).
+	Transport http.RoundTripper
+	// Upgrade carries exec, attach and port-forward (HTTP/1.1 only, so the
+	// connection can switch protocols).
+	Upgrade   http.RoundTripper
+	Client    *http.Client
+	Dynamic   dynamic.Interface
+	Discovery discovery.DiscoveryInterface
+}
+
+// Load reads a kubeconfig the way kubectl does: the explicit path, else
+// $KUBECONFIG, else ~/.kube/config; the explicit context, else the
+// current one.
+func Load(kubeconfig, context string) (*Upstream, error) {
+	rules := clientcmd.NewDefaultClientConfigLoadingRules()
+	if kubeconfig != "" {
+		rules.ExplicitPath = kubeconfig
+	}
+	overrides := &clientcmd.ConfigOverrides{CurrentContext: context}
+	cc := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(rules, overrides)
+	raw, err := cc.RawConfig()
+	if err != nil {
+		return nil, fmt.Errorf("reading kubeconfig: %w", err)
+	}
+	name := context
+	if name == "" {
+		name = raw.CurrentContext
+	}
+	if name == "" {
+		return nil, fmt.Errorf("the kubeconfig has no current context; pass --context")
+	}
+	if _, ok := raw.Contexts[name]; !ok {
+		return nil, fmt.Errorf("context %q is not in the kubeconfig", name)
+	}
+	cfg, err := cc.ClientConfig()
+	if err != nil {
+		return nil, fmt.Errorf("context %q: %w", name, err)
+	}
+	ns, _, err := cc.Namespace()
+	if err != nil {
+		ns = ""
+	}
+	return FromConfig(cfg, name, ns)
+}
+
+// FromConfig builds an Upstream from a rest.Config.
+func FromConfig(cfg *rest.Config, context, namespace string) (*Upstream, error) {
+	cfg = rest.CopyConfig(cfg)
+	// kube-belay forwards the agent's own requests; it must not throttle or
+	// change them. Its own reads (dry runs, blast radius) are few.
+	cfg.QPS, cfg.Burst = 100, 200
+	server, err := url.Parse(cfg.Host)
+	if err != nil || server.Host == "" {
+		// rest.Config.Host may be "host:port" without a scheme.
+		server, err = url.Parse("https://" + cfg.Host)
+		if err != nil {
+			return nil, fmt.Errorf("server URL %q: %w", cfg.Host, err)
+		}
+	}
+	if cfg.APIPath != "" && cfg.APIPath != "/api" {
+		return nil, fmt.Errorf("unsupported APIPath %q", cfg.APIPath)
+	}
+	rt, err := rest.TransportFor(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("credentials for %q: %w", context, err)
+	}
+	up, err := upgradeTransport(cfg)
+	if err != nil {
+		return nil, err
+	}
+	dyn, err := dynamic.NewForConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
+	disc, err := discovery.NewDiscoveryClientForConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return &Upstream{
+		Context: context, Server: server, Namespace: namespace, Config: cfg,
+		Transport: rt, Upgrade: up, Client: &http.Client{Transport: rt},
+		Dynamic: dyn, Discovery: disc,
+	}, nil
+}
+
+// upgradeTransport is an HTTP/1.1-only transport with the same TLS and
+// authentication as the normal one. This mirrors what client-go does for
+// SPDY and WebSocket streams: an upgrade cannot run over HTTP/2.
+func upgradeTransport(cfg *rest.Config) (http.RoundTripper, error) {
+	tlsCfg, err := rest.TLSConfigFor(cfg)
+	if err != nil {
+		return nil, err
+	}
+	base := &http.Transport{Proxy: http.ProxyFromEnvironment, ForceAttemptHTTP2: false}
+	if cfg.Proxy != nil {
+		base.Proxy = cfg.Proxy
+	}
+	if tlsCfg != nil {
+		tlsCfg = tlsCfg.Clone()
+		tlsCfg.NextProtos = []string{"http/1.1"}
+		base.TLSClientConfig = tlsCfg
+	}
+	return rest.HTTPWrappersForConfig(cfg, base)
+}

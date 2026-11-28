@@ -1,0 +1,219 @@
+package cli
+
+import (
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"path/filepath"
+	"sort"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"github.com/andronaft/kube-belay/internal/audit"
+	"github.com/andronaft/kube-belay/internal/session"
+)
+
+// Log runs `kube-belay log` and `kube-belay log verify`.
+func Log(args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "verify" {
+		return logVerify(args[1:], stdout, stderr)
+	}
+	fs := flag.NewFlagSet("log", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dir := fs.String("dir", "", "log directory (default: ~/.local/state/kube-belay/audit)")
+	since := fs.Duration("since", 0, "only requests newer than this (e.g. 1h)")
+	writes := fs.Bool("writes", false, "only writes, connects and refused requests")
+	asJSON := fs.Bool("json", false, "print the raw JSON lines")
+	sess := fs.String("session", "", "only this session")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	d := logDir(*dir)
+	files, err := audit.Files(d)
+	if err != nil {
+		fmt.Fprintln(stderr, "kube-belay:", err)
+		return 1
+	}
+	events, err := audit.Read(files)
+	if err != nil {
+		fmt.Fprintln(stderr, "kube-belay:", err)
+		return 1
+	}
+	cutoff := time.Time{}
+	if *since > 0 {
+		cutoff = time.Now().Add(-*since)
+	}
+	// One row per request: its last request/decision line wins.
+	type row struct {
+		first audit.Event
+		last  audit.Event
+	}
+	rows := map[string]*row{}
+	var order []string
+	for _, e := range events {
+		if *sess != "" && e.Session != *sess {
+			continue
+		}
+		ts, _ := time.Parse("2006-01-02T15:04:05.000Z", e.TS)
+		if !cutoff.IsZero() && ts.Before(cutoff) {
+			continue
+		}
+		if *asJSON {
+			b, _ := json.Marshal(e)
+			fmt.Fprintln(stdout, string(b))
+			continue
+		}
+		if e.Event != "request" && e.Event != "decision" {
+			continue
+		}
+		if e.Req == "" {
+			continue
+		}
+		k := e.Session + e.Req
+		r, ok := rows[k]
+		if !ok {
+			r = &row{first: e}
+			rows[k] = r
+			order = append(order, k)
+		}
+		r.last = e
+	}
+	if *asJSON {
+		return 0
+	}
+	tw := tabwriter.NewWriter(stdout, 2, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "TIME\tSESSION\tREQ\tCLASS\tVERDICT\tREQUEST\tDECIDED BY")
+	counts := map[string]int{}
+	n := 0
+	for _, k := range order {
+		r := rows[k]
+		f, l := r.first, r.last
+		v := verdictWord(l)
+		if *writes && f.Class == "read" || *writes && f.Class == "discovery" {
+			if v == "pass" {
+				continue
+			}
+		}
+		n++
+		counts[f.Class+" "+v]++
+		ts, _ := time.Parse("2006-01-02T15:04:05.000Z", f.TS)
+		req := strings.TrimSpace(f.Verb + " " + f.Target)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", ts.Local().Format("15:04:05"), f.Session, f.Req, f.Class, v, cut(req, 60), decidedBy(l, f))
+	}
+	tw.Flush()
+	var parts []string
+	for k, c := range counts {
+		parts = append(parts, fmt.Sprintf("%d %s", c, k))
+	}
+	sort.Strings(parts)
+	fmt.Fprintf(stdout, "%d requests: %s.\nfull records: %s\n", n, strings.Join(parts, ", "), home(d))
+	return 0
+}
+
+func verdictWord(e audit.Event) string {
+	if e.Verdict == nil {
+		return "?"
+	}
+	switch e.Verdict.Action {
+	case "allow":
+		switch e.Verdict.By {
+		case "person":
+			return "approved"
+		case "grant":
+			return "approved"
+		}
+		return "pass"
+	case "deny":
+		if e.Verdict.By == "person" {
+			return "rejected"
+		}
+		return "denied"
+	case "rejected-by-server":
+		return "refused"
+	}
+	return e.Verdict.Action
+}
+
+func decidedBy(l, f audit.Event) string {
+	v := l.Verdict
+	if v == nil {
+		return ""
+	}
+	switch v.By {
+	case "person":
+		s := "you"
+		if v.WaitMs > 0 {
+			s += fmt.Sprintf(" (%ds)", (v.WaitMs+500)/1000)
+		}
+		if v.Reason != "" {
+			s += ", note"
+		}
+		if l.Note != "" {
+			s += ", late"
+		}
+		return s
+	case "grant":
+		return "your earlier answer (" + v.Grant + ")"
+	case "api-server":
+		return "API server dry run"
+	}
+	if f.Policy != nil {
+		return "rule " + f.Policy.Rule
+	}
+	return v.By
+}
+
+func cut(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n-1]) + "…"
+}
+
+func logDir(d string) string {
+	if d != "" {
+		return d
+	}
+	return filepath.Join(session.StateDir(), "audit")
+}
+
+func logVerify(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("log verify", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dir := fs.String("dir", "", "log directory (default: ~/.local/state/kube-belay/audit)")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	files := fs.Args()
+	if len(files) == 0 {
+		var err error
+		files, err = audit.Files(logDir(*dir))
+		if err != nil {
+			fmt.Fprintln(stderr, "kube-belay:", err)
+			return 1
+		}
+	}
+	if len(files) == 0 {
+		fmt.Fprintln(stdout, "no log files found")
+		return 0
+	}
+	n, anchor, problem, err := audit.Verify(files)
+	if err != nil {
+		fmt.Fprintln(stderr, "kube-belay:", err)
+		return 1
+	}
+	if problem != nil {
+		fmt.Fprintf(stdout, "BROKEN: %s (checked %d lines)\n", problem, n)
+		return 1
+	}
+	start := "from the first line ever written"
+	if anchor != audit.Genesis {
+		start = "starting mid-chain (older files are missing or were removed)"
+	}
+	fmt.Fprintf(stdout, "OK: %d lines in %d file(s), hash chain intact %s.\n", n, len(files), start)
+	fmt.Fprintln(stdout, "Note: the chain shows edits, but someone with write access to the files can rewrite all of it consistently.")
+	return 0
+}

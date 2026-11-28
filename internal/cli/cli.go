@@ -1,0 +1,65 @@
+// Package cli is the kube-belay command line.
+package cli
+
+import (
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// Version is set at build time with -ldflags "-X github.com/andronaft/kube-belay/internal/cli.Version=…".
+var Version = "0.1.0-dev"
+
+const usage = `kube-belay: a local proxy between an AI agent and Kubernetes. Reads pass;
+every write is dry-run on the API server, explained, and waits for your yes.
+
+Usage:
+  kube-belay serve [flags]          start the proxy; approve requests in this terminal
+  kube-belay log [flags]            show the log of requests and decisions
+  kube-belay log verify [files]     check the log's hash chain
+  kube-belay policy check [file]    validate belay.yaml (--print-default shows the built-in rules)
+  kube-belay doctor                 list easy ways around kube-belay on this machine
+  kube-belay --version
+
+Run "kube-belay <command> --help" for the flags of a command.
+The same binary works as a kubectl plugin when named kubectl-belay.
+
+kube-belay is a seat belt, not a security boundary: an agent that uses
+another credential is not seen by it. See "kube-belay doctor".
+`
+
+// Main runs the command line and returns the exit code.
+func Main(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		fmt.Fprint(stderr, usage)
+		return 2
+	}
+	switch args[0] {
+	case "--version", "-v", "version":
+		fmt.Fprintf(stdout, "kube-belay %s\n", Version)
+		return 0
+	case "-h", "--help", "help":
+		fmt.Fprint(stdout, usage)
+		return 0
+	case "serve":
+		return Serve(args[1:], stdout, stderr)
+	case "log":
+		return Log(args[1:], stdout, stderr)
+	case "policy":
+		return Policy(args[1:], stdout, stderr)
+	case "doctor":
+		return Doctor(args[1:], stdout, stderr)
+	}
+	fmt.Fprintf(stderr, "kube-belay: unknown command %q\n\n%s", args[0], usage)
+	return 2
+}
+
+func home(p string) string {
+	h, err := os.UserHomeDir()
+	if err == nil && h != "" && strings.HasPrefix(p, h+string(filepath.Separator)) {
+		return "~" + p[len(h):]
+	}
+	return p
+}
