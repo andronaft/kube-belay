@@ -190,6 +190,23 @@ it; the other `TestR4…` tests were written with their fixes and were not run a
 | R4-L6 | a `~/.config` policy file with only deny rules is used silently; a rule's `message:` reached the agent in kube-belay's voice | from reading | fixed: the message is marked as the policy file's words and defused; the banner says the file was not named with `--policy` | `message` `TestR4PolicyMessageMarked`, fake upstream `TestDeniedByRule` (rewritten); the banner line is not driven by a test |
 | R4-L7 | KB135 named emptied annotations, not removed ones | probe log | fixed: "REMOVES annotation owner-note" | envtest `TestR4StrippedMarkRoundTripStillKB135`; `consequence` `TestR4Lows` |
 
+## Wave 1 fix pack (after v0.1.0): noise bugs a simulated working hour found
+
+| # | Problem | How it was seen | Fix | Test(s) |
+|---|---|---|---|---|
+| W1-1 | an approved `kubectl scale` that waited more than 2 s was reported as `changed (generation N → 0) NOT through kube-belay`, and the session summary repeated it | a scripted working hour; reproduced in envtest | a write to a subresource is not compared with the object's baseline (its dry run read the Scale, which has no generation); the read after the write sets the baseline. A change made around kube-belay before an approved scale is not seen either (threat model A10) | envtest `TestW1ApprovedScaleIsNotOutOfBand` (holds a scale 3.5 s with the detector running, approves it, no `out_of_band` event; a scale made around kube-belay afterwards is still logged) |
+| W1-2 | `kubectl drain`'s evictions shown as `CREATE … a new object is created … no known risk` | the working hour | named `evict`; the box says the API server deletes the pod now, as `kubectl delete pod` would, because its PodDisruptionBudgets allow it, and which controller (if any) starts a new one; judged as a delete of that pod (KB104, KB105 and the delete blast); `[a]` and `[r]` are not offered (KB104 is high), as for a pod delete | envtest `TestW1DrainEvictionIsNamed` (real `kubectl drain`, 1 pod owned by a ReplicaSet behind a Service); `classify` `TestEvictionAction` |
+| W1-3 | an eviction a PDB does not allow (the dry run answers 429) shown as KB152 "could not preview" at high, and asked | ran against envtest | a refusal of the real write: nothing is sent, nobody is asked, the agent gets a **403** naming the budget (kube-belay never answers 429: A7). `kubectl drain` stops on it instead of retrying every 5 s. A 429 without the budget's cause or message (throttling) is still KB152 | envtest `TestW1EvictionRefusedByPDB` (the API server's own 429 first, then the 403 through kube-belay, no persisted write, drain exits within seconds); `simulate` `TestEvictionPDB429IsARefusal` |
+| W1-4 | the observe banner said "nothing that changes the cluster passes without you" and "a held request waits 1m40s" under "NOTHING IS PROTECTED" | the working hour | neither line in observe mode; one line says the rules only decide what the summary counts | `cli` `TestW1ObserveBannerIsTruthful` (the banner lines; serve itself needs a terminal) |
+| W1-5 | a server-side apply that creates an object was labelled `PATCH … a new object is created` | the working hour (Helm 4's writes) | named `create (server-side apply)` | `classify` `TestCreatingPatchAction`; envtest `TestServerSideApply` |
+| W1-6 | every read printed a `pass GET` line (drain's polling: 30 in 30 s), and a prompt scrolled away | the working hour | reads are counted: `N read(s) passed since …` before the next other line and at most every 10 s; `serve --show-reads` prints each; every read stays in the log | fake upstream `TestW1ReadsAreCountedNotPrinted`; [try.md](try.md) regenerated |
+| W1-7 | after 10 asks a minute every refusal told the agent "You have asked your user N times … Stop sending requests", which a routine `helm install` reaches | the working hour | the line is no longer sent to the agent; the person's box still shows the count and `[p]` | fake upstream `TestR3PromptFlood` (rewritten) |
+| W1-8 | every `test/envtest` run left a `kube-belay-envtest-*` folder with the test API server's admin kubeconfig in `$TMPDIR` | `ls $TMPDIR` | TestMain removes it after the API server stops, also when a test failed (a panic or `-timeout` still ends the process first) | counted before and after a full `go test ./...` run |
+
+KB154 on a routine `helm upgrade` (a new revision's record is compared with nothing, so it lists every object at
+high) is **not** changed here: comparing with the previous revision lowers a severity and needs a read of the
+previous record, so it is left for its own review. A status-only rewrite of the same record already has no finding.
+
 ## Round 1: the first run (part B) and its tests
 
 | What | Test(s) | What is checked |
