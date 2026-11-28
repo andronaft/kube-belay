@@ -1,9 +1,7 @@
-# DRAFT krew plugin manifest for kube-belay. NOT SUBMITTED to krew-index,
-# and not valid as it is: there is no release yet, so the URLs point at
-# release assets that do not exist and every sha256 is a placeholder. To
-# use it after a real release: fill in the tag, the URLs of the
-# goreleaser archives and their sha256 from checksums.txt, then decide
-# whether to open a pull request against kubernetes-sigs/krew-index.
+# DRAFT krew plugin manifest for kube-belay. NOT SUBMITTED to krew-index.
+# It points at the v0.1.0 release archives with their sha256 from
+# checksums.txt; it has not been run through krew's own validation. Whether
+# to open a pull request against kubernetes-sigs/krew-index is undecided.
 apiVersion: krew.googlecontainertools.github.com/v1alpha2
 kind: Plugin
 metadata:
@@ -29,20 +27,20 @@ spec:
     - selector:
         matchLabels: {os: linux, arch: amd64}
       uri: https://github.com/andronaft/kube-belay/releases/download/v0.1.0/kube-belay_0.1.0_linux_amd64.tar.gz
-      sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+      sha256: "9f3d354e03932d996e87c0aeedd1fd8ff31263512473518b90d1d162dfabecf9"
       bin: kube-belay
     - selector:
         matchLabels: {os: linux, arch: arm64}
       uri: https://github.com/andronaft/kube-belay/releases/download/v0.1.0/kube-belay_0.1.0_linux_arm64.tar.gz
-      sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+      sha256: "e0ae1be602c9009d0f35cbe24b48fd00b9ff4ec086e4f6966f36d0eae31487e4"
       bin: kube-belay
     - selector:
         matchLabels: {os: darwin, arch: amd64}
       uri: https://github.com/andronaft/kube-belay/releases/download/v0.1.0/kube-belay_0.1.0_darwin_amd64.tar.gz
-      sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+      sha256: "cb368cd660afa1951a56d4285ab3bc6e43ef98093fed81f9f2158f8ad1e8a6f3"
       bin: kube-belay
     - selector:
         matchLabels: {os: darwin, arch: arm64}
       uri: https://github.com/andronaft/kube-belay/releases/download/v0.1.0/kube-belay_0.1.0_darwin_arm64.tar.gz
-      sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+      sha256: "9d3b5ce46e65bb485a5e243e1a86a1ff1eb60c2ce0ce746537618f94178c6e03"
       bin: kube-belay
