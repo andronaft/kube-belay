@@ -184,6 +184,18 @@ See [CHANGELOG.md](CHANGELOG.md).
 
 ## How it works
 
+<p align="center"><img src="docs/img/where-it-sits.svg" alt="kube-belay sits on your machine between the AI agent and the Kubernetes API server: the agent has only a session kubeconfig, kube-belay keeps your real credentials, reads pass, writes are dry-run and wait for your yes in your terminal, and every decision goes to a hash-chained audit log" width="900"></p>
+
+One write, step by step:
+
+<p align="center"><img src="docs/img/one-write.svg" alt="The path of one write: the agent's request, a dry run of the same bytes with dryRun=All, the blast radius of a delete, consequences in plain words from rules in code, then belay.yaml decides allow, ask or deny; on ask the prompt appears in your terminal, y dry-runs again and forwards the same bytes, n returns a 403 with your note" width="900"></p>
+
+And when nobody is at the keyboard:
+
+<p align="center"><img src="docs/img/no-answer.svg" alt="Timeline: the write is held; after 100 seconds the agent is told the request waits for its user and stops; a yes within 15 minutes gives a one-time pass for that exact request; the agent's retry of the same command passes once, anything else is asked again" width="900"></p>
+
+The same in text:
+
 ```
 agent ──kubectl / helm / client-go──▶ kube-belay on 127.0.0.1 (session token)
                                         │ reads, watches, discovery ─────────────────────▶ API server

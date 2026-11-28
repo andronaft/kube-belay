@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 434" width="960" height="434" role="img" aria-label="Where kube-belay sits: between the AI agent and the Kubernetes API server, on your machine">
+<title>Where kube-belay sits: between the AI agent and the Kubernetes API server, on your machine</title>
+<style>
+.bg{fill:#ffffff}.card{fill:#f6f8fa;stroke:#d0d7de;stroke-width:1.2}.acc{fill:#eef1ff;stroke:#5b63d3;stroke-width:1.6}
+.ok{fill:#eafaf0;stroke:#2da44e;stroke-width:1.4}.no{fill:#fff0ee;stroke:#cf222e;stroke-width:1.4}.ask{fill:#fff8e1;stroke:#bf8700;stroke-width:1.4}
+.h{fill:#1f2328;font:700 21px -apple-system,"Segoe UI",Helvetica,Arial,sans-serif}
+.t{fill:#1f2328;font:600 15px -apple-system,"Segoe UI",Helvetica,Arial,sans-serif}
+.s{fill:#57606a;font:400 12.5px -apple-system,"Segoe UI",Helvetica,Arial,sans-serif}
+.sub{fill:#57606a;font:400 14px -apple-system,"Segoe UI",Helvetica,Arial,sans-serif}
+.k{fill:#1f2328;font:600 12.5px -apple-system,"Segoe UI",Helvetica,Arial,sans-serif}
+.m{fill:#57606a;font:400 11.5px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.l{stroke:#6e7781;stroke-width:1.6;fill:none}.lh{fill:#6e7781}
+.n{fill:#5b63d3}.nt{fill:#ffffff;font:700 12px -apple-system,"Segoe UI",Helvetica,Arial,sans-serif}
+.term{fill:#0d1117;stroke:#30363d;stroke-width:1.2}.tm{fill:#e6edf3;font:400 12px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.tw{fill:#f0b72f;font:400 12px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}.td{fill:#8b949e;font:400 11.5px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.okt{fill:#1a7f37}.not{fill:#cf222e}.askt{fill:#9a6700}
+@media (prefers-color-scheme:dark){
+.bg{fill:#0d1117}.card{fill:#161b22;stroke:#30363d}.acc{fill:#1c2045;stroke:#8b93f8}
+.ok{fill:#12261a;stroke:#3fb950}.no{fill:#2a1416;stroke:#f85149}.ask{fill:#2b2209;stroke:#d29922}
+.h,.t,.k{fill:#e6edf3}.s,.sub,.m{fill:#9da7b3}.l{stroke:#8b949e}.lh{fill:#8b949e}.n{fill:#8b93f8}.nt{fill:#0d1117}
+.term{fill:#010409;stroke:#30363d}.okt{fill:#3fb950}.not{fill:#f85149}.askt{fill:#d29922}}
+</style>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="lh" d="M0 0L10 5L0 10z"/></marker></defs>
+<rect class="bg" width="960" height="434" rx="12"/>
+<text class="h" x="40" y="46" text-anchor="start">Where kube-belay sits</text>
+<text class="sub" x="40" y="70" text-anchor="start">Everything runs on your machine. Nothing is installed in the cluster.</text>
+<rect class="card" x="40" y="104" width="210" height="140" rx="10"/>
+<text class="t" x="60" y="136" text-anchor="start">AI agent</text>
+<text class="s" x="60" y="160" text-anchor="start">Claude Code, Cursor, …</text>
+<text class="s" x="60" y="180" text-anchor="start">kubectl · helm · client-go</text>
+<text class="k" x="60" y="222" text-anchor="start">has only a session kubeconfig</text>
+<rect class="acc" x="375" y="104" width="210" height="140" rx="10"/>
+<text class="t" x="395" y="136" text-anchor="start">kube-belay serve</text>
+<text class="s" x="395" y="160" text-anchor="start">local HTTPS proxy, 127.0.0.1</text>
+<text class="s" x="395" y="180" text-anchor="start">explains, holds, logs</text>
+<text class="k" x="395" y="222" text-anchor="start">keeps your real credentials</text>
+<rect class="card" x="710" y="104" width="210" height="140" rx="10"/>
+<text class="t" x="730" y="136" text-anchor="start">Kubernetes API server</text>
+<text class="s" x="730" y="160" text-anchor="start">your cluster, unchanged</text>
+<text class="s" x="730" y="180" text-anchor="start">no webhook, no agent in it</text>
+<path class="l" d="M250 174H373" marker-end="url(#a)"/>
+<text class="s" x="312" y="164" text-anchor="middle">every request</text>
+<path class="l" d="M585 150H708" marker-end="url(#a)"/>
+<text class="s" x="647" y="140" text-anchor="middle">reads pass</text>
+<path class="l" d="M585 200H708" marker-end="url(#a)"/>
+<text class="s" x="647" y="218" text-anchor="middle">writes: dry run,</text>
+<text class="s" x="647" y="234" text-anchor="middle">then your yes</text>
+<path class="l" d="M480 244V292" marker-end="url(#a)"/>
+<rect class="term" x="300" y="294" width="360" height="116" rx="10"/>
+<text class="td" x="318" y="318" text-anchor="start">your terminal · kube-belay serve</text>
+<text class="tm" x="318" y="342" text-anchor="start">HOLD #18  delete namespace demo</text>
+<text class="tw" x="318" y="362" text-anchor="start">! stops 3 pods · destroys 1 volume (2Gi)</text>
+<text class="tm" x="318" y="390" text-anchor="start">[y] yes   [n] no   [d] show the diff</text>
+<rect class="card" x="40" y="304" width="210" height="96" rx="10"/>
+<text class="t" x="60" y="334" text-anchor="start">Audit log</text>
+<text class="s" x="60" y="356" text-anchor="start">every request and decision,</text>
+<text class="s" x="60" y="374" text-anchor="start">hash-chained JSONL</text>
+<path class="l" d="M300 352H252" marker-end="url(#a)"/>
+<rect class="card" x="710" y="304" width="210" height="96" rx="10"/>
+<text class="t" x="730" y="334" text-anchor="start">A seat belt, not a wall</text>
+<text class="s" x="730" y="356" text-anchor="start">An agent running as your user</text>
+<text class="s" x="730" y="374" text-anchor="start">can find other credentials.</text>
+</svg>

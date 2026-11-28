@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 306" width="960" height="306" role="img" aria-label="Timeline: a held write, the agent told to wait after 100 seconds, a late yes within 15 minutes, and the retry that passes once">
+<title>Timeline: a held write, the agent told to wait after 100 seconds, a late yes within 15 minutes, and the retry that passes once</title>
+<style>
+.bg{fill:#ffffff}.card{fill:#f6f8fa;stroke:#d0d7de;stroke-width:1.2}.acc{fill:#eef1ff;stroke:#5b63d3;stroke-width:1.6}
+.ok{fill:#eafaf0;stroke:#2da44e;stroke-width:1.4}.no{fill:#fff0ee;stroke:#cf222e;stroke-width:1.4}.ask{fill:#fff8e1;stroke:#bf8700;stroke-width:1.4}
+.h{fill:#1f2328;font:700 21px -apple-system,"Segoe UI",Helvetica,Arial,sans-serif}
+.t{fill:#1f2328;font:600 15px -apple-system,"Segoe UI",Helvetica,Arial,sans-serif}
+.s{fill:#57606a;font:400 12.5px -apple-system,"Segoe UI",Helvetica,Arial,sans-serif}
+.sub{fill:#57606a;font:400 14px -apple-system,"Segoe UI",Helvetica,Arial,sans-serif}
+.k{fill:#1f2328;font:600 12.5px -apple-system,"Segoe UI",Helvetica,Arial,sans-serif}
+.m{fill:#57606a;font:400 11.5px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.l{stroke:#6e7781;stroke-width:1.6;fill:none}.lh{fill:#6e7781}
+.n{fill:#5b63d3}.nt{fill:#ffffff;font:700 12px -apple-system,"Segoe UI",Helvetica,Arial,sans-serif}
+.term{fill:#0d1117;stroke:#30363d;stroke-width:1.2}.tm{fill:#e6edf3;font:400 12px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.tw{fill:#f0b72f;font:400 12px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}.td{fill:#8b949e;font:400 11.5px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.okt{fill:#1a7f37}.not{fill:#cf222e}.askt{fill:#9a6700}
+@media (prefers-color-scheme:dark){
+.bg{fill:#0d1117}.card{fill:#161b22;stroke:#30363d}.acc{fill:#1c2045;stroke:#8b93f8}
+.ok{fill:#12261a;stroke:#3fb950}.no{fill:#2a1416;stroke:#f85149}.ask{fill:#2b2209;stroke:#d29922}
+.h,.t,.k{fill:#e6edf3}.s,.sub,.m{fill:#9da7b3}.l{stroke:#8b949e}.lh{fill:#8b949e}.n{fill:#8b93f8}.nt{fill:#0d1117}
+.term{fill:#010409;stroke:#30363d}.okt{fill:#3fb950}.not{fill:#f85149}.askt{fill:#d29922}}
+</style>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="lh" d="M0 0L10 5L0 10z"/></marker></defs>
+<rect class="bg" width="960" height="306" rx="12"/>
+<text class="h" x="40" y="46" text-anchor="start">If you are away from the keyboard</text>
+<text class="sub" x="40" y="70" text-anchor="start">The agent is never left hanging, and a late yes cannot be reused for something else.</text>
+<path class="l" d="M70 150H890"/>
+<circle class="n" cx="150" cy="150" r="11"/><text class="nt" x="150" y="154" text-anchor="middle">1</text>
+<text class="m" x="150" y="122" text-anchor="middle">0 s</text>
+<rect class="card" x="50" y="180" width="200" height="96" rx="10"/>
+<text class="t" x="150" y="208" text-anchor="middle">Write is held</text>
+<text class="s" x="150" y="232" text-anchor="middle">the prompt waits</text>
+<text class="s" x="150" y="250" text-anchor="middle">in your terminal</text>
+<circle class="n" cx="370" cy="150" r="11"/><text class="nt" x="370" y="154" text-anchor="middle">2</text>
+<text class="m" x="370" y="122" text-anchor="middle">100 s</text>
+<rect class="card" x="270" y="180" width="200" height="96" rx="10"/>
+<text class="t" x="370" y="208" text-anchor="middle">Agent is told to wait</text>
+<text class="s" x="370" y="232" text-anchor="middle">403: “request #18 waits</text>
+<text class="s" x="370" y="250" text-anchor="middle">for your user”; it stops</text>
+<circle class="n" cx="590" cy="150" r="11"/><text class="nt" x="590" y="154" text-anchor="middle">3</text>
+<text class="m" x="590" y="122" text-anchor="middle">within 15 min</text>
+<rect class="acc" x="490" y="180" width="200" height="96" rx="10"/>
+<text class="t" x="590" y="208" text-anchor="middle">You come back, press y</text>
+<text class="s" x="590" y="232" text-anchor="middle">a one-time pass for that</text>
+<text class="s" x="590" y="250" text-anchor="middle">exact request</text>
+<circle class="n" cx="810" cy="150" r="11"/><text class="nt" x="810" y="154" text-anchor="middle">4</text>
+<text class="m" x="810" y="122" text-anchor="middle">later</text>
+<rect class="card" x="710" y="180" width="200" height="96" rx="10"/>
+<text class="t" x="810" y="208" text-anchor="middle">Agent retries</text>
+<text class="s" x="810" y="232" text-anchor="middle">the same command passes</text>
+<text class="s" x="810" y="250" text-anchor="middle">once; anything else is asked</text>
+</svg>
