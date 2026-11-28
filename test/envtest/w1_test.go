@@ -51,7 +51,17 @@ func outOfBandEvents(t *testing.T, e *Env, sub string) []string {
 // NOT through kube-belay": the write's dry run read the Scale object, which
 // has no generation, and that was compared with the Deployment's baseline.
 func TestW1ApprovedScaleIsNotOutOfBand(t *testing.T) {
-	e := need(t)
+	shared := need(t)
+	// A kube-belay of its own: the shared one's detector is full of objects
+	// earlier tests refused (MaxWatched), so it would not watch this one.
+	e, dir, err := start(shared.admin)
+	if dir != "" {
+		t.Cleanup(func() { os.RemoveAll(dir) })
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.srv.SetHold(20 * time.Second)
 	ns := e.namespace(t, "w1-scale")
 	e.setup(t, strings.ReplaceAll(deploy, "NS", ns), "apply", "-f", "-")
 	ctx, cancel := context.WithCancel(context.Background())
@@ -62,6 +72,9 @@ func TestW1ApprovedScaleIsNotOutOfBand(t *testing.T) {
 	a := e.next(t)
 	if a.Req.Subresource != "scale" {
 		t.Fatalf("scale request %+v", a.Req)
+	}
+	if !e.srv.Watches("/apis/apps/v1/namespaces/" + ns + "/deployments/web") {
+		t.Fatal("the held scale's Deployment is not watched, so this test would prove nothing")
 	}
 	time.Sleep(3500 * time.Millisecond) // the first out-of-band read (2 s after the hold) sets the baseline
 	e.answer(a, policy.Allow, "")
