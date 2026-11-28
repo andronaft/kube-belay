@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+Fixes for noise a simulated working hour found; nothing here changes what is forwarded, and nothing passes without a
+prompt that did not before. Each fix has a regression test ([docs/tested.md](docs/tested.md), "Wave 1").
+
+- An approved `kubectl scale` is no longer reported as "changed NOT through kube-belay" (nor in the session summary).
+- `kubectl drain`: evictions are named `evict` and explained as the delete of that pod (KB104 and the rest of the
+  delete blast; which controller starts a new pod). An eviction a PodDisruptionBudget does not allow is answered with
+  a 403 that names the budget, without asking; it was "could not preview" (KB152). kube-belay still never answers 429.
+- A server-side apply that creates an object is named `create (server-side apply)`, not `PATCH`.
+- `serve` counts reads instead of printing one line per read; `--show-reads` prints them. The log has every read.
+- `--observe`: the banner no longer says "nothing that changes the cluster passes without you" or gives a hold time.
+- After many asks in a minute the agent is no longer told to stop sending requests; the person still sees the count
+  and `[p]`.
+- Tests: `test/envtest` removes its temporary folder (it held the test API server's admin kubeconfig).
+
 ## v0.1.0 (2026-11-28)
 
 The first pre-release. Archives for darwin and linux (amd64, arm64) and `checksums.txt` are attached to the GitHub
