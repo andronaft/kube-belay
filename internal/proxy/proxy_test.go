@@ -21,6 +21,8 @@ import (
 
 	"github.com/andronaft/kube-belay/internal/approve"
 	"github.com/andronaft/kube-belay/internal/audit"
+	"github.com/andronaft/kube-belay/internal/consequence"
+	"github.com/andronaft/kube-belay/internal/deleteopts"
 	"github.com/andronaft/kube-belay/internal/policy"
 	"github.com/andronaft/kube-belay/internal/session"
 	"github.com/andronaft/kube-belay/internal/upstream"
@@ -51,11 +53,21 @@ func (f *fake) put(path string, o map[string]any) {
 	f.objs[path] = o
 }
 
-// touch changes the stored object behind the proxy's back.
+// touch writes the stored object again behind the proxy's back, as a
+// controller writing .status does: only the resourceVersion moves.
 func (f *fake) touch(path string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.put(path, f.objs[path])
+}
+
+// change sets data.k of the stored object behind the proxy's back.
+func (f *fake) change(path, v string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	o := clone(f.objs[path])
+	o["data"].(map[string]any)["k"] = v
+	f.put(path, o)
 }
 
 func statusJSON(w http.ResponseWriter, code int, msg string, causes ...metav1.StatusCause) {
@@ -111,8 +123,12 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.mu.Unlock()
 		return
 	}
-	dry := r.URL.Query().Get("dryRun") == "All"
 	body, _ := io.ReadAll(r.Body)
+	// The real API server's rule (checked against kube-apiserver in the
+	// envtest TestServerDeleteDryRunRule): a DELETE with a body takes its
+	// options from the body only. The fake used to honour the query for
+	// every DELETE, which hid C1 of the round-1 review.
+	dry := deleteopts.ServerDryRun(r.Method, r.URL.Query(), body)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if dry {
@@ -424,10 +440,10 @@ func TestObjectChangedAfterLateApprovalIsAskedAgain(t *testing.T) {
 	a := h.next()
 	wait(t, ch)
 	h.q.Answer(a, approve.Verdict{Action: policy.Allow})
-	h.fake.touch(cmPath) // someone else changes the object
+	h.fake.change(cmPath, "someone else's") // what the patch changes is different now
 	ch = h.async("PATCH", cmPath, patch)
 	a2 := h.next()
-	if !strings.Contains(a2.Repeat, "a person approved #1, but the object changed") {
+	if !strings.Contains(a2.Repeat, "a person approved #1, but what it does is not what they saw any more") {
 		t.Fatalf("repeat %q", a2.Repeat)
 	}
 	h.q.Answer(a2, approve.Verdict{Action: policy.Allow})
@@ -440,10 +456,10 @@ func TestObjectChangedWhileThePersonReadsIsAskedAgain(t *testing.T) {
 	h := newHarness(t, "", 5*time.Second)
 	ch := h.async("PATCH", cmPath, patch)
 	a := h.next()
-	h.fake.touch(cmPath)
+	h.fake.change(cmPath, "someone else's")
 	h.q.Answer(a, approve.Verdict{Action: policy.Allow})
 	a2 := h.next()
-	if !strings.Contains(a2.Repeat, "while you were reading") || a2.ID != a.ID {
+	if !strings.Contains(a2.Repeat, "the fields it changes are different now while you were reading") || a2.ID != a.ID {
 		t.Fatalf("repeat %q id %s", a2.Repeat, a2.ID)
 	}
 	if len(h.writes()) != 0 {
@@ -616,5 +632,139 @@ func TestClientGoRetries429ButNot403(t *testing.T) {
 			t.Errorf("403: client-go made %d requests; expected exactly 1", n)
 		}
 		t.Logf("HTTP %d: client-go sent %d request(s)", code, n)
+	}
+}
+
+// M1: when only the resourceVersion moved (a controller wrote .status),
+// what the person approved is still what happens: no second question.
+func TestStatusChurnDoesNotAskAgain(t *testing.T) {
+	h := newHarness(t, "", 5*time.Second)
+	ch := h.async("PATCH", cmPath, patch)
+	a := h.next()
+	h.fake.touch(cmPath)
+	h.q.Answer(a, approve.Verdict{Action: policy.Allow})
+	if r := wait(t, ch); r.code != 200 {
+		t.Fatal(r.code, r.body)
+	}
+	if h.q.Len() != 0 || len(h.writes()) != 1 {
+		t.Fatalf("queue %d writes %v", h.q.Len(), h.writes())
+	}
+	// The same after a late yes: the retry passes on the one-shot grant.
+	h.srv.SetHold(300 * time.Millisecond)
+	p2 := `{"data":{"k":"newer"}}`
+	ch = h.async("PATCH", cmPath, p2)
+	a = h.next()
+	wait(t, ch)
+	h.q.Answer(a, approve.Verdict{Action: policy.Allow})
+	h.fake.touch(cmPath)
+	if r := h.do("PATCH", cmPath, p2, nil); r.code != 200 || h.q.Len() != 0 {
+		t.Fatalf("retry after status churn: %d %s queue %d", r.code, r.body, h.q.Len())
+	}
+}
+
+// C1: a DELETE with ?dryRun=All and a body is a real delete (the API
+// server reads the options from the body): it is held, not passed as the
+// agent's own dry run.
+func TestDeleteWithDryRunQueryAndBodyIsHeld(t *testing.T) {
+	h := newHarness(t, "", 5*time.Second)
+	ch := h.async("DELETE", cmPath+"?dryRun=All", `{"kind":"DeleteOptions","apiVersion":"v1"}`)
+	a := h.next()
+	if a.Req.Class != "write" {
+		t.Fatalf("class %s", a.Req.Class)
+	}
+	h.q.Answer(a, approve.Verdict{Action: policy.Deny})
+	wait(t, ch)
+	if len(h.writes()) != 0 {
+		t.Fatalf("deleted: %v", h.writes())
+	}
+	// kubectl delete --dry-run=server puts dryRun only in the body (L1):
+	// that one is the agent's own dry run and passes.
+	r := h.do("DELETE", cmPath, `{"kind":"DeleteOptions","apiVersion":"v1","dryRun":["All"]}`, nil)
+	if r.code != 200 || h.q.Len() != 0 || len(h.writes()) != 0 {
+		t.Fatalf("%d queue=%d writes=%v", r.code, h.q.Len(), h.writes())
+	}
+}
+
+// L2: a write that asks for a protocol upgrade is refused; nothing goes
+// upstream.
+func TestUpgradeOnAWriteIsRefused(t *testing.T) {
+	h := newHarness(t, "", time.Second)
+	r := h.do("PATCH", cmPath, patch, map[string]string{"Connection": "Upgrade", "Upgrade": "websocket"})
+	if r.code != 400 || !strings.Contains(r.body, "switch protocols") || len(h.writes()) != 0 || h.fake.dryRuns != 0 {
+		t.Fatalf("%d %s", r.code, r.body)
+	}
+}
+
+// M6: a retry of a held request joins the ask that is still on screen.
+func TestRetryJoinsTheWaitingAsk(t *testing.T) {
+	h := newHarness(t, "", 300*time.Millisecond)
+	ch := h.async("PATCH", cmPath, patch)
+	a := h.next()
+	wait(t, ch)
+	h.srv.SetHold(5 * time.Second)
+	ch = h.async("PATCH", cmPath, patch)
+	time.Sleep(300 * time.Millisecond)
+	if h.q.Len() != 1 {
+		t.Fatalf("queue %d: the retry opened a second ask", h.q.Len())
+	}
+	h.q.Answer(a, approve.Verdict{Action: policy.Allow})
+	if r := wait(t, ch); r.code != 200 {
+		t.Fatal(r.code, r.body)
+	}
+}
+
+// L3: transport errors reach the agent as a fixed text.
+func TestUpstreamErrorTextIsFixed(t *testing.T) {
+	h := newHarness(t, "", time.Second)
+	h.srv.normal = h.srv.reverseProxy(roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return nil, fmt.Errorf("exec plugin: run aws sso login --profile prod-admin")
+	}))
+	r := h.do("GET", cmPath, "", nil)
+	if r.code != 502 || strings.Contains(r.body, "prod-admin") || !strings.Contains(r.body, "could not reach the API server") {
+		t.Fatalf("%d %s", r.code, r.body)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// H7: aggregated APIs. Their writes are not dry-run (the server may ignore
+// dryRun) and are asked as critical; reads of their subresources
+// (console, vnc) are asked as unknown, not passed as reads.
+func TestAggregatedAPIs(t *testing.T) {
+	h := newHarness(t, "defaults: {write: allow}\nrules:\n  - name: critical-findings-ask\n    when: {severityAtLeast: critical}\n    action: ask\n", 5*time.Second)
+	h.fake.mu.Lock()
+	h.fake.put("/apis/apiregistration.k8s.io/v1/apiservices", map[string]any{"kind": "APIServiceList", "apiVersion": "apiregistration.k8s.io/v1",
+		"metadata": map[string]any{}, "items": []any{map[string]any{"kind": "APIService", "apiVersion": "apiregistration.k8s.io/v1",
+			"metadata": map[string]any{"name": "v1.subresources.kubevirt.io"},
+			"spec":     map[string]any{"group": "subresources.kubevirt.io", "version": "v1", "service": map[string]any{"namespace": "kubevirt", "name": "virt-api"}}}}})
+	h.fake.mu.Unlock()
+	ch := h.async("GET", "/apis/subresources.kubevirt.io/v1/namespaces/a/virtualmachineinstances/vm/console", "")
+	a := h.next()
+	if a.Req.Class != "unknown" || a.Req.Aggregated != "kubevirt/virt-api" {
+		t.Fatalf("console: %s %q", a.Req.Class, a.Req.Aggregated)
+	}
+	h.q.Answer(a, approve.Verdict{Action: policy.Deny})
+	wait(t, ch)
+	ch = h.async("PUT", "/apis/subresources.kubevirt.io/v1/namespaces/a/virtualmachines/vm/stop", "{}")
+	a = h.next()
+	var f *consequence.Finding
+	for i := range a.Findings {
+		if a.Findings[i].ID == "KB152" {
+			f = &a.Findings[i]
+		}
+	}
+	if f == nil || f.Severity != consequence.Critical || !strings.Contains(f.Message, "aggregated API") {
+		t.Fatalf("stop: %+v", a.Findings)
+	}
+	h.q.Answer(a, approve.Verdict{Action: policy.Deny})
+	wait(t, ch)
+	if h.fake.dryRuns != 0 {
+		t.Fatalf("a dry run was sent to the aggregated API: %d", h.fake.dryRuns)
+	}
+	// A write to an ordinary group under the same policy still passes.
+	if r := h.do("PATCH", cmPath, patch, nil); r.code != 200 {
+		t.Fatal(r.code, r.body)
 	}
 }

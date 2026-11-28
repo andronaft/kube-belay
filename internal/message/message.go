@@ -72,6 +72,9 @@ func why(d policy.Decision, r *classify.Request) string {
 	if d.Message != "" {
 		s += " " + consequence.SafeText(d.Message, 200)
 	}
+	if d.Unsure {
+		s += " (kube-belay could not see the whole effect of this request, so it could not rule this consequence out.)"
+	}
 	return s
 }
 
@@ -124,9 +127,22 @@ func TooLarge(limit int) string {
 	return fmt.Sprintf("kube-belay: the request body is larger than %d bytes, which kube-belay cannot preview. Nothing has been changed. Split the change into smaller objects.", limit)
 }
 
-// Upstream is the text when the API server cannot be reached.
-func Upstream(err error) string {
-	return "kube-belay: could not reach the API server: " + consequence.SafeText(err.Error(), 200)
+// Upstream is the text when the API server cannot be reached. It is fixed:
+// the error itself can name a credential plugin or a cloud profile, and it
+// is shown to the person in the serve terminal instead (L3).
+func Upstream() string {
+	return "kube-belay: could not reach the API server for this request. Nothing has been changed. The details are in the kube-belay terminal; tell the user, and do not try another way to reach the cluster."
+}
+
+// Expired is the text when the session's 24 hours are over (L6).
+func Expired() string {
+	return "kube-belay: this kube-belay session has ended (sessions last at most 24 hours). Nothing was sent to the cluster. Ask the user to restart `kube-belay serve`; the kubeconfig path stays the same."
+}
+
+// UpgradeRefused is the text for a protocol upgrade on a request that is
+// not exec, attach, port-forward or proxy.
+func UpgradeRefused() string {
+	return "kube-belay: this request asks to switch protocols, which kube-belay allows only for exec, attach, port-forward and proxy. Nothing was sent. Send it as a normal request."
 }
 
 // Warning texts go back to the agent as Kubernetes Warning headers on

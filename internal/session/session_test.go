@@ -70,3 +70,25 @@ func TestSafeDirName(t *testing.T) {
 		t.Fatal("empty")
 	}
 }
+
+// L7: a leftover temp file with a loose mode does not make the kubeconfig
+// loose; L6: the session knows when it is over.
+func TestKubeconfigModeAndExpiry(t *testing.T) {
+	s, err := New(time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "agent.kubeconfig")
+	os.WriteFile(path+".tmp", []byte("old"), 0o644)
+	if err := s.WriteKubeconfig(path, "https://127.0.0.1:1", "kind-x", ""); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := os.Stat(path)
+	if st.Mode().Perm() != 0o600 {
+		t.Fatalf("mode %v", st.Mode().Perm())
+	}
+	if s.Expired(time.Now()) || !s.Expired(time.Now().Add(2*time.Hour)) {
+		t.Fatal("expiry")
+	}
+}

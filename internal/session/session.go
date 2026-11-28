@@ -111,6 +111,10 @@ func (s *Session) CheckToken(header string) bool {
 	return subtle.ConstantTimeCompare([]byte(header[len(prefix):]), []byte(s.Token)) == 1
 }
 
+// Expired reports whether the session's lifetime (at most 24 h, the life
+// of its certificate) is over (L6).
+func (s *Session) Expired(now time.Time) bool { return !s.Expires.IsZero() && now.After(s.Expires) }
+
 // ContextName is the context name in the agent kubeconfig.
 func ContextName(original string) string { return "belay-" + original }
 
@@ -147,8 +151,23 @@ func (s *Session) WriteKubeconfig(path, proxyURL, originalContext, namespace str
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	// A fresh temp file with mode 0600: os.WriteFile on an existing .tmp
+	// file would keep that file's (maybe looser) mode (L7).
+	f, err := os.CreateTemp(filepath.Dir(path), ".agent-kubeconfig-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp)
+	if err := f.Chmod(0o600); err != nil {
+		f.Close()
+		return err
+	}
+	if _, err := f.Write(b); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
 		return err
 	}
 	if err := os.Rename(tmp, path); err != nil {

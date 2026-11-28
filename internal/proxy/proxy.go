@@ -7,6 +7,8 @@ package proxy
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,13 +20,17 @@ import (
 	"sync/atomic"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/dynamic"
 
 	"github.com/andronaft/kube-belay/internal/approve"
 	"github.com/andronaft/kube-belay/internal/audit"
 	"github.com/andronaft/kube-belay/internal/blast"
 	"github.com/andronaft/kube-belay/internal/classify"
 	"github.com/andronaft/kube-belay/internal/consequence"
+	"github.com/andronaft/kube-belay/internal/kobj"
 	"github.com/andronaft/kube-belay/internal/message"
 	"github.com/andronaft/kube-belay/internal/policy"
 	"github.com/andronaft/kube-belay/internal/session"
@@ -35,6 +41,12 @@ import (
 // ConnectRetryWindow is how long a yes to exec or port-forward also covers
 // the client's identical protocol-fallback retry.
 const ConnectRetryWindow = 30 * time.Second
+
+// BodyTimeout is how long a request body may take to arrive.
+const BodyTimeout = 30 * time.Second
+
+// SimLimit is how many dry runs (with their blast walks) run at once.
+const SimLimit = 4
 
 // MaxBody is the largest write body kube-belay buffers (the API server's
 // default request size limit is 3 MiB).
@@ -64,15 +76,18 @@ type Server struct {
 	hold     atomic.Int64 // how long a request waits for a person, in ns
 	normal   *httputil.ReverseProxy
 	upgrades *httputil.ReverseProxy
+	simSem   chan struct{}
+	agg      aggregatedCache
 }
 
 // New wires a server. Call it once, then use it as an http.Handler.
 func New(up *upstream.Upstream, sess *session.Session, pol *policy.Policy, q *approve.Queue, log Logger, out Printer) *Server {
 	s := &Server{
 		Up: up, Session: sess, Queue: q, Grants: approve.NewGrants(), Log: log, Out: out,
-		Sim:   &simulate.Simulator{Client: up.Client, Base: up.Server},
-		Blast: &blast.Calculator{Dynamic: up.Dynamic, Discovery: up.Discovery, Budget: pol.BlastBudget.Duration},
-		Now:   time.Now,
+		Sim:    &simulate.Simulator{Client: up.Client, Base: up.Server},
+		Blast:  &blast.Calculator{Dynamic: up.Dynamic, Discovery: up.Discovery, Budget: pol.BlastBudget.Duration},
+		Now:    time.Now,
+		simSem: make(chan struct{}, SimLimit),
 	}
 	s.SetPolicy(pol)
 	s.normal = s.reverseProxy(up.Transport)
@@ -86,6 +101,9 @@ func New(up *upstream.Upstream, sess *session.Session, pol *policy.Policy, q *ap
 func (s *Server) SetPolicy(p *policy.Policy) {
 	s.pol.Store(p)
 	s.SetHold(p.HoldTimeout.Duration)
+	if s.Blast != nil {
+		s.Blast.SetBudget(p.BlastBudget.Duration)
+	}
 }
 
 // SetHold changes how long a request waits for a person.
@@ -118,14 +136,15 @@ func (s *Server) reverseProxy(rt http.RoundTripper) *httputil.ReverseProxy {
 			if errors.Is(err, context.Canceled) {
 				return
 			}
-			writeStatus(w, http.StatusBadGateway, metav1.StatusReasonServiceUnavailable, message.Upstream(err), nil)
+			// The agent gets a fixed text; the detail (which can name a
+			// credential plugin or a cloud profile) goes to the person (L3).
+			s.printf("%s  kube-belay could not reach the API server: %s", s.clock(), consequence.SafeText(err.Error(), 300))
+			writeStatus(w, http.StatusBadGateway, metav1.StatusReasonServiceUnavailable, message.Upstream(), nil)
 		},
 	}
 }
 
-func isUpgrade(r *http.Request) bool {
-	return strings.Contains(strings.ToLower(r.Header.Get("Connection")), "upgrade") && r.Header.Get("Upgrade") != ""
-}
+func isUpgrade(r *http.Request) bool { return classify.IsUpgrade(r.Header) }
 
 // request carries one request through the pipeline.
 type request struct {
@@ -148,9 +167,30 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeStatus(w, http.StatusUnauthorized, metav1.StatusReasonUnauthorized, message.Unauthorized(), nil)
 		return
 	}
+	if s.Session.Expired(s.now()) {
+		s.logEvent(audit.Event{Event: "request", Method: r.Method, Path: r.URL.Path, UA: r.UserAgent(), Peer: r.RemoteAddr,
+			Verdict: &audit.Verdict{Action: "deny", By: "kube-belay", Reason: "the session is over"}, Status: http.StatusUnauthorized})
+		writeStatus(w, http.StatusUnauthorized, metav1.StatusReasonUnauthorized, message.Expired(), nil)
+		return
+	}
+	// Only exec, attach, port-forward and proxy may switch protocols; their
+	// bodies are streams. Every other request with a body is buffered, so
+	// what is dry-run, shown and forwarded is the same bytes. A write that
+	// asks for an upgrade is refused: it would stream a body nobody saw (L2).
+	pre := classify.Classify(r, nil)
+	if pre.Upgrade && pre.Class != classify.Connect && r.Method != http.MethodGet && r.Method != http.MethodHead {
+		writeStatus(w, http.StatusBadRequest, metav1.StatusReasonBadRequest, message.UpgradeRefused(), nil)
+		s.logEvent(audit.Event{Event: "request", Method: r.Method, Path: r.URL.Path, UA: r.UserAgent(), Peer: r.RemoteAddr,
+			Verdict: &audit.Verdict{Action: "deny", By: "kube-belay", Reason: "protocol upgrade on a request that is not exec, attach, port-forward or proxy"}, Status: http.StatusBadRequest})
+		return
+	}
 	var body []byte
-	if r.Body != nil && r.Method != http.MethodGet && r.Method != http.MethodHead && !isUpgrade(r) {
+	if r.Body != nil && r.Method != http.MethodGet && r.Method != http.MethodHead && !(pre.Upgrade && pre.Class == classify.Connect) {
+		// A slow body must not tie up the proxy for ever (L11).
+		rc := http.NewResponseController(w)
+		_ = rc.SetReadDeadline(time.Now().Add(BodyTimeout))
 		b, err := io.ReadAll(io.LimitReader(r.Body, MaxBody+1))
+		_ = rc.SetReadDeadline(time.Time{})
 		if err != nil {
 			writeStatus(w, http.StatusBadRequest, metav1.StatusReasonBadRequest, "kube-belay: could not read the request body", nil)
 			return
@@ -162,6 +202,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		body = b
 	}
 	p := &request{id: "#" + strconv.FormatInt(s.seq.Add(1), 10), r: r, req: classify.Classify(r, body), started: s.now()}
+	s.aggregated(p.req)
 	s.handle(w, p, "")
 }
 
@@ -172,12 +213,13 @@ func (s *Server) now() time.Time {
 	return time.Now()
 }
 
-// handle decides and acts. repeat is set when the request is asked again.
+// handle decides and acts. repeat is set when the request is asked again;
+// a write whose p.sim is already set is not simulated again.
 func (s *Server) handle(w http.ResponseWriter, p *request, repeat string) {
 	req := p.req
 	t := s.target()
 	simulated := req.Class == classify.Write
-	if simulated {
+	if simulated && p.sim == nil {
 		s.simulate(p)
 	}
 	p.decision = s.Policy().Decide(t, req, policy.Facts{Simulated: simulated, Findings: p.findings, Blast: p.blast})
@@ -198,26 +240,32 @@ func (s *Server) handle(w http.ResponseWriter, p *request, repeat string) {
 		return
 	}
 
+	fp := req.Fingerprint(t.Context)
 	// Ask. A late approval of this exact request may already be waiting.
-	if g, ok := s.Grants.TakeOneShot(req.Fingerprint(t.Context)); ok {
-		if changed, why := s.objectChanged(p, g.BeforeRV, g.Existed); !changed {
+	if g, ok := s.Grants.TakeOneShot(fp); ok {
+		if g.Reviewed == "" || g.Reviewed == reviewed(p) {
 			s.forward(w, p, audit.Verdict{Action: "allow", By: "grant", Grant: "one-shot from " + g.AskID}, []string{message.ApprovedWarning(g.AskID, "")})
 			return
-		} else {
-			repeat = fmt.Sprintf("a person approved %s, but %s since then", g.AskID, why)
 		}
+		repeat = fmt.Sprintf("a person approved %s, but what it does is not what they saw any more", g.AskID)
 	}
-	if req.Class == classify.Write && consequence.MaxSeverity(p.findings).Rank() < consequence.Critical.Rank() && s.Grants.Similar(approve.SimilarKey(t, req)) {
+	if approve.SimilarCovers(req, p.findings) && s.Grants.Similar(approve.SimilarKey(t, req, p.findings)) {
 		s.forward(w, p, audit.Verdict{Action: "allow", By: "grant", Grant: "similar (10 min)"}, nil)
 		return
 	}
 
-	a := approve.NewAsk(p.id)
-	a.Req, a.Target, a.Peer, a.Sim, a.Blast, a.Findings, a.Changes, a.Decision, a.Repeat =
-		req, t, p.r.RemoteAddr, p.sim, p.blast, p.findings, p.changes, p.decision, repeat
-	s.printf("%s  %-6s HOLD   %s %s %s", s.clock(), short(req.Class), p.id, req.Action(), consequence.SafeText(req.Target(), 100))
-	s.logRequest(p, &audit.Verdict{Action: "held", By: "kube-belay"}, 0, "waiting for a person")
-	s.Queue.Submit(a)
+	a, joined := s.Queue.Reattach(fp)
+	if joined {
+		s.printf("%s  %-6s RETRY  %s is the same request as %s, still waiting for you", s.clock(), short(req.Class), p.id, a.ID)
+		s.logRequest(p, &audit.Verdict{Action: "held", By: "kube-belay"}, 0, "the same request as "+a.ID+", which is still waiting")
+	} else {
+		a = approve.NewAsk(p.id)
+		a.Req, a.Target, a.Peer, a.Sim, a.Blast, a.Findings, a.Changes, a.Decision, a.Repeat, a.Fingerprint =
+			req, t, p.r.RemoteAddr, p.sim, p.blast, p.findings, p.changes, p.decision, repeat, fp
+		s.printf("%s  %-6s HOLD   %s %s %s", s.clock(), short(req.Class), p.id, req.Action(), consequence.SafeText(req.Target(), 100))
+		s.logRequest(p, &audit.Verdict{Action: "held", By: "kube-belay"}, 0, "waiting for a person")
+		s.Queue.Submit(a)
+	}
 
 	hold := time.Duration(s.hold.Load())
 	if hold <= 0 {
@@ -231,8 +279,8 @@ func (s *Server) handle(w http.ResponseWriter, p *request, repeat string) {
 	case <-timer.C:
 		var ok bool
 		if v, ok = s.Queue.Detach(a); !ok {
-			s.printf("%s  %-6s WAITING %s: the agent was told to wait; your answer still counts for an exact retry", s.clock(), short(req.Class), p.id)
-			s.deny(w, p, audit.Verdict{Action: "held", By: "kube-belay", Reason: "hold time ran out", WaitMs: s.since(p)}, message.Held(p.id, req, p.decision))
+			s.printf("%s  %-6s WAITING %s: the agent was told to wait; your answer still counts for an exact retry", s.clock(), short(req.Class), a.ID)
+			s.deny(w, p, audit.Verdict{Action: "held", By: "kube-belay", Reason: "hold time ran out", WaitMs: s.since(p)}, message.Held(a.ID, req, p.decision))
 			return
 		}
 	case <-p.r.Context().Done():
@@ -243,66 +291,90 @@ func (s *Server) handle(w http.ResponseWriter, p *request, repeat string) {
 		return
 	}
 	if v.Action != policy.Allow {
-		s.deny(w, p, audit.Verdict{Action: "deny", By: "person", Reason: v.Note, WaitMs: s.since(p)}, message.Rejected(p.id, req, v.Note))
+		s.deny(w, p, audit.Verdict{Action: "deny", By: verdictBy(v), Reason: v.Note, WaitMs: s.since(p)}, message.Rejected(a.ID, req, v.Note))
 		return
 	}
-	if v.Similar {
-		s.Grants.AddSimilar(approve.SimilarKey(t, req))
+	if v.Similar && approve.SimilarCovers(req, p.findings) {
+		s.Grants.AddSimilar(approve.SimilarKey(t, req, p.findings))
 	}
 	if req.Class == classify.Connect {
 		// kubectl tries exec and port-forward over WebSocket first and falls
 		// back to SPDY with the same URL when the server does not take it.
 		// One yes covers that identical retry for a short while.
-		s.Grants.AddOneShot(approve.OneShot{AskID: p.id, Fingerprint: req.Fingerprint(t.Context), Expires: s.now().Add(ConnectRetryWindow)})
+		s.Grants.AddOneShot(approve.OneShot{AskID: a.ID, Fingerprint: fp, Expires: s.now().Add(ConnectRetryWindow)})
 	}
-	// The person saw the object at BeforeRV. If it moved while they read
-	// the prompt, what they approved is no longer what would happen.
+	// The person saw what the dry run said. If what the write does changed
+	// while they read the prompt (not merely the resourceVersion: a
+	// controller writing .status moves it all the time, M1 of the round-1
+	// review), what they approved is no longer what would happen.
 	if p.sim != nil && p.sim.Err == nil {
-		if changed, why := s.objectChanged(p, p.sim.BeforeRV, p.sim.Before != nil); changed {
+		p2 := &request{id: p.id, r: p.r, req: p.req, started: p.started}
+		s.simulate(p2)
+		if why := whatChanged(p, p2); why != "" {
 			s.logRequest(p, &audit.Verdict{Action: "re-ask", By: "kube-belay", Reason: why}, 0, "")
-			p2 := &request{id: p.id, r: p.r, req: p.req, started: p.started}
 			s.handle(w, p2, fmt.Sprintf("you approved it, but %s while you were reading", why))
 			return
 		}
 	}
 	s.forward(w, p, audit.Verdict{Action: "allow", By: "person", WaitMs: s.since(p)},
-		[]string{message.ApprovedWarning(p.id, v.At.Format("15:04:05"))})
+		[]string{message.ApprovedWarning(a.ID, v.At.Format("15:04:05"))})
 }
 
 func (s *Server) since(p *request) int64 { return s.now().Sub(p.started).Milliseconds() }
 
-// objectChanged compares the object now with what the person saw.
-func (s *Server) objectChanged(p *request, rv string, existed bool) (bool, string) {
-	if p.req.Class != classify.Write {
-		return false, ""
+// reviewed is a digest of what the person was shown about a write: the
+// dry-run state, the changed fields and the findings. Two simulations with
+// the same digest do the same thing as far as the person could tell.
+func reviewed(p *request) string {
+	if p.sim == nil {
+		return ""
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	cur, exists, err := s.Sim.CurrentResourceVersion(ctx, p.req)
-	switch {
-	case err != nil:
-		return true, "kube-belay could not re-read the object (" + consequence.SafeText(err.Error(), 100) + ")"
-	case exists != existed && existed:
-		return true, "the object was deleted"
-	case exists != existed:
-		return true, "the object was created by someone else"
-	case cur != rv:
-		return true, fmt.Sprintf("the object changed (resourceVersion %s → %s)", rv, cur)
+	h := sha256.New()
+	fmt.Fprintf(h, "state=%s\x00", p.sim.State())
+	if p.sim.Rejected != nil {
+		fmt.Fprintf(h, "rejected=%d\x00", p.sim.Rejected.Code)
 	}
-	return false, ""
+	for _, c := range p.changes {
+		fmt.Fprintf(h, "c=%s\x00%s\x00%s\x00", c.Path, c.Old, c.New)
+	}
+	for _, f := range p.findings {
+		msg := f.Message
+		if f.ID == "KB152" {
+			msg = "" // the error text of an unknown dry run varies
+		}
+		fmt.Fprintf(h, "f=%s\x00%s\x00%s\x00", f.ID, f.Severity, msg)
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
-// late stores a person's yes that came after the request stopped waiting.
+// whatChanged compares two simulations of the same request in words (""
+// when they agree).
+func whatChanged(a, b *request) string {
+	if reviewed(a) == reviewed(b) {
+		return ""
+	}
+	switch {
+	case a.sim.State() != b.sim.State():
+		return "the dry run now says " + b.sim.State()
+	case a.sim.Before != nil && b.sim.Before == nil:
+		return "the object was deleted"
+	case a.sim.Before == nil && b.sim.Before != nil:
+		return "the object was created by someone else"
+	case len(a.changes) != len(b.changes) || fmt.Sprint(a.changes) != fmt.Sprint(b.changes):
+		return "the fields it changes are different now"
+	}
+	return "its consequences are different now"
+}
+
+// late stores a person's answer that came after the request stopped
+// waiting.
 func (s *Server) late(a *approve.Ask, v approve.Verdict) {
-	verdict := &audit.Verdict{Action: "deny", By: "person", Reason: v.Note}
+	verdict := &audit.Verdict{Action: "deny", By: verdictBy(v), Reason: v.Note}
 	if v.Action == policy.Allow {
-		rv, existed := "", false
-		if a.Sim != nil {
-			rv, existed = a.Sim.BeforeRV, a.Sim.Before != nil
-		}
-		s.Grants.AddOneShot(approve.OneShot{AskID: a.ID, Fingerprint: a.Req.Fingerprint(a.Target.Context), BeforeRV: rv, Existed: existed})
-		if v.Similar {
-			s.Grants.AddSimilar(approve.SimilarKey(a.Target, a.Req))
+		p := &request{req: a.Req, sim: a.Sim, changes: a.Changes, findings: a.Findings}
+		s.Grants.AddOneShot(approve.OneShot{AskID: a.ID, Fingerprint: a.Fingerprint, Reviewed: reviewed(p)})
+		if v.Similar && approve.SimilarCovers(a.Req, a.Findings) {
+			s.Grants.AddSimilar(approve.SimilarKey(a.Target, a.Req, a.Findings))
 		}
 		verdict = &audit.Verdict{Action: "allow", By: "person", Grant: "one-shot, for the exact retry"}
 	}
@@ -314,6 +386,24 @@ func (s *Server) simulate(p *request) {
 	ctx, cancel := context.WithTimeout(p.r.Context(), 15*time.Second)
 	defer cancel()
 	req := p.req
+	// At most SimLimit dry runs and blast walks at a time: a flood of
+	// writes must not become a flood of LISTs with the person's
+	// credentials (M6).
+	select {
+	case s.simSem <- struct{}{}:
+		defer func() { <-s.simSem }()
+	case <-ctx.Done():
+		p.sim = &simulate.Simulation{Err: fmt.Errorf("waiting for a free dry-run slot: %w", ctx.Err())}
+		p.findings = consequence.Evaluate(&consequence.Input{Req: req, Sim: p.sim}, s.consequenceConfig())
+		return
+	}
+	if req.Aggregated != "" {
+		// An aggregated API server is free to ignore dryRun (H7): its "dry
+		// run" could act. kube-belay does not send one.
+		p.sim = &simulate.Simulation{Err: fmt.Errorf("served by an aggregated API (%s), whose dry run kube-belay does not trust, so it sent none", req.Aggregated), Untrusted: true}
+		p.findings = consequence.Evaluate(&consequence.Input{Req: req, Sim: p.sim}, s.consequenceConfig())
+		return
+	}
 	p.sim = s.Sim.Simulate(ctx, req)
 	if req.Subresource == "scale" && p.sim.After != nil {
 		// Scale.spec.replicas is omitted when 0.
@@ -326,26 +416,56 @@ func (s *Server) simulate(p *request) {
 		}
 	}
 	in := &consequence.Input{Req: req, Sim: p.sim}
-	if p.sim.Err == nil && p.sim.Rejected == nil {
+	if p.sim.After != nil && p.sim.Rejected == nil {
 		switch req.Verb {
 		case "delete", "deletecollection":
-			p.blast = s.Blast.ForDelete(ctx, req, p.sim)
-			in.Blast = p.blast
+			if p.sim.Err == nil {
+				p.blast = s.Blast.ForDelete(ctx, req, p.sim)
+				in.Blast = p.blast
+			}
 		default:
 			if req.GroupResource() == "services" && req.Subresource == "" && p.sim.Before != nil {
 				in.Service = s.Blast.ForService(ctx, p.sim.Before, p.sim.After)
 			}
-			if req.Subresource == "" || req.Subresource == "scale" {
+			if p.sim.Before != nil && (req.Subresource == "" || req.Subresource == "scale") {
 				p.changes = consequence.Diff(p.sim.Before, p.sim.After)
-				if p.sim.Before == nil {
-					p.changes = nil // a create: the whole object is new
-				}
+			}
+			if req.Resource == "rolebindings" || req.Resource == "clusterrolebindings" {
+				in.BoundRole, in.BoundRoleErr = s.boundRole(ctx, p.sim.After)
 			}
 		}
 	}
-	p.findings = consequence.Evaluate(in, consequence.Config{
-		Disable: s.Policy().Consequences.Disable, Thresholds: s.Policy().Consequences.Thresholds,
-	})
+	p.findings = consequence.Evaluate(in, s.consequenceConfig())
+}
+
+func (s *Server) consequenceConfig() consequence.Config {
+	return consequence.Config{Disable: s.Policy().Consequences.Disable, Thresholds: s.Policy().Consequences.Thresholds}
+}
+
+// boundRole reads the role a binding refers to (nil, nil when it does not
+// exist).
+func (s *Server) boundRole(ctx context.Context, binding map[string]any) (map[string]any, error) {
+	name := kobj.Str(binding, "roleRef", "name")
+	if name == "" {
+		return nil, nil
+	}
+	var ri dynamic.ResourceInterface
+	switch kobj.Str(binding, "roleRef", "kind") {
+	case "ClusterRole":
+		ri = s.Up.Dynamic.Resource(schema.GroupVersionResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "clusterroles"})
+	case "Role":
+		ri = s.Up.Dynamic.Resource(schema.GroupVersionResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "roles"}).Namespace(kobj.Namespace(binding))
+	default:
+		return nil, nil
+	}
+	o, err := ri.Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return o.Object, nil
 }
 
 func (s *Server) answerRejected(w http.ResponseWriter, p *request) {
