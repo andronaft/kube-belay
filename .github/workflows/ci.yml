@@ -54,3 +54,5 @@ jobs:
           chmod +x kubectl && sudo mv kubectl /usr/local/bin/
       - name: run test/e2e/run.sh
         run: bash test/e2e/run.sh
+      - name: run test/e2e/scenarios.sh (said vs did, same cluster)
+        run: bash test/e2e/scenarios.sh

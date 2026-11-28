@@ -1,0 +1,9 @@
+# The kind cluster of the e2e job (test/e2e/run.sh, test/e2e/scenarios.sh):
+# one control plane and two workers, so `kubectl drain` of one worker has
+# another node left (TestDrainWithPDB).
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+  - role: control-plane
+  - role: worker
+  - role: worker
