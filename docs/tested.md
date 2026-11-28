@@ -44,8 +44,9 @@ passed on the stated setup; "not proven" means there is no run that shows it, wh
 2. **Scale to zero was not seen**: `Scale.spec.replicas` is left out of the JSON when it is 0. Fixed; envtest
    `TestScaleToZeroRejected`.
 3. **exec asked twice** because of kubectl's WebSocket-to-SPDY fallback with a different HTTP method. A yes now
-   covers the identical retry for 30 seconds; envtest `TestExecAndPortForwardAreAsked`. A **no** is still asked twice
-   and its note does not reach the agent (found by the round-1 first-user review; not fixed in this pull request).
+   covers the identical retry for 30 seconds; envtest `TestExecAndPortForwardAreAsked`. A **no** was still asked twice
+   and its note did not reach the agent (found by the round-1 first-user review); now a no covers the retry too, with
+   its note: envtest `TestExecNoReachesTheAgent`, fake upstream `TestConnectNoAnswersTheRetry`.
 
 ## Round 1: the code review's findings and the tests that now cover them
 
@@ -84,6 +85,26 @@ with their fixes and were not run against the old code.
 | L9 | blast LISTs were not paged | paging is in `blast.list`; no test with more than one page |
 | L10 | detached asks looked live | shown in the box; no test of its own |
 | L11 | no body read timeout | 30 s deadline on body reads; no test of its own |
+
+## Round 1: the first run (part B) and its tests
+
+| What | Test(s) | What is checked |
+|---|---|---|
+| `make try` end to end | driven once through a pseudo-terminal on macOS arm64 by `test/drive-try.py`; transcript in [try.md](try.md) | the banner, the KB113, KB114, KB102 (with the typed `yes` refused), Secret-read and `[r]` prompts, the agent's output; not run in CI |
+| `--policy builtin`, the rules line, `PASSES WITHOUT ASKING` | `policy` `TestLetsThrough`; the transcript | the banner text itself has no unit test |
+| create facts (images, replicas, service account, `⚠` lines) | `approve` `TestCreatePromptShowsFacts`; envtest `TestRestOfOneApply` (the create is named) | |
+| `[r]` the rest of one command; a high finding asked on its own | envtest `TestRestOfOneApply` (kubectl apply of 6 objects: 2 prompts), fake upstream `TestRestOfTheCommand` | |
+| several waiting writes from one client as one list | `approve` `TestBatchReview`, `TestBatchOnTheTerminal` (pseudo-terminal) | kubectl never sends two writes at once, so this was not seen with kubectl |
+| Helm's records labelled; one install | envtest `TestHelmInstall` (Helm 4.3.1, 2 prompts for a 2-object chart); `approve` `TestHelmNote` | skipped where Helm is not installed |
+| no-op writes pass | envtest `TestNoChangePatchPasses`, fake upstream `TestNoopWritePasses` | |
+| `kubectl get secrets` as names only | envtest `TestSecretsListIsNamesOnly` (`get secrets`, `-A`), fake upstream `TestSecretTable` (annotations stripped, `includeObject=Object` and plain JSON asked, a non-table answer refused) | `--show-labels`, `-w` and `-o wide` were not tried through kube-belay |
+| the client gives up: prompt closed, `abandoned` logged | envtest `TestClientTimeoutClosesThePrompt`, fake upstream `TestClientGoneClosesThePrompt`, `approve` `TestPromptClosesWhenTheAgentStopsWaiting` | |
+| `serve` stops: waiting requests told why | fake upstream `TestStopAnswersWaitingRequests` | the real Ctrl-C path of `serve` only in the transcript (no request was waiting then) |
+| a no to exec covers kubectl's SPDY retry, with the note | envtest `TestExecNoReachesTheAgent` | |
+| `--observe` | fake upstream `TestObserveMode` (counts, the suggested policy loads), envtest `TestObserveModeWithKubectl` | the exit summary of the real `serve` was not run |
+| `policy check` warnings, friendlier unknown-key errors | `policy` `TestWarningsForTyposAndImpossibleRules` | |
+| `log` attribution, discovery hidden | `cli` `TestLogAttribution` | |
+| `doctor` in the current folder | `cli` `TestDoctorSeesTheCurrentFolder` | |
 
 ## Paths proven with envtest and the real kubectl
 
@@ -126,11 +147,12 @@ On 28.11.2026 the `kube-belay serve` binary ran on a pseudo-terminal in front of
 1.34.1 as the agent: `y` approved a patch (kubectl printed `Warning: kube-belay: approved by a person at …`), `m`
 and a note rejected a delete (kubectl printed the note), an unanswered label patch got the held 403 after `--wait 8s`,
 the late `y` let the identical retry through, and Ctrl-C printed the last log hash. This was a manual check; its
-driver script is not part of the repository.
+driver script is not part of the repository. On the same day, after round 1, `make try` itself was driven through a
+pseudo-terminal by `test/drive-try.py` (in the repository): see [try.md](try.md).
 
 ## Not proven anywhere yet
 
-- Helm installs and upgrades through kube-belay.
+- Helm upgrades, uninstalls and hooks through kube-belay (only a plain `helm install` is tested).
 - Exec credential plugins (`aws eks get-token`, `gke-gcloud-auth-plugin`, `kubelogin`).
 - A real AI agent's reaction to the messages (only a scripted agent was used).
 - kubectl versions other than 1.34.1; API servers other than 1.34.1 (and the kind node image in CI).

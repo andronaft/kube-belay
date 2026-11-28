@@ -83,10 +83,13 @@ terminal; the agent's own responses are forwarded raw, warnings included.
 
 ### 1.4 Helm
 
-v0.1 does nothing special for Helm: each write Helm sends is held and asked on its own (`a` can cover the rest of a
-burst for 10 minutes when nothing is critical). A Helm upgrade denied half-way leaves the release `failed`, so the
-release-aware single review (decode the release Secret, dry-run every object, ask once) is the first item for v0.2.
-Helm through kube-belay is not tested yet.
+Each write Helm sends is dry-run and judged on its own. `[r]` (yes to the rest of this command) covers the rest of one
+`helm install` unless a write has a high or critical finding, and the prompt labels Helm's own release records
+(`sh.helm.release.v1.<release>.v<revision>`, and the `owner=helm` list that reads them) as Helm's bookkeeping.
+envtest `TestHelmInstall` installs a two-object chart with Helm 4.3.1: 2 prompts (the release lookup and the release
+record) instead of 5. A Helm upgrade denied half-way leaves the release `failed`, so the release-aware single review
+(decode the release Secret, dry-run every object, ask once) is still for later. Upgrade, uninstall and hooks are not
+tested.
 
 ---
 
@@ -107,7 +110,7 @@ content type and the body's sha256.
 |---|---|---|
 | `discovery` | non-resource GETs: `/api`, `/apis/*`, `/openapi/*`, `/version`, health | allow, not printed |
 | `read` | `get`, `list`, `watch`; `pods/log` | allow |
-| `sensitive-read` | `get`/`list`/`watch` of Secrets | **ask** (values would go into the model's context) |
+| `sensitive-read` | `get`/`list`/`watch` of Secrets | **ask** (values would go into the model's context); a `get`/`list` that asks for a Table passes as names only (§5.4) |
 | `review` | `selfsubjectaccessreviews`, `subjectaccessreviews`, … (`kubectl auth can-i`) | allow |
 | `dry-run` | a write the API server will treat as a dry run (for `DELETE` with a body: the body decides) | allow, logged |
 | `write` | `create`, `update`, `patch`, `delete`, `deletecollection`, also on `scale`, `status`, `eviction`, `binding` | dry run → findings → policy (default ask) |
@@ -268,6 +271,14 @@ flushed from the terminal and never answer it; keys are read without a buffer (r
 prompt. Everything the console prints passes through `internal/textsafe`: control, bidi and zero-width characters
 from the agent or the cluster are shown as visible escapes (round 1, H2).
 
+Several asks from one client (the same TCP connection and user agent) that wait at the same time are shown as one
+list, the most severe first, with `[y]` yes to those without high findings (and the rest of the command), `[n]` no to
+all, `[o]` one by one. `[r]` on a single ask approves it and starts "the rest of this command": the next writes from
+the same connection pass while it keeps sending (15 s idle, 5 minutes at most), each still dry-run and logged, never
+one with a high or critical finding. A create prompt names the object (from the dry-run answer) and lists its facts:
+images, replicas, service account, ports, mounted Secrets, and `⚠` lines for privileged containers, `hostPath`,
+host namespaces, added capabilities and root users.
+
 ### 5.3 While the request waits
 
 1. The HTTP call is held open up to `holdTimeout` (default 100 s, `--wait`). kubectl has no request timeout by default;
@@ -285,11 +296,40 @@ from the agent or the cluster are shown as visible escapes (round 1, H2).
 5. A yes to exec or port-forward also covers kubectl's identical retry for 30 s: kubectl tries WebSocket (GET) and
    falls back to SPDY (POST) on the same URL, so for connect requests the fingerprint ignores the method.
 6. Several asks queue in the prompt, oldest first.
+7. A **no** to exec or port-forward also answers kubectl's identical retry over the other protocol for 30 s, with the
+   same note, without asking again.
+8. The client gives up first (its own `--request-timeout`, or the agent's tool kills it): the prompt closes ("CLOSED
+   #N: the agent stopped waiting"), nothing is sent, and the log records `abandoned` by `agent`. A late grant needs the
+   hold timeout to run out first, which kubectl's default (no timeout) allows.
+9. `serve` stops (Ctrl-C): every waiting request gets a 403 that says the person stopped kube-belay and what
+   "connection refused" will mean from now on; the server then shuts down with 3 s for open requests. The log
+   attributes these refusals to `kube-belay`, not to the person.
+10. A write whose dry run changes nothing (an update or patch with no changed field, no finding at `warn` or above,
+    and the same field owners in `managedFields` apart from their times) passes without a prompt and is logged with
+    `by: kube-belay`. A rule that denies still denies.
+
+### 5.4 Secret tables
+
+`kubectl get secrets` asks for `application/json;as=Table` with a plain-JSON fallback. For a `get` or `list` of Secrets
+whose `Accept` asks for a Table (and not `includeObject=Object`), kube-belay forwards the request with only the Table
+media types in `Accept`, reads the answer, refuses it unless it is a `meta.k8s.io` Table, and cuts each row's object to
+`name`, `namespace`, `labels`, `uid`, `creationTimestamp` and `resourceVersion` (annotations go:
+`last-applied-configuration` can hold every value). That passes without a prompt and is logged. Watches of Secrets,
+`-o yaml`, `-o json` and anything else are asked as before, and the prompt says that values go to the agent.
+
+### 5.5 Observe mode
+
+`serve --observe` forwards every request. Writes are still dry-run and judged; the serve screen prints `OBSERVE would
+ASK/DENY/pass …` with the findings, the log records `by: observe` with what would have happened, and the agent gets a
+warning on every write. On exit `serve` prints the counts (writes, would ask, would deny, refused by the dry run), the
+top findings and a suggested `belay.yaml` (ask rules for high and critical findings and big deletes, and one `allow`
+rule per namespace and resource that only had asks without high findings), also written to
+`~/.local/state/kube-belay/<context>/suggested-belay.yaml`. Observe mode protects nothing.
 
 kubectl prints the `403` as `Error from server (Forbidden): <message>`; the texts are in `internal/message` and in the
 README.
 
-### 5.4 Raising the bar against bypass
+### 5.6 Raising the bar against bypass
 
 - The agent kubeconfig holds only the `belay-…` context and a token that works only against kube-belay.
 - `kube-belay doctor` lists readable kubeconfigs and their contexts, credential plugins, shell profiles setting
@@ -301,9 +341,13 @@ README.
 
 ## 6. Policy file (`internal/policy`)
 
-Location: `--policy`, else `./belay.yaml`, else `$XDG_CONFIG_HOME/kube-belay/belay.yaml`, else the built-in default.
+Location: `--policy` (`builtin` for the built-in default), else `./belay.yaml`, else
+`$XDG_CONFIG_HOME/kube-belay/belay.yaml`, else the built-in default. `serve` prints the file it loaded and every
+rule or default that lets something through without asking (`PASSES WITHOUT ASKING: …`).
 `kube-belay policy check [file]` validates and warns; `--print-default` prints the built-in policy, `--rules` the rule
-catalogue. An annotated example is [belay.yaml](../belay.yaml).
+catalogue. An annotated example is [examples/belay.yaml](../examples/belay.yaml) (moved out of the repository root so that
+`serve` in the checkout does not pick it up). `policy check` also warns about resource names that are not built-in,
+namespaces that look like typos of the well-known ones, and rules whose classes and verbs can never match.
 
 ```yaml
 apiVersion: kube-belay.dev/v1alpha1
@@ -405,11 +449,18 @@ patch (all four types, `/scale` included) and delete; blast radius for namespace
 Policy with defaults, strict decoding, strictest-wins. Hold → `403` → late one-shot grant; re-ask on change; `a`
 grants; Warning headers. Hash-chained JSONL log. Scripted demo and the kind test.
 
+Round 1 (28.11.2026) added: the fixes of the code review (dry-run rule for deletes, escaping, unknown = worst case,
+type-ahead, visible escapes, blast phases and KB109, narrower `a`, re-ask on what changed, one log chain per session,
+aggregated APIs, KB131 on real power) and, for the first run, `make try`, `--policy builtin` and the loud rules line,
+create facts, `[r]` and batch lists, no-op passes, Secret tables, the stop and give-up texts, the exec no for both
+protocols, `--observe`, more `policy check` warnings, `log` attribution and `doctor` in the current folder.
+
 ### Not in v0.1
 
 - `kube-belay run -- <agent>` and a separate `watch` window (the approver interface is ready for it); a read-only
   status socket; `policy explain`; `init claude`.
-- Helm release-aware review; grouping an apply into one review; throttling prompt floods.
+- Helm release-aware review (one review of a whole release); a list of a whole `kubectl apply` before its first write
+  (kubectl sends one write at a time and waits, so v0.1 offers `[r]` instead).
 - Rules KB117, KB118, KB132, KB134, KB141; ServiceAccount power summaries for workloads; managedFields owners for
   `force` server-side apply; consumers of a changed ConfigMap.
 - resourceVersion / uid preconditions on the forwarded request (v0.1 re-reads right before forwarding instead).
