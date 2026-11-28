@@ -32,7 +32,7 @@ PATCH  service/web in shop
 **The release binary** (macOS and Linux, amd64 and arm64):
 
 ```bash
-V=0.1.0; A=kube-belay_${V}_darwin_arm64.tar.gz     # or linux, amd64
+V=0.2.0; A=kube-belay_${V}_darwin_arm64.tar.gz     # or linux, amd64
 curl -LO https://github.com/andronaft/kube-belay/releases/download/v$V/$A
 curl -LO https://github.com/andronaft/kube-belay/releases/download/v$V/checksums.txt
 shasum -a 256 --ignore-missing -c checksums.txt     # Linux: sha256sum --ignore-missing -c checksums.txt
@@ -130,16 +130,17 @@ volume) go does not name it. A dry run shows what the API server would store, no
 
 ## Status and trust
 
-- **v0.1.0 is a pre-release**, for macOS and Linux. What is proven and how: [docs/tested.md](docs/tested.md).
+- **v0.2.0 is a pre-release**, for macOS and Linux. What is proven and how: [docs/tested.md](docs/tested.md).
 - **Tested** against a real kube-apiserver with the real kubectl (envtest), `kubectl drain` with a blocking PDB
   included, and on kind in CI with a real kubelet and controllers: a GC cascade matched the listed blast radius,
   Service traffic stopped as said, an HPA clamp, an exec-credential plugin (simulated, mechanically), token Secrets,
   `attach` and `logs -f`, an aggregated API (metrics-server).
 - **Not tested:** it has never run on a managed cloud cluster (EKS, GKE, AKS) or with a real cloud login plugin;
   the real-agent runs used one model; Helm hooks; Windows. More: [docs/status.md](docs/status.md).
-- **Releases:** v0.1.0 was built on the author's machine, not in CI, and is not signed. A rebuild from tag v0.1.0 with
-  go1.27.1 gave the same sha256 as the released binaries ([docs/verify.md](docs/verify.md), `make verify-release`).
-  Releases built and signed in CI come with the next release.
+- **Releases:** from v0.2.0 on they are built in GitHub Actions: `checksums.txt` is signed (cosign, keyless), each
+  archive has build provenance and an SBOM, and a rebuild from the tag gives the same binaries. How to check a
+  download: [docs/verify.md](docs/verify.md) or `make verify-release TAG=v0.2.0`. v0.1.0 was built on the author's
+  machine and is not signed.
 
 ## Related
 

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.2.0 (2026-11-28)
 
 Wave 1: fixes for noise a simulated working hour found, a release pipeline in CI, said-vs-did scenarios on kind, and a
 short README. None of the fixes lets a write through without a prompt that was asked before. Each fix has a regression

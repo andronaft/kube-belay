@@ -1,13 +1,14 @@
-# Status of v0.1.0 in detail
+# Status in detail
 
 The README has the short version. The evidence behind every line is [tested.md](tested.md).
 
-**v0.1.0, a first pre-release.** Archives for darwin and linux (amd64 and arm64) with `checksums.txt` are on the
-[releases page](https://github.com/andronaft/kube-belay/releases); they are built with `.goreleaser.yaml` on the
-author's machine, not in CI, and are not signed. Or build it from source
-(`go install github.com/andronaft/kube-belay/cmd/kube-belay@latest` with Go 1.26 or newer, or `make build`). There
-are no packages or plugin-index entries: the krew manifest in `deploy/krew/` is a draft that has not been submitted.
-See [CHANGELOG.md](../CHANGELOG.md). Four adversarial review rounds and real-agent runs have been done; what each
+**v0.2.0, a pre-release.** Archives for darwin and linux (amd64 and arm64) are on the
+[releases page](https://github.com/andronaft/kube-belay/releases). From v0.2.0 on they are built in GitHub Actions:
+`checksums.txt` is signed with cosign (keyless), each archive has build provenance and an SBOM, and a rebuild from
+the tag gives the same binaries ([verify.md](verify.md)). v0.1.0 was built on the author's machine and is not
+signed. Or build it from source (`go install github.com/andronaft/kube-belay/cmd/kube-belay@latest` with Go 1.26 or
+newer, or `make build`). There are no packages or plugin-index entries: the krew manifest in `deploy/krew/` is a
+draft that has not been submitted. See [CHANGELOG.md](../CHANGELOG.md). Four adversarial review rounds and real-agent runs have been done; what each
 found is in [tested.md](tested.md) and [history.md](history.md).
 
 | | |
