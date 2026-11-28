@@ -298,17 +298,17 @@ func TestR2LogSummary(t *testing.T) {
 // MODE: NOTHING IS PROTECTED". Neither is true there.
 func TestW1ObserveBannerIsTruthful(t *testing.T) {
 	obs := strings.Join(rulesLines(true, nil, 100*time.Second), "\n")
-	if strings.Contains(obs, "passes without you") || strings.Contains(obs, "waits") || !strings.Contains(obs, "every request passes") {
+	if strings.Contains(obs, "passes without you") || strings.Contains(obs, "waits") || strings.Contains(obs, gateLine) || !strings.Contains(obs, "every request passes") {
 		t.Errorf("observe banner:\n%s", obs)
 	}
 	if obs := strings.Join(rulesLines(true, []string{"writes: allow"}, time.Second), "\n"); !strings.Contains(obs, "WEAKER THAN THE BUILT-IN DEFAULTS: writes: allow") {
 		t.Errorf("observe banner hides a weaker rule:\n%s", obs)
 	}
 	gate := strings.Join(rulesLines(false, nil, 100*time.Second), "\n")
-	if !strings.Contains(gate, "nothing that changes the cluster passes without you") || !strings.Contains(gate, "a held request waits 1m40s") {
+	if !strings.Contains(gate, "a write that changes something waits for you, unless your [r], [a] or Helm yes covers it") || strings.Contains(gate, "passes without you") || !strings.Contains(gate, "a held request waits 1m40s") {
 		t.Errorf("gate banner:\n%s", gate)
 	}
-	if gate := strings.Join(rulesLines(false, []string{"writes: allow"}, time.Second), "\n"); strings.Contains(gate, "passes without you") {
+	if gate := strings.Join(rulesLines(false, []string{"writes: allow"}, time.Second), "\n"); strings.Contains(gate, gateLine) {
 		t.Errorf("gate banner with a weaker rule:\n%s", gate)
 	}
 }

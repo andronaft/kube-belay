@@ -260,15 +260,23 @@ func Serve(args []string, stdout, stderr io.Writer) int {
 	return code
 }
 
+// gateLine is the banner line for the built-in strength of the gate. It
+// used to say "nothing that changes the cluster passes without you", which
+// was not true: no-op writes, the agent's own dry runs, writes covered by
+// [r] or [a], and a Helm release's status-only record writes after the
+// person's yes to its record read all pass without a prompt. A no-op and a
+// dry run change nothing; the rest pass under a yes of the person's.
+const gateLine = "a write that changes something waits for you, unless your [r], [a] or Helm yes covers it"
+
 // rulesLines are the banner lines under "rules": what the rules let
 // through, and how long a held request waits. In observe mode nothing is
-// held and everything passes, so neither "nothing that changes the
-// cluster passes without you" nor the wait is true, and they are not
-// printed (the banner said both under "NOTHING IS PROTECTED").
+// held and everything passes, so neither the gate line nor the wait is
+// true, and they are not printed (the banner said both under "NOTHING IS
+// PROTECTED").
 func rulesLines(observe bool, through []string, hold time.Duration) []string {
 	var out []string
 	if len(through) == 0 && !observe {
-		out = append(out, "            nothing that changes the cluster passes without you")
+		out = append(out, "            "+gateLine)
 	}
 	for _, t := range through {
 		out = append(out, "            WEAKER THAN THE BUILT-IN DEFAULTS: "+t)
