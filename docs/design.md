@@ -311,7 +311,7 @@ host namespaces, added capabilities and root users.
 8. The client gives up first (its own `--request-timeout`, or the agent's tool kills it): the prompt closes ("CLOSED
    #N: the agent stopped waiting"), nothing is sent, and the log records `abandoned` by `agent`. A late grant needs the
    hold timeout to run out first, which kubectl's default (no timeout) allows.
-9. `serve` stops (Ctrl-C): every waiting request gets a 403 that says the person stopped kube-belay and what
+9. `serve` stops (Ctrl-C): every waiting request gets a 403 that says the user stopped kube-belay and what
    "connection refused" will mean from now on; the server then shuts down with 3 s for open requests. The log
    attributes these refusals to `kube-belay`, not to the person.
 10. A write whose dry run changes nothing (an update or patch with no changed field, no finding at `warn` or above,

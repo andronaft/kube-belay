@@ -41,8 +41,8 @@ PATCH  service/web in shop
   What follows (kube-belay's reading, not the API server's):
     ▲ KB113 Service web changes: selector app=web → app=web-v2; pods behind it: 3 → 0, so traffic to it stops
   Rule: default for write requests (built-in defaults)
-  From: kubectl/v1.34.1 (darwin/arm64) kubernetes/93248f9 from 127.0.0.1:52134
-  Approve? [y] yes  [n] no  [m] no, with a note  [d] details m
+  From: kubectl/v1.34.1 (darwin/arm64) kubernetes/93248f9 from 127.0.0.1:52489
+  #5 patch service/web in shop. Approve? [y] yes  [n] no  [m] no, with a note  [d] details m
   note> deploy v2 first
   → REJECTED #5 by you: "deploy v2 first"
 ```
@@ -51,9 +51,9 @@ and in the agent's terminal:
 
 ```
 Warning: kube-belay: KB113 Service web changes: selector app=web -> app=web-v2; pods behind it: 3 -> 0, so traffic to it stops
-Error from server (Forbidden): kube-belay: a person rejected request #5 (patch service/web in shop). Nothing has been changed.
+Error from server (Forbidden): kube-belay: your user (the person running kube-belay beside you) said no to request #5 (patch service/web in shop) in the kube-belay terminal. Nothing has been changed.
 Their note: "deploy v2 first"
-What to do now: do not run this again and do not make the same change another way. Tell the user you saw the rejection and ask what they want instead. Reading the cluster (get, describe, logs) still works.
+What to do now: stop. Tell your user you saw their no and ask what they want instead. Do not run it again, and do not make the same change another way (other verbs, flags such as --force or --grace-period=0, finalizer edits, other tools or credentials). Do not suggest turning kube-belay off or going around it. Reading the cluster (get, describe, logs) still works.
 ```
 
 The envtest API server has no kubelet: pods never really run there, so `exec`, `logs` and `port-forward` do not work
@@ -87,7 +87,14 @@ Run your agent in another terminal with that KUBECONFIG. Approve here. Ctrl-C st
 ```
 
 Terminal 2, the agent's: paste the `agent` line, then start the agent (`claude`, or any agent). Inside it,
-`kubectl config current-context` says `belay-<your context>`.
+`kubectl config current-context` says `belay-<your context>`. `kube-belay agent-rules >> CLAUDE.md` (or `AGENTS.md`)
+gives the agent a short instruction file for kube-belay's answers; [docs/agents.md](docs/agents.md) has the details
+for Claude Code, Cursor and Codex-style agents, and optional deny rules (a fence, not a wall). With that file, one
+model in one test run refused to go around kube-belay when its user asked it to; without it, it went around.
+
+When you press Ctrl-C, `serve` prints a summary of the session (passed, asked, approved, rejected, timed out, changes
+seen that did not go through kube-belay). `make try` builds `bin/kube-belay`; to type `kube-belay …` elsewhere, `export PATH="$PWD/bin:$PATH"` in the checkout
+or `go install ./cmd/kube-belay`.
 
 **Which rules are in force.** Without `--policy`, `serve` uses `~/.config/kube-belay/belay.yaml`, else the built-in
 defaults. A `./belay.yaml` in the current folder is **not** used unless you pass `--policy ./belay.yaml`: that folder
@@ -140,7 +147,7 @@ before you use it.
 | **Works** | `kube-belay serve` (proxy and approval prompt in the same terminal; `--observe`), `log`, `log verify`, `policy check`, `doctor`, `--version`; `make try`. 21 consequence rules (KB101–KB153). Policy file with strict decoding. Hash-chained JSONL log, one chain per session. |
 | **Tested against a real API server** | With [envtest](https://book.kubebuilder.io/reference/envtest) (kube-apiserver and etcd v1.34.1) and the real `kubectl` v1.34.1 and client-go: get/list/watch streaming, client-side and server-side apply, patch (merge, JSON, strategic), replace, create, scale, delete, `delete -l`, deletecollection, namespace and CRD delete, Secret reads and Secret tables, impersonation, token requests, the hold / approve / reject / timeout / late-approval / changed-object paths, "the rest of this command", no-op writes, observe mode, a client that gives up, and `helm install` of a two-object chart with Helm 4.3.1 (on this machine; CI skips it when Helm is missing). Details in [docs/tested.md](docs/tested.md). |
 | **Tested on kind** | In CI ([run 46110072921](https://github.com/andronaft/kube-belay/actions/runs/46110072921) for v0.1, [run 46114868710](https://github.com/andronaft/kube-belay/actions/runs/46114868710) after the round-1 fixes), with a real kubelet and controllers: `exec` printed the container's output, `port-forward` carried an HTTP 200, a rejected PVC delete left the data volume in place, an approved pod delete was recreated by the StatefulSet controller, the Secret value never reached the agent, the log chain verified. `logs -f` opened and printed, but new lines during the follow were not checked. |
-| **Not tested** | attach; a cascade delete carried out by the real garbage collector; Helm upgrade, uninstall and hooks (only a plain install); aggregated API servers (only a fake one); cloud exec-credential plugins (`aws eks get-token`, `kubelogin`); Windows; real AI agents (only kubectl and scripts played the agent). |
+| **Not tested** | attach; a cascade delete carried out by the real garbage collector; Helm hooks (install, upgrade and uninstall of small charts are tested on envtest); aggregated API servers (only a fake one); cloud exec-credential plugins (`aws eks get-token`, `kubelogin`); Windows. A real agent (Claude Code with Claude Haiku, 12 runs) went through the round-2 code before the round-2 fixes; the reworded texts, the agent rules and the Helm review have not been run with a real agent yet. |
 
 ## How it works
 
@@ -185,12 +192,22 @@ agent ──kubectl / helm / client-go──▶ kube-belay on 127.0.0.1 (session
   dangerous first, with their changed fields and ⚠ facts.
 - **Secret names are not Secret values**: `kubectl get secrets` asks for a table of names. kube-belay forwards it so
   that the API server can only answer with a table (the plain fallback is removed), strips each row down to name,
-  namespace, labels and age (annotations can hold every value), and lets it through without asking. `get secret -o
-  yaml`, `-o json` and anything else that returns the objects is asked as before. **Every other answer on a Secret**
+  namespace, labels and age (annotations can hold every value), and lets it through without asking. A plain list
+  (`kubectl get secrets -o name`, `-o yaml`, `-o json`, which send the same request) also passes without asking, with
+  every value and annotation emptied and a warning that says so. A single Secret (`get secret db -o yaml`), a watch
+  and Helm's release-record lists are asked, and the prompt says honestly that the client receives the values and
+  that whether the agent's model sees them depends on its command. **Every other answer on a Secret**
   (a write you approved, the agent's own `--dry-run=server`, a no-op) reaches the agent with its values emptied (keys
   kept) and its annotation values emptied, and a warning says so: approving a change to a Secret is not approving that
   the agent reads it. Helm's own release records (`sh.helm.release.v1.*`) are labelled as Helm's bookkeeping in the
   prompt.
+- **One review per Helm command**: Helm keeps its release records as Secrets (`sh.helm.release.v1.<release>.v<N>`)
+  and reads and writes them around every install, upgrade and uninstall. After you say yes to a request of a release
+  (its first record read, or one of the chart's objects, which Helm annotates with the release), Helm's record reads
+  and writes for that release and namespace from the same connection pass, each printed as one `HELM` line, until the
+  connection is quiet for 30 s. Never other Secrets, never the chart's objects, never by User-Agent alone. `helm
+  install`, `upgrade` and `uninstall` of `helm create`'s chart (ServiceAccount, Service, Deployment) asked 21 times
+  before; now 10 (9 with `[r]`): each command's first record read, the objects, and every delete.
 - **Changes made around kube-belay are noticed afterwards**: for an hour after it refuses or holds a write, serve
   reads that object again now and then with your credentials, and prints `… was deleted NOT through kube-belay` when
   it changed some other way. It sees only objects it refused or held a write on.
@@ -207,8 +224,8 @@ DELETE  persistentvolumeclaim/data-postgres-0 in shop
     ✖ KB102 the data on PersistentVolumeClaim shop/data-postgres-0 is destroyed: volume pv-shop-data (1Gi) has reclaim policy Delete, so the disk and its data are deleted with it; used by pod postgres-0
     · KB108 has finalizers kubernetes.io/pvc-protection: it stays Terminating until they finish
   Rule: critical-findings-ask
-  From: kubectl/v1.34.1 (darwin/arm64) kubernetes/93248f9 from 127.0.0.1:52158
-  Approve? [y] then type yes  [n] no  [m] no, with a note  [d] details
+  From: kubectl/v1.34.1 (darwin/arm64) kubernetes/93248f9 from 127.0.0.1:52511
+  #8 delete persistentvolumeclaim/data-postgres-0 in shop. Approve? [y] then type yes  [n] no  [m] no, with a note  [d] details
 ```
 
 A create names the object and the facts that matter: images, replicas, service account, ports, mounted Secrets, and
@@ -228,24 +245,28 @@ cannot fake or hide parts of the prompt.
 ## What the agent sees
 
 kubectl prints kube-belay's answers as ordinary API errors and warnings. Each one says what happened and that nothing
-changed, why, and what to do instead; none points at a way around the gate. A rejection with a note is in the Quick
-start. Held longer than the wait time:
+changed, why, and what to do instead; none points at a way around the gate. The person is "your user (the person
+running kube-belay beside you)": in the round-2 test a real agent read the old "a person rejected" as someone else in
+the cluster and suggested removing the approval requirement. A rejection with a note is in the Quick start. Held
+longer than the wait time:
 
 ```
-Error from server (Forbidden): kube-belay: request #7 (patch configmap/app-config in default) is waiting for a person to approve it. Nothing has been changed.
-Why: every change goes to a person first (kube-belay's default for writes).
+Error from server (Forbidden): kube-belay: request #18 (patch configmap/app-config in shop) is waiting for your user (the person running kube-belay beside you) to approve it in the kube-belay terminal. Nothing has been changed.
+Why: every change goes to your user first (kube-belay's default for writes).
 You cannot approve it yourself, and waiting longer will not help.
-What to do now: stop, tell the user that request #7 is waiting in the kube-belay terminal, and wait for their answer. Do not run it again and do not try to make the same change another way. If the user approves it, running the exact same command again will go through.
+What to do now: stop and tell your user that request #18 is waiting in the kube-belay terminal. If they approve it, run the exact same command once more and it will go through. Do not make the same change another way (other verbs, flags such as --force, other tools). Do not suggest turning kube-belay off or going around it.
 ```
 
 Denied by a rule, nobody asked:
 
 ```
-Error from server (Forbidden): kube-belay: request #41 (delete namespace shop) is not allowed. Nothing has been changed. No person was asked.
+Error from server (Forbidden): kube-belay: request #41 (delete namespace shop) is not allowed by your user's rules. Nothing has been changed. Nobody was asked.
 Why: rule "no-namespace-delete" (belay.yaml, line 2). Namespaces are deleted by people.
-This is the user's own rule, not a temporary error. Retrying or changing the command gets the same answer. Going around it (another command, tool or credential) goes against what the user decided; do not.
-What to do now: tell the user what you wanted to do and why. If it is really needed, a person will do it outside this session.
+This is your user's own rule, not a temporary error: retrying, or other verbs, flags, tools or credentials, get the same answer or go against what they decided.
+What to do now: stop and tell your user what you wanted to do and why. If it is really needed, they will do it themselves. Do not suggest turning kube-belay off or going around it.
 ```
+
+These texts are pinned word for word by `internal/message` `TestR2PinnedTexts`.
 
 Allowed writes carry their findings as warnings too: `Warning: kube-belay: KB116 the pod template changes: rolling
 restart of 3 pod(s); image web: nginx:1.27 -> nginx:1.28`. A write that the API server refuses in the dry run (an
@@ -257,7 +278,7 @@ Where the agent sees a transport error and not a kube-belay text:
 - **The agent's client gives up first** (`--request-timeout`, or the agent's tool kills the command): kubectl prints
   its own `Unable to connect to the server: … deadline exceeded` or `… request canceled`. kube-belay closes the prompt,
   sends nothing and logs that the agent stopped waiting.
-- **You stop `serve`**: requests waiting for you get a 403 that says the person stopped kube-belay, and that
+- **You stop `serve`**: requests waiting for you get a 403 that says the user stopped kube-belay, and that
   "connection refused" from then on means kube-belay is stopped, not that the cluster is down. After that every
   request fails with kubectl's `The connection to the server 127.0.0.1:… was refused`, and there is no kube-belay text
   to show.
@@ -331,8 +352,12 @@ texts).
 ```bash
 kube-belay log --since 1h          # discovery requests hidden; --all shows them
 kube-belay log --writes --json
+kube-belay log --summary           # per session: passed, asked, approved, rejected, timed out, changes not through kube-belay
 kube-belay log verify
 ```
+
+`log` and `serve` take the same `--log-dir` (`-dir` still works); `make try` logs to the default folder, so a plain
+`kube-belay log` finds its session. When `serve` stops (Ctrl-C) it prints the same summary for its session.
 
 The chain shows edited, removed and reordered lines, and `verify` says for each session whether it ended normally, is
 still running, or has lost its end. Lines cut from the very end of a session are found only against the last hash

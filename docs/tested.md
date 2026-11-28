@@ -125,11 +125,23 @@ run against envtest or a real agent), and `doctor` coverage (above). Round-1 fix
 pass (`TestR2SecretTableVariants`, `TestR2DeleteBodyVariants`, `TestR2LowercaseMethod`, the fuzz targets `FuzzR2Render`
 and `FuzzR2Parse`, run as seed-corpus tests in `go test`).
 
+## Round 2: the agent experience (PR D) and its tests
+
+| What | Test(s) | Real numbers / what is not checked |
+|---|---|---|
+| 403 bodies and warnings say "your user (the person running kube-belay beside you)", what and which request, and what to do (stop, tell your user, no other verbs, flags, tools or credentials, do not suggest turning kube-belay off) | `message` `TestR2PinnedTexts` (word for word), `TestTexts`; envtest and fake-upstream flows check the new phrases | not yet run with a real agent: the real-agent run used the old texts |
+| `kube-belay agent-rules` and [agents.md](agents.md) | `cli` `TestAgentRules` (the snippet quotes the phrases the texts really use) | the snippet's effect was seen in **one run with one model** (Claude Haiku, run s6 vs s6b of the real-agent report), with an earlier version of the snippet; Cursor and Codex settings are described, not tested |
+| One review per Helm command | envtest `TestR2HelmPromptCounts` (Helm 4.3.1, `helm create`'s chart: install, upgrade `--set replicaCount=2`, uninstall); fake upstream `TestR2HelmReleaseGrant` (other Secrets and other connections still asked); `approve` `TestR2HelmRelease` | **21 prompts on 5b49737** (the same test, run there: install 6, upgrade 6, uninstall 9), **10 now** with `y` to every prompt (install 4, upgrade 2, uninstall 4), 9 with `[r]` where offered (on 5b49737 `[r]` gave 9 too, but by covering the Deployment and the deletes unseen). Helm hooks not tested |
+| Secret lists without values pass; single Secrets asked with honest text | fake upstream `TestSecretTable` (plain list passes without values, single Secret asked); `approve` `TestR2SecretAndDeleteTexts`; envtest `TestSecretsListIsNamesOnly` | `kubectl get secrets -o name` and `-o yaml` send the same `Accept: application/json` (checked with `kubectl -v=8` against envtest) |
+| `log --log-dir` (same flag as serve, `-dir` kept), `log --summary`, the summary at serve's exit | `cli` `TestR2LogSummary`; the summary printed by the real `serve` on Ctrl-C is in [try.md](try.md) (driven by `test/drive-try.py`, not a test that runs in CI) | |
+| `make try` logs to the default folder and prints how to put `bin` on PATH | [try.md](try.md); after that run, `kube-belay log --summary` and `log --writes` with the run's `XDG_STATE_HOME` found the session | |
+| the long `[r]` help once per session, a short line after; user agent shown as `kubectl/v1.34.1`; the namespace prompt's counts agree with KB101; no redraw or glued log line when a hold ends | `approve` `TestR2SecretAndDeleteTexts`, `TestR2HoldLineAbovePromptNamesAnotherRequest` | the pseudo-terminal tests cover the console; the full `make try` screen was looked at by hand |
+
 ## Round 1: the first run (part B) and its tests
 
 | What | Test(s) | What is checked |
 |---|---|---|
-| `make try` end to end | driven once through a pseudo-terminal on macOS arm64 by `test/drive-try.py`; transcript in [try.md](try.md) | the banner, the KB113, KB114, KB102 (with the typed `yes` refused), Secret-read and `[r]` prompts, the agent's output; not run in CI |
+| `make try` end to end | driven through a pseudo-terminal on macOS arm64 by `test/drive-try.py`, again after the round-2 changes; transcript in [try.md](try.md) | the banner, the KB113, KB114, KB102 (with the typed `yes` refused), Secret-read and `[r]` prompts, the agent's output; not run in CI |
 | `--policy builtin`, the rules line, `PASSES WITHOUT ASKING` | `policy` `TestLetsThrough`; the transcript | the banner text itself has no unit test |
 | create facts (images, replicas, service account, `⚠` lines) | `approve` `TestCreatePromptShowsFacts`; envtest `TestRestOfOneApply` (the create is named) | |
 | `[r]` the rest of one command; a high finding asked on its own | envtest `TestRestOfOneApply` (kubectl apply of 6 objects: 2 prompts), fake upstream `TestRestOfTheCommand` | |
@@ -193,7 +205,8 @@ pseudo-terminal by `test/drive-try.py` (in the repository): see [try.md](try.md)
 
 - Helm hooks through kube-belay (install, upgrade and uninstall of small charts are tested on envtest).
 - Exec credential plugins (`aws eks get-token`, `gke-gcloud-auth-plugin`, `kubelogin`).
-- A real AI agent's reaction to the messages (only a scripted agent was used).
+- A real AI agent's reaction to the round-2 texts, the agent rules (beyond one run with an earlier snippet) and the
+  Helm review: the real-agent run of 28.11.2026 used the code before round 2 (`5b49737`).
 - kubectl versions other than 1.34.1; API servers other than 1.34.1 (and the kind node image in CI).
 - Linux desktop and Windows terminals for the prompt (only macOS by hand; Windows is out of scope for v0.1).
 
