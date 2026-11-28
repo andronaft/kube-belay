@@ -4,7 +4,7 @@ SETUP_ENVTEST ?= $(shell $(GO) env GOPATH)/bin/setup-envtest
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -X github.com/andronaft/kube-belay/internal/cli.Version=$(VERSION)
 
-.PHONY: build test e2e-envtest e2e-scenarios test-all vet envtest-assets e2e-kind demo envcluster try snapshot clean
+.PHONY: build test e2e-envtest e2e-scenarios test-all vet envtest-assets e2e-kind demo envcluster try snapshot verify-release clean
 
 build: ## build bin/kube-belay
 	$(GO) build -trimpath -ldflags "$(LDFLAGS)" -o bin/kube-belay ./cmd/kube-belay
@@ -45,12 +45,17 @@ demo: ## the same, slower, for watching or recording; needs Docker + kind
 	@echo "the approver is demo/answers.txt, read by a demo-only build. Both are scripted."
 	PAUSE=2 bash test/e2e/run.sh
 
-snapshot: ## a local goreleaser snapshot build in dist/ (nothing is published); skipped without goreleaser
+snapshot: ## a local goreleaser snapshot build in dist/ (nothing is published, nothing signed); skipped without goreleaser
 	@if command -v goreleaser >/dev/null 2>&1; then \
-		goreleaser release --snapshot --clean; \
+		skip=sign; command -v syft >/dev/null 2>&1 || skip=sign,sbom; \
+		goreleaser release --snapshot --clean --skip=$$skip; \
 	else \
 		echo "make snapshot: goreleaser is not installed, skipped (see https://goreleaser.com/install/; nothing is installed for you)"; \
 	fi
+
+verify-release: ## check a published release and rebuild it bit for bit: make verify-release TAG=v0.2.0 (docs/verify.md)
+	@test -n "$(TAG)" || (echo "usage: make verify-release TAG=v0.2.0"; exit 2)
+	bash scripts/verify-release.sh $(TAG)
 
 clean:
 	rm -rf bin dist envtest.kubeconfig
