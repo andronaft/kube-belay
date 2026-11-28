@@ -8,6 +8,7 @@ import (
 
 	"github.com/andronaft/kube-belay/internal/classify"
 	"github.com/andronaft/kube-belay/internal/consequence"
+	"github.com/andronaft/kube-belay/internal/kobj"
 	"github.com/andronaft/kube-belay/internal/textsafe"
 )
 
@@ -217,6 +218,8 @@ func writeBody(b *strings.Builder, a *Ask, full bool) {
 		}
 	} else if sim != nil && sim.Err == nil && sim.Rejected == nil {
 		switch {
+		case a.Req.IsEviction():
+			evictionBody(b, a)
 		case a.Req.Verb == "create" || sim.Before == nil:
 			b.WriteString("  What changes: a new object is created.\n")
 			if facts := Facts(sim.After); len(facts) > 0 {
@@ -255,6 +258,28 @@ func writeBody(b *strings.Builder, a *Ask, full bool) {
 	}
 	if full && len(a.Req.Body) > 0 {
 		writeRequestBody(b, a.Req)
+	}
+}
+
+// evictionBody says what an eviction does: the API server deletes the pod,
+// as a delete would, because its PodDisruptionBudgets allow that now (the
+// dry run passed; a budget that does not is answered as a refusal and never
+// asked), and who, if anyone, starts a new one.
+func evictionBody(b *strings.Builder, a *Ask) {
+	s := consequence.SafeText
+	fmt.Fprintf(b, "  What changes: evicts pod %s: the API server deletes it now (with its grace period), as `kubectl delete pod` would. Its PodDisruptionBudgets allow that now: the dry run passed.\n", s(a.Req.Name, 100))
+	owner := ""
+	for _, ref := range kobj.Slice(a.Sim.Before, "metadata", "ownerReferences") {
+		if m, ok := ref.(map[string]any); ok && m["controller"] == true {
+			owner = kobj.Str(ref, "kind") + " " + kobj.Str(ref, "name")
+		}
+	}
+	switch {
+	case a.Sim.Before == nil:
+	case owner != "":
+		fmt.Fprintf(b, "    owned by %s, whose controller normally starts a new pod in its place (on another node when this one is cordoned)\n", s(owner, 120))
+	default:
+		b.WriteString("    no controller owns it: nothing starts it again, it is gone\n")
 	}
 }
 

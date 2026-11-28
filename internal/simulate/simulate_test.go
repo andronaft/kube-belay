@@ -186,3 +186,48 @@ func TestBeforeReadFailureKeepsTheDryRunAnswer(t *testing.T) {
 		t.Fatalf("%+v", sim)
 	}
 }
+
+// Wave 1: an eviction a PodDisruptionBudget does not allow is answered 429
+// by the API server. That is a refusal of the real write (Rejected), read
+// with the pod as Before; any other 429 (API Priority and Fairness
+// throttling) is still a dry run that could not run.
+func TestEvictionPDB429IsARefusal(t *testing.T) {
+	msg := "Cannot evict pod as it would violate the pod's disruption budget."
+	var gets []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet {
+			gets = append(gets, r.URL.Path)
+			json.NewEncoder(w).Encode(map[string]any{"kind": "Pod", "metadata": map[string]any{"name": "p", "namespace": "a"}})
+			return
+		}
+		w.WriteHeader(429)
+		json.NewEncoder(w).Encode(metav1.Status{TypeMeta: metav1.TypeMeta{Kind: "Status"}, Message: msg, Code: 429, Reason: metav1.StatusReasonTooManyRequests})
+	}))
+	defer srv.Close()
+	base, _ := url.Parse(srv.URL)
+	s := &Simulator{Client: srv.Client(), Base: base}
+	ev := classify.Classify(httptest.NewRequest("POST", "/api/v1/namespaces/a/pods/p/eviction", nil), []byte(`{"apiVersion":"policy/v1","kind":"Eviction"}`))
+	sim := s.Simulate(t.Context(), ev)
+	if sim.Rejected == nil || sim.Rejected.Code != 429 || sim.Err != nil {
+		t.Fatalf("PDB refusal: %+v", sim)
+	}
+	if len(gets) != 1 || gets[0] != "/api/v1/namespaces/a/pods/p" || kobjName(sim.Before) != "p" {
+		t.Errorf("the pod an eviction deletes is read as Before: gets %q, before %v", gets, sim.Before)
+	}
+	msg = "Too many requests, please try again later."
+	if sim := s.Simulate(t.Context(), ev); sim.Err == nil || sim.Rejected != nil {
+		t.Errorf("a throttling 429 on an eviction: %+v", sim)
+	}
+	msg = "Cannot evict pod as it would violate the pod's disruption budget."
+	cm := classify.Classify(httptest.NewRequest("POST", "/api/v1/namespaces/a/configmaps", nil), []byte(`{}`))
+	if sim := s.Simulate(t.Context(), cm); sim.Err == nil || sim.Rejected != nil {
+		t.Errorf("a 429 on something that is not an eviction: %+v", sim)
+	}
+}
+
+func kobjName(o map[string]any) string {
+	m, _ := o["metadata"].(map[string]any)
+	n, _ := m["name"].(string)
+	return n
+}

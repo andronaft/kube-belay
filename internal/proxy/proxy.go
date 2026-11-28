@@ -618,8 +618,19 @@ func (s *Server) simulate(p *request) {
 	}
 	in := &consequence.Input{Req: req, Sim: p.sim}
 	if p.sim.After != nil && p.sim.Rejected == nil {
-		switch req.Verb {
-		case "delete", "deletecollection":
+		switch {
+		case req.IsEviction():
+			// An eviction deletes the pod (when its PodDisruptionBudgets
+			// allow it, which the dry run just checked): what deleting that
+			// pod takes with it, as for `kubectl delete pod`.
+			if p.sim.Err == nil && p.sim.Before != nil {
+				del := *req
+				del.Verb, del.Subresource, del.Body = "delete", "", nil
+				del.Path = "/api/" + req.Version + "/namespaces/" + req.Namespace + "/pods/" + req.Name
+				p.blast = s.Blast.ForDelete(ctx, &del, &simulate.Simulation{Before: p.sim.Before, After: p.sim.Before})
+				in.Blast = p.blast
+			}
+		case req.Verb == "delete" || req.Verb == "deletecollection":
 			if p.sim.Err == nil {
 				p.blast = s.Blast.ForDelete(ctx, req, p.sim)
 				in.Blast = p.blast
@@ -677,6 +688,18 @@ func (s *Server) boundRole(ctx context.Context, binding map[string]any) (map[str
 
 func (s *Server) answerRejected(w http.ResponseWriter, p *request) {
 	rej := p.sim.Rejected
+	if rej.Code == http.StatusTooManyRequests {
+		// An eviction a PodDisruptionBudget does not allow now. kube-belay
+		// never answers 429 (client-go retries it by itself, A7): the agent
+		// gets a 403 that names the budget.
+		why := rejectionWhy(rej)
+		addWarnings(w.Header(), nil, p.findings, consequence.Warn)
+		writeStatus(w, http.StatusForbidden, metav1.StatusReasonForbidden, message.EvictionRefused(p.id, p.req, why), p.req)
+		s.printf("%s  %-6s REFUSED BY API SERVER %s %s %s", s.clock(), short(p.req.Class), p.id, p.req.Action(), consequence.SafeText(p.req.Target(), 100))
+		s.printf("            a PodDisruptionBudget does not allow this eviction now: %s", consequence.SafeText(why, 300))
+		s.logRequest(p, &audit.Verdict{Action: "rejected-by-server", By: "api-server", Reason: consequence.SafeText("HTTP 429, answered 403: "+why, 300)}, http.StatusForbidden, "")
+		return
+	}
 	h := w.Header()
 	addWarnings(h, []string{message.ServerRejectedWarning(p.id)}, p.findings, consequence.Warn)
 	ct := rej.ContentType
@@ -688,6 +711,20 @@ func (s *Server) answerRejected(w http.ResponseWriter, p *request) {
 	_, _ = w.Write(rej.Body)
 	s.printf("%s  %-6s REFUSED BY API SERVER %s %s %s", s.clock(), short(p.req.Class), p.id, p.req.Action(), consequence.SafeText(p.req.Target(), 100))
 	s.logRequest(p, &audit.Verdict{Action: "rejected-by-server", By: "api-server", Reason: consequence.SafeText(rej.Message, 300)}, rej.Code, "")
+}
+
+// rejectionWhy is the API server's message with the causes it gives (a
+// PodDisruptionBudget names itself in one).
+func rejectionWhy(rej *simulate.Rejection) string {
+	why := rej.Message
+	if rej.Status != nil && rej.Status.Details != nil {
+		for _, c := range rej.Status.Details.Causes {
+			if c.Message != "" && !strings.Contains(why, c.Message) {
+				why += " " + c.Message
+			}
+		}
+	}
+	return why
 }
 
 func (s *Server) deny(w http.ResponseWriter, p *request, v audit.Verdict, text string) {

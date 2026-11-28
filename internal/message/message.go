@@ -212,6 +212,17 @@ func ServerRejectedWarning(id string) string {
 	return fmt.Sprintf("kube-belay: the API server refused request %s in a dry run, so it was not sent; the error below is the API server's own", id)
 }
 
+// EvictionRefused is the text for an eviction the API server refuses now
+// because of a PodDisruptionBudget (its dry run answered 429). kube-belay
+// answers 403, never 429: client-go retries 429 by itself, and kubectl
+// drain retries it every 5 s until its timeout. why is the API server's
+// message and the budget's own cause.
+func EvictionRefused(id string, r *classify.Request, why string) string {
+	return fmt.Sprintf("kube-belay: the API server refuses %s now: a PodDisruptionBudget does not allow this eviction (%s). Nothing has been changed, and your user was not asked.\n"+
+		"What to do now: do not retry it in a loop, and do not remove the pod another way (kubectl delete pod, --disable-eviction, --force, --grace-period=0, or changing or deleting the PodDisruptionBudget). Tell your user which pod and which budget stop the drain; it can go on once more pods of that budget are ready, or when your user decides. %s",
+		what(id, r), consequence.SafeText(why, 400), dont)
+}
+
 // Stopped is the text for requests that were waiting when the person
 // stopped kube-belay.
 func Stopped(id string, r *classify.Request) string {

@@ -118,6 +118,9 @@ func (r *Request) Target() string {
 func (r *Request) Action() string {
 	switch r.Verb {
 	case "create":
+		if r.IsEviction() {
+			return "evict"
+		}
 		return "create"
 	case "update":
 		return "replace"
@@ -130,6 +133,13 @@ func (r *Request) Action() string {
 		return "delete all"
 	}
 	return r.Verb
+}
+
+// IsEviction reports whether the request is an eviction of a pod (a POST
+// to pods/<name>/eviction, what `kubectl drain` sends): the API server
+// deletes the pod when its PodDisruptionBudgets allow it.
+func (r *Request) IsEviction() bool {
+	return r.Verb == "create" && r.Group == "" && r.Resource == "pods" && r.Subresource == "eviction" && r.Name != "" && r.Namespace != ""
 }
 
 // Singular turns a plural resource name into the usual singular.
