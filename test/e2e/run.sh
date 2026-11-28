@@ -18,7 +18,7 @@ fail() { echo "E2E FAIL: $*" >&2; echo "--- serve output:" >&2; cat "$WORK/serve
 admin() { "$KUBECTL" --context "kind-$CLUSTER" "$@"; }
 
 if ! kind get clusters 2>/dev/null | grep -qx "$CLUSTER"; then
-  kind create cluster --name "$CLUSTER" --wait 120s
+  kind create cluster --name "$CLUSTER" --config "${KIND_CONFIG:-test/e2e/kind.yaml}" --wait 120s
 fi
 kind get kubeconfig --name "$CLUSTER" > "$WORK/admin.kubeconfig"
 

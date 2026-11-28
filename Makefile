@@ -4,7 +4,7 @@ SETUP_ENVTEST ?= $(shell $(GO) env GOPATH)/bin/setup-envtest
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -X github.com/andronaft/kube-belay/internal/cli.Version=$(VERSION)
 
-.PHONY: build test e2e-envtest test-all vet envtest-assets e2e-kind demo envcluster try snapshot clean
+.PHONY: build test e2e-envtest e2e-scenarios test-all vet envtest-assets e2e-kind demo envcluster try snapshot clean
 
 build: ## build bin/kube-belay
 	$(GO) build -trimpath -ldflags "$(LDFLAGS)" -o bin/kube-belay ./cmd/kube-belay
@@ -33,8 +33,12 @@ try: build ## try kube-belay in 2 minutes: local API server, demo namespace, ser
 envcluster: ## a local envtest API server (no kubelet); admin kubeconfig in ~/.local/state/kube-belay/try
 	KUBEBUILDER_ASSETS="$$($(MAKE) -s envtest-assets)" $(GO) run ./test/envcluster
 
-e2e-kind: ## the scripted demo on kind, with checks (needs Docker + kind)
+e2e-kind: ## the scripted demo on kind, then the said-vs-did scenarios (needs Docker + kind)
 	bash test/e2e/run.sh
+	bash test/e2e/scenarios.sh
+
+e2e-scenarios: ## the said-vs-did scenarios on envtest (the halves that need controllers are skipped)
+	KUBEBUILDER_ASSETS="$$($(MAKE) -s envtest-assets)" $(GO) test -count=1 -v ./test/e2e/scenarios/
 
 demo: ## the same, slower, for watching or recording; needs Docker + kind
 	@echo "This demo needs a kind cluster (Docker). The agent is demo/agent.sh, a script;"
