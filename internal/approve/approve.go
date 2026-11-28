@@ -111,10 +111,10 @@ type Queue struct {
 // NewQueue returns an empty queue.
 func NewQueue() *Queue { return &Queue{signal: make(chan struct{}, 1)} }
 
-// Submit adds an ask.
-func (q *Queue) Submit(a *Ask) {
+// Submit adds asks (several at once are seen together by Next and Batch).
+func (q *Queue) Submit(asks ...*Ask) {
 	q.mu.Lock()
-	q.pending = append(q.pending, a)
+	q.pending = append(q.pending, asks...)
 	q.mu.Unlock()
 	select {
 	case q.signal <- struct{}{}:

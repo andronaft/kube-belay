@@ -114,6 +114,7 @@ type Writer struct {
 	seq     int64
 	session string
 	now     func() time.Time
+	closed  bool
 }
 
 // Genesis is the prev of the first line of every session.
@@ -163,6 +164,9 @@ func (w *Writer) Lines() int64 {
 func (w *Writer) Log(e Event) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if w.closed {
+		return errors.New("the log is closed")
+	}
 	now := w.now().UTC()
 	day := now.Format("2006-01-02")
 	if w.f == nil || day != w.day {
@@ -192,10 +196,12 @@ func (w *Writer) Log(e Event) error {
 	return nil
 }
 
-// Close closes the current file.
+// Close closes the current file. Later events are refused: a request that
+// finishes after serve stopped must not open a new file.
 func (w *Writer) Close() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	w.closed = true
 	if w.f == nil {
 		return nil
 	}

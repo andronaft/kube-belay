@@ -214,9 +214,8 @@ func TestBatchOnTheTerminal(t *testing.T) {
 		return a
 	}
 	a, b, c := mk(""), mk(""), mk(consequence.High)
-	r.q.Submit(a)
-	r.q.Submit(b)
-	r.q.Submit(c)
+	r.q.Submit(a, b, c) // at once: one by one, the prompt could take a before b and c arrive
+
 	if !r.waitFor("3 requests from one client", 3*time.Second) {
 		t.Fatal("no batch review")
 	}
