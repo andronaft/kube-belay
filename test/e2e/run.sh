@@ -38,7 +38,7 @@ go build -tags belaydemo -o "$WORK/kube-belay" ./cmd/kube-belay
 
 echo "== starting kube-belay serve"
 "$WORK/kube-belay" serve --kubeconfig "$WORK/admin.kubeconfig" --kubeconfig-out "$WORK/agent.kubeconfig" \
-  --answers demo/answers.txt --wait 60s > "$WORK/serve.log" 2>&1 &
+  --policy demo/policy.yaml --answers demo/answers.txt --wait 60s > "$WORK/serve.log" 2>&1 &
 SERVE=$!
 trap 'kill $SERVE 2>/dev/null || true' EXIT
 for _ in $(seq 1 50); do grep -q "Ctrl-C stops kube-belay" "$WORK/serve.log" 2>/dev/null && break; sleep 0.2; done

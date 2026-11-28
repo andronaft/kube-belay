@@ -1,0 +1,14 @@
+# The demo's policy: kube-belay's built-in defaults, written out, so the demo
+# does not depend on a ./belay.yaml in the directory it runs from (the
+# example belay.yaml in the repository root allows writes on kind-*).
+apiVersion: kube-belay.dev/v1alpha1
+kind: Policy
+defaults:
+  read: allow
+  sensitiveRead: ask
+  write: ask
+  connect: ask
+  credential: deny
+  impersonation: deny
+  unknown: ask
+holdTimeout: 100s

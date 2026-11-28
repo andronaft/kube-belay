@@ -97,5 +97,11 @@ driver script is not part of the repository.
 ## CI
 
 `.github/workflows/ci.yml` has two jobs: `unit + envtest` (vet, gofmt, build, `go test -race ./...` with envtest
-binaries) and `e2e on kind` (`test/e2e/run.sh`). Their result for the v0.1 pull request is reported in that pull
+binaries) and `e2e on kind` (`test/e2e/run.sh`). Their results for the v0.1 pull request are reported in that pull
 request; this file does not claim a green run that was not seen.
+
+The first kind run (28.11.2026, run 46109556637) failed its checks because `serve` picked up the example
+`./belay.yaml`, which lets writes through on `kind-*`; the demo now passes `--policy demo/policy.yaml`. That run still
+showed on a real cluster: `exec deploy/web -- nginx -v` through kube-belay printed `nginx version: nginx/1.27.5`; a
+`port-forward` through kube-belay answered `HTTP 200`; KB102 named the real local-path volume (reclaim policy
+Delete) and the PVC survived; `logs -f` streamed; postgres became Ready after the config fix.
