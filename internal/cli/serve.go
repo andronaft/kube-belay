@@ -173,14 +173,9 @@ func Serve(args []string, stdout, stderr io.Writer) int {
 	if policy.LocalIgnored(*policyPath) {
 		fmt.Fprintf(stdout, "            ./belay.yaml is here but NOT used: the agent can usually write in this folder. Use --policy ./belay.yaml to use it.\n")
 	}
-	through := pol.LetsThrough(policy.Target{Context: up.Context, Cluster: up.Server.String()})
-	if len(through) == 0 {
-		fmt.Fprintf(stdout, "            nothing that changes the cluster passes without you\n")
+	for _, l := range rulesLines(*observe, pol.LetsThrough(policy.Target{Context: up.Context, Cluster: up.Server.String()}), pol.HoldTimeout.Duration) {
+		fmt.Fprintln(stdout, l)
 	}
-	for _, t := range through {
-		fmt.Fprintf(stdout, "            WEAKER THAN THE BUILT-IN DEFAULTS: %s\n", t)
-	}
-	fmt.Fprintf(stdout, "  wait      a held request waits %s, then the agent is told to wait for you\n", pol.HoldTimeout.Duration)
 	fmt.Fprintf(stdout, "  log       %s\n", home(dir))
 	fmt.Fprintf(stdout, "  agent     export KUBECONFIG=%s\n", kcPath)
 	fmt.Fprintf(stdout, "            and give the agent the rules: kube-belay agent-rules >> CLAUDE.md (or AGENTS.md)\n")
@@ -261,6 +256,25 @@ func Serve(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "\nkube-belay stopped. The agent's kubeconfig now points at a closed port: its requests fail with \"connection refused\" until you start serve again (the kubeconfig path stays the same, so the agent needs no restart).\nLast log hash: %s\n(later, `kube-belay log verify --expect %s` shows whether anything was cut from the end of this session's log)\n", logw.LastHash(), logw.LastHash())
 	_ = safeOut.Flush()
 	return code
+}
+
+// rulesLines are the banner lines under "rules": what the rules let
+// through, and how long a held request waits. In observe mode nothing is
+// held and everything passes, so neither "nothing that changes the
+// cluster passes without you" nor the wait is true, and they are not
+// printed (the banner said both under "NOTHING IS PROTECTED").
+func rulesLines(observe bool, through []string, hold time.Duration) []string {
+	var out []string
+	if len(through) == 0 && !observe {
+		out = append(out, "            nothing that changes the cluster passes without you")
+	}
+	for _, t := range through {
+		out = append(out, "            WEAKER THAN THE BUILT-IN DEFAULTS: "+t)
+	}
+	if observe {
+		return append(out, "            observe mode: these rules only decide what the summary counts as \"would have asked you\"; nothing is held, every request passes")
+	}
+	return append(out, fmt.Sprintf("  wait      a held request waits %s, then the agent is told to wait for you", hold))
 }
 
 // unnamedWeakerPolicy is the refusal to start (or "") when the policy file

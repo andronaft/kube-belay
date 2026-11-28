@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/andronaft/kube-belay/internal/audit"
 	"github.com/andronaft/kube-belay/internal/classify"
@@ -289,5 +290,25 @@ func TestR2LogSummary(t *testing.T) {
 	}
 	if code, out, _ := run("log", "verify", "--log-dir", dir); code != 0 || !strings.Contains(out, "OK") {
 		t.Errorf("verify --log-dir: %s", out)
+	}
+}
+
+// Wave 1: the observe-mode banner said "nothing that changes the cluster
+// passes without you" and "a held request waits 1m40s" under "OBSERVE
+// MODE: NOTHING IS PROTECTED". Neither is true there.
+func TestW1ObserveBannerIsTruthful(t *testing.T) {
+	obs := strings.Join(rulesLines(true, nil, 100*time.Second), "\n")
+	if strings.Contains(obs, "passes without you") || strings.Contains(obs, "waits") || !strings.Contains(obs, "every request passes") {
+		t.Errorf("observe banner:\n%s", obs)
+	}
+	if obs := strings.Join(rulesLines(true, []string{"writes: allow"}, time.Second), "\n"); !strings.Contains(obs, "WEAKER THAN THE BUILT-IN DEFAULTS: writes: allow") {
+		t.Errorf("observe banner hides a weaker rule:\n%s", obs)
+	}
+	gate := strings.Join(rulesLines(false, nil, 100*time.Second), "\n")
+	if !strings.Contains(gate, "nothing that changes the cluster passes without you") || !strings.Contains(gate, "a held request waits 1m40s") {
+		t.Errorf("gate banner:\n%s", gate)
+	}
+	if gate := strings.Join(rulesLines(false, []string{"writes: allow"}, time.Second), "\n"); strings.Contains(gate, "passes without you") {
+		t.Errorf("gate banner with a weaker rule:\n%s", gate)
 	}
 }
