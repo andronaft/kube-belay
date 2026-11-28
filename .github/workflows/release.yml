@@ -153,7 +153,14 @@ jobs:
         with:
           syft-version: ${{ env.SYFT_VERSION }}
 
-      - name: goreleaser check and snapshot (signing skipped, nothing published)
+      - name: goreleaser check
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          distribution: goreleaser
+          version: ${{ env.GORELEASER_VERSION }}
+          args: check
+
+      - name: goreleaser snapshot (signing skipped, nothing published)
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           distribution: goreleaser
@@ -163,4 +170,5 @@ jobs:
       - name: the binaries rebuild bit for bit with plain go build
         run: |
           ls -l dist
+          cat dist/checksums.txt
           bash scripts/verify-release.sh --dist dist
