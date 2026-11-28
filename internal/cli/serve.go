@@ -40,6 +40,7 @@ func Serve(args []string, stdout, stderr io.Writer) int {
 	kctx := fs.String("context", "", "kubeconfig context (default: the current one)")
 	policyPath := fs.String("policy", "", "policy file, or \"builtin\" for the built-in defaults (default: ~/.config/kube-belay/belay.yaml, else the built-in defaults; ./belay.yaml is used only when named here)")
 	observe := fs.Bool("observe", false, "OBSERVE MODE: block and hold nothing; still dry-run, explain and log every write, and print a summary and a suggested belay.yaml at the end. It protects nothing.")
+	showReads := fs.Bool("show-reads", false, "print a line for every read that passes (by default reads are counted: one line at most every 10s, and before the next other line); every read is in the log either way")
 	port := fs.Int("port", 0, "port on 127.0.0.1 (default: a free one)")
 	wait := fs.Duration("wait", 0, "how long a request waits for you before the agent is told it is held (default: holdTimeout from the policy, 100s)")
 	out := fs.String("kubeconfig-out", "", "where to write the agent's kubeconfig (default: ~/.local/state/kube-belay/<context>/agent.kubeconfig)")
@@ -137,6 +138,7 @@ func Serve(args []string, stdout, stderr io.Writer) int {
 	q := approve.NewQueue()
 	srv := proxy.New(up, sess, pol, q, logw, console)
 	srv.SetObserve(*observe)
+	srv.SetShowReads(*showReads)
 
 	// Say loudly which rules are in force and everything in them that is
 	// weaker than the built-in defaults: a policy file the agent wrote must

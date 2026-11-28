@@ -103,7 +103,20 @@ type Server struct {
 	floodMu     sync.Mutex
 	asks        []time.Time // when the last asks were raised (FloodWindow)
 	pausedUntil time.Time   // the person pressed [p]
+
+	// Reads that pass are counted, not printed one by one, unless
+	// showReads is set (serve --show-reads): kubectl drain's polling used
+	// to print 30 lines in 30 s and scroll a prompt away. Each read is in
+	// the log either way.
+	showReads  atomic.Bool
+	readsMu    sync.Mutex
+	readsN     int       // reads passed and not printed yet
+	readsSince time.Time // the first of them
 }
+
+// ReadsEvery is how often at most the count of reads not shown is printed
+// while reads keep passing; it is also printed before the next other line.
+const ReadsEvery = 10 * time.Second
 
 // New wires a server. Call it once, then use it as an http.Handler.
 func New(up *upstream.Upstream, sess *session.Session, pol *policy.Policy, q *approve.Queue, log Logger, out Printer) *Server {
@@ -138,6 +151,37 @@ func (s *Server) SetPolicy(p *policy.Policy) {
 
 // SetObserve turns observe mode on or off.
 func (s *Server) SetObserve(on bool) { s.observe.Store(on) }
+
+// SetShowReads prints a line for every read that passes (serve
+// --show-reads); by default they are counted.
+func (s *Server) SetShowReads(on bool) { s.showReads.Store(on) }
+
+// hiddenRead counts one read that passed without a line of its own.
+func (s *Server) hiddenRead() {
+	now := s.now()
+	s.readsMu.Lock()
+	if s.readsN == 0 {
+		s.readsSince = now
+	}
+	s.readsN++
+	due := now.Sub(s.readsSince) >= ReadsEvery
+	s.readsMu.Unlock()
+	if due {
+		s.flushReads()
+	}
+}
+
+// flushReads prints how many reads passed without a line since when.
+func (s *Server) flushReads() {
+	s.readsMu.Lock()
+	n, since := s.readsN, s.readsSince
+	s.readsN = 0
+	s.readsMu.Unlock()
+	if n == 0 || s.Out == nil {
+		return
+	}
+	s.Out.Printf("%s  read   %d read(s) passed since %s, not shown one by one (serve --show-reads shows each; the log has them all)", s.clock(), n, since.Format("15:04:05"))
+}
 
 // SetHold changes how long a request waits for a person.
 func (s *Server) SetHold(d time.Duration) { s.hold.Store(int64(d)) }
@@ -797,7 +841,11 @@ func (s *Server) forward(w http.ResponseWriter, p *request, v audit.Verdict, war
 	}
 	interesting := req.Class != classify.Discovery && req.Class != classify.Review
 	if req.Class == classify.Read || req.Class == classify.Discovery || req.Class == classify.Review || req.Class == classify.DryRun {
-		if interesting {
+		switch {
+		case !interesting:
+		case req.Class == classify.Read && !s.showReads.Load():
+			s.hiddenRead()
+		default:
 			s.printf("%s  %-6s pass   %s %s", s.clock(), short(req.Class), r.Method, consequence.SafeText(req.Target(), 100))
 		}
 		s.logRequest(p, &v, 0, "")
@@ -904,6 +952,7 @@ func (s *Server) clock() string { return s.now().Format("15:04:05") }
 
 func (s *Server) printf(format string, args ...any) {
 	if s.Out != nil {
+		s.flushReads() // the reads before this line, counted
 		s.Out.Printf(format, args...)
 	}
 }
