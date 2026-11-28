@@ -8,13 +8,15 @@ on:
 permissions:
   contents: read
 
+# Actions are pinned by commit (the tag in the comment); kubectl by checksum.
+
 jobs:
   test:
     name: unit + envtest
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
       - name: vet and format
@@ -38,8 +40,8 @@ jobs:
     runs-on: ubuntu-latest
     needs: test
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
       - name: install kind and kubectl
@@ -47,6 +49,8 @@ jobs:
           go install sigs.k8s.io/kind@v0.30.0
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
           curl -fsSLo kubectl "https://dl.k8s.io/release/v1.34.1/bin/linux/amd64/kubectl"
+          # sha256 of kubectl v1.34.1 linux/amd64, from dl.k8s.io on 28.11.2026
+          echo "7721f265e18709862655affba5343e85e1980639395d5754473dafaadcaa69e3  kubectl" | sha256sum --check
           chmod +x kubectl && sudo mv kubectl /usr/local/bin/
       - name: run test/e2e/run.sh
         run: bash test/e2e/run.sh

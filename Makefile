@@ -7,7 +7,7 @@ LDFLAGS := -X github.com/andronaft/kube-belay/internal/cli.Version=$(VERSION)
 .PHONY: build test e2e-envtest test-all vet envtest-assets e2e-kind demo envcluster try clean
 
 build: ## build bin/kube-belay
-	$(GO) build -ldflags "$(LDFLAGS)" -o bin/kube-belay ./cmd/kube-belay
+	$(GO) build -trimpath -ldflags "$(LDFLAGS)" -o bin/kube-belay ./cmd/kube-belay
 
 vet:
 	$(GO) vet ./...
