@@ -9,6 +9,7 @@ package approve
 
 import (
 	"context"
+	"fmt"
 	"sort"
 	"strings"
 	"sync"
@@ -41,8 +42,13 @@ type Ask struct {
 	Fingerprint string
 	// DetachedAt is when the request stopped waiting (zero while it waits).
 	DetachedAt time.Time
+	// Reviewed is the digest of what the box shows (the dry-run state, the
+	// whole changed values, the findings): a retry joins this ask only when
+	// its own dry run has the same digest (R2-H2 of the round-2 review).
+	Reviewed string
 
 	result    chan Verdict
+	nudge     chan string // news for the prompt on screen (the request stopped waiting)
 	mu        sync.Mutex
 	answered  *Verdict
 	detached  bool
@@ -74,7 +80,7 @@ type Verdict struct {
 
 // NewAsk prepares an ask.
 func NewAsk(id string) *Ask {
-	return &Ask{ID: id, Created: time.Now(), result: make(chan Verdict, 1), cancelled: make(chan struct{})}
+	return &Ask{ID: id, Created: time.Now(), result: make(chan Verdict, 1), cancelled: make(chan struct{}), nudge: make(chan string, 1)}
 }
 
 // Result delivers the verdict to the waiting request.
@@ -194,6 +200,10 @@ func (q *Queue) Detach(a *Ask) (Verdict, bool) {
 	}
 	a.detached = true
 	a.DetachedAt = time.Now()
+	select {
+	case a.nudge <- fmt.Sprintf("  %s: the agent stopped waiting at %s. A yes now lets the exact same request through once, within 15 minutes, if it still does the same.", a.ID, a.DetachedAt.Format("15:04:05")):
+	default:
+	}
 	return Verdict{}, false
 }
 
@@ -270,24 +280,37 @@ func (q *Queue) Batch(a *Ask) []*Ask {
 
 // Reattach finds an unanswered ask for the same request whose client
 // stopped waiting (the agent retried after the held answer), and lets the
-// retry wait on it: one ask on the screen, not one per retry (M6).
-func (q *Queue) Reattach(fingerprint string) (*Ask, bool) {
+// retry wait on it: one ask on the screen, not one per retry (M6). The
+// retry joins only when what its dry run shows (reviewed) is what the ask
+// shows; otherwise joined is false and a is that older ask, so the retry
+// is asked on its own (R2-H2 of the round-2 review).
+func (q *Queue) Reattach(fingerprint, reviewed string) (a *Ask, joined bool) {
 	if fingerprint == "" {
 		return nil, false
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	for _, a := range q.pending {
-		a.mu.Lock()
-		if a.Fingerprint == fingerprint && a.detached && a.answered == nil {
-			a.detached = false
-			a.DetachedAt = time.Time{}
-			a.mu.Unlock()
-			return a, true
+	var stale *Ask
+	for _, p := range q.pending {
+		p.mu.Lock()
+		if p.Fingerprint == fingerprint && p.detached && p.answered == nil {
+			if p.Reviewed != reviewed {
+				stale = p
+				p.mu.Unlock()
+				continue
+			}
+			p.detached = false
+			p.DetachedAt = time.Time{}
+			select { // the request waits again: no "stopped waiting" news
+			case <-p.nudge:
+			default:
+			}
+			p.mu.Unlock()
+			return p, true
 		}
-		a.mu.Unlock()
+		p.mu.Unlock()
 	}
-	return nil, false
+	return stale, false
 }
 
 // ---- grants -------------------------------------------------------------------
@@ -317,45 +340,53 @@ func NewGrants() *Grants {
 	return &Grants{oneShots: map[string]OneShot{}, similar: map[string]time.Time{}, rest: map[string]*Rest{}, denies: map[string]Deny{}, now: time.Now}
 }
 
-// Rest is "yes to the rest of this command": the writes that follow from
-// the same client connection pass while it keeps sending, unless one has a
-// high or critical finding.
+// Rest is "yes to the rest of this command": the plain writes that follow
+// from the same client connection, in the same namespace, pass while it
+// keeps sending (see RestCovers).
 type Rest struct {
-	AskID string
-	Count int
-	last  time.Time
-	until time.Time
+	AskID     string
+	Namespace string
+	Count     int
+	last      time.Time
+	until     time.Time
 }
 
-// RestIdle and RestMax bound a "rest of this command" grant: it ends when
-// the client is quiet for RestIdle, and after RestMax in any case.
+// RestIdle, RestMax and RestMaxCount bound a "rest of this command" grant:
+// it ends when the client is quiet for RestIdle, after RestMax, or after
+// RestMaxCount writes, whichever comes first.
 const (
-	RestIdle = 15 * time.Second
-	RestMax  = 5 * time.Minute
+	RestIdle     = 10 * time.Second
+	RestMax      = 2 * time.Minute
+	RestMaxCount = 20
 )
 
-// AddRest starts a "rest of this command" grant for a client.
-func (g *Grants) AddRest(batchKey, askID string) {
+// AddRest starts a "rest of this command" grant for a client, for writes
+// in namespace ns.
+func (g *Grants) AddRest(batchKey, askID, ns string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	now := g.now()
-	g.rest[batchKey] = &Rest{AskID: askID, last: now, until: now.Add(RestMax)}
+	g.rest[batchKey] = &Rest{AskID: askID, Namespace: ns, last: now, until: now.Add(RestMax)}
 }
 
 // TakeRest reports whether a "rest" grant covers another write from the
-// client, and counts it.
-func (g *Grants) TakeRest(batchKey string) (Rest, bool) {
+// client (a plain write in the grant's namespace, see RestCovers), and
+// counts it.
+func (g *Grants) TakeRest(batchKey string, r *classify.Request, findings []consequence.Finding) (Rest, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	r, ok := g.rest[batchKey]
+	rest, ok := g.rest[batchKey]
 	now := g.now()
-	if !ok || now.After(r.until) || now.Sub(r.last) > RestIdle {
+	if !ok || now.After(rest.until) || now.Sub(rest.last) > RestIdle || rest.Count >= RestMaxCount {
 		delete(g.rest, batchKey)
 		return Rest{}, false
 	}
-	r.last = now
-	r.Count++
-	return *r, true
+	if !RestCovers(r, findings) || r.Namespace != rest.Namespace {
+		return Rest{}, false
+	}
+	rest.last = now
+	rest.Count++
+	return *rest, true
 }
 
 // Deny remembers a no for the identical retry of a connect request
@@ -386,11 +417,45 @@ func (g *Grants) TakeDeny(fp string) (Deny, bool) {
 	return d, true
 }
 
-// RestCovers reports whether "yes to the rest" may cover a request: a
-// write without a finding at or above high. Those are always asked on
-// their own.
+// plainResources are the kinds "yes to the rest" and a batch yes may cover
+// without showing each write: they run no code, grant no access and hold
+// no Secret values. Pods and everything with a pod template, RBAC,
+// Secrets, webhooks, CRDs, nodes, namespaces and custom resources (which
+// may start pods through their operator) are always shown one by one
+// (R2-H1 of the round-2 review).
+var plainResources = map[string]string{
+	"configmaps":                           "ConfigMaps",
+	"services":                             "Services",
+	"serviceaccounts":                      "ServiceAccounts",
+	"persistentvolumeclaims":               "PersistentVolumeClaims",
+	"networking.k8s.io/ingresses":          "Ingresses",
+	"autoscaling/horizontalpodautoscalers": "HorizontalPodAutoscalers",
+	"policy/poddisruptionbudgets":          "PodDisruptionBudgets",
+	"events":                               "Events",
+	"events.k8s.io/events":                 "Events",
+}
+
+// PlainKinds names the kinds "yes to the rest" covers, for the prompt.
+const PlainKinds = "ConfigMaps, Services, ServiceAccounts, PersistentVolumeClaims, Ingresses, HorizontalPodAutoscalers, PodDisruptionBudgets and Events"
+
+// RestCovers reports whether "yes to the rest" (and a batch yes) may cover
+// a write the person was not shown: a create, update or patch (no delete)
+// of a plain kind in a namespace, with no finding above info.
 func RestCovers(r *classify.Request, findings []consequence.Finding) bool {
-	return r.Class == classify.Write && consequence.MaxSeverity(findings).Rank() < consequence.High.Rank()
+	_, plain := plainResources[r.GroupResource()]
+	return r.Class == classify.Write && r.Verb != "delete" && r.Verb != "deletecollection" && plain &&
+		r.Subresource == "" && r.Namespace != "" && r.Aggregated == "" &&
+		consequence.MaxSeverity(findings).Rank() <= consequence.Info.Rank()
+}
+
+// riskyResources are never covered by "yes to similar" either: one more
+// write of these can hand out the cluster.
+func riskyResource(r *classify.Request) bool {
+	switch r.Group {
+	case "rbac.authorization.k8s.io", "admissionregistration.k8s.io", "apiextensions.k8s.io", "apiregistration.k8s.io", "certificates.k8s.io":
+		return true
+	}
+	return r.Group == "" && (r.Resource == "nodes" || r.Resource == "namespaces")
 }
 
 // OneShotTTL is how long a late approval waits for its retry.
@@ -447,10 +512,11 @@ func FindingSet(fs []consequence.Finding) string {
 }
 
 // SimilarCovers reports whether a "similar" grant may cover a request at
-// all: a write, not a delete, with no finding at or above high.
+// all: a write, not a delete, not RBAC, admission, CRDs, APIServices,
+// certificates, nodes or namespaces, with no finding at or above high.
 func SimilarCovers(r *classify.Request, findings []consequence.Finding) bool {
-	return r.Class == classify.Write && r.Verb != "delete" && r.Verb != "deletecollection" &&
-		consequence.MaxSeverity(findings).Rank() < consequence.High.Rank()
+	return r.Class == classify.Write && r.Verb != "delete" && r.Verb != "deletecollection" && !riskyResource(r) &&
+		r.Aggregated == "" && consequence.MaxSeverity(findings).Rank() < consequence.High.Rank()
 }
 
 // AddSimilar stores a "similar" grant.

@@ -71,10 +71,14 @@ func Render(a *Ask, full bool) string {
 		from += " from " + a.Peer
 	}
 	fmt.Fprintf(&b, "  From: %s\n", from)
+	for _, h := range KeyHelp(a) {
+		fmt.Fprintf(&b, "  (%s)\n", h)
+	}
 	return b.String()
 }
 
-// Keys is the key line for an ask.
+// Keys is the key line for an ask. It names the request it answers, so a
+// line printed above it can never be mistaken for it (R2-M1).
 func Keys(a *Ask) string {
 	k := "[y] yes  [n] no  [m] no, with a note"
 	if NeedsTypedYes(a) {
@@ -87,20 +91,37 @@ func Keys(a *Ask) string {
 		k += "  [d] details"
 	}
 	if RestAllowed(a) {
-		k += "  [r] yes to this and the rest of this command"
+		k += "  [r] yes to this and the rest"
 	}
-	s := "  Approve? " + k
-	if SimilarAllowed(a) {
-		s += "\n  ([a] also lets through, for 10 minutes: " + SimilarScope(a) + ")"
-	}
-	if RestAllowed(a) {
-		s += "\n  ([r] lets through the next writes from this same client connection while it keeps sending; any with a high or critical finding is still asked)"
-	}
-	return s
+	return fmt.Sprintf("  %s %s %s. Approve? %s", a.ID, a.Req.Action(), consequence.SafeText(a.Req.Target(), 70), k)
 }
 
-// RestAllowed reports whether "yes to the rest of this command" is offered.
-func RestAllowed(a *Ask) bool { return a.Peer != "" && RestCovers(a.Req, a.Findings) }
+// KeyHelp says what [a] and [r] would cover, for the box.
+func KeyHelp(a *Ask) []string {
+	var out []string
+	if SimilarAllowed(a) {
+		out = append(out, "[a] also lets through, for 10 minutes: "+SimilarScope(a))
+	}
+	if RestAllowed(a) {
+		out = append(out, "[r] also lets through "+RestScope(a))
+	}
+	return out
+}
+
+// RestAllowed reports whether "yes to the rest of this command" is offered:
+// for a write in a namespace, from a known connection, with no finding at
+// or above high. It covers the ask itself (shown in full) and later plain
+// writes (RestCovers).
+func RestAllowed(a *Ask) bool {
+	return a.Peer != "" && a.Req.Class == classify.Write && a.Req.Namespace != "" &&
+		consequence.MaxSeverity(a.Findings).Rank() < consequence.High.Rank()
+}
+
+// RestScope says in words what [r] covers after the ask itself.
+func RestScope(a *Ask) string {
+	return fmt.Sprintf("up to %d more creates and changes (no deletes) of %s in namespace %s, from this same connection (%s, %s), each with no finding above info and each printed here; it ends after %s without a write from it, or after %s",
+		RestMaxCount, PlainKinds, consequence.SafeText(a.Req.Namespace, 63), consequence.SafeText(a.Req.UserAgent, 40), consequence.SafeText(a.Peer, 60), RestIdle, RestMax)
+}
 
 // SimilarAllowed reports whether "yes to similar" is offered: only for
 // writes that are not deletes and have no finding at or above high.
@@ -305,9 +326,25 @@ func RenderBatch(asks []*Ask) string {
 			line += "  [Helm's own record]"
 		}
 		b.WriteString(line + "\n")
+		// What a one-line title hides (R2-M5): the changed fields and the
+		// facts that reach past the container.
+		if n := len(a.Changes); n > 0 {
+			for i, ch := range a.Changes {
+				if i == 3 {
+					fmt.Fprintf(&b, "          … %d more changed fields\n", n-3)
+					break
+				}
+				fmt.Fprintf(&b, "          %s\n", ch.String())
+			}
+		}
+		for _, f := range Facts(simAfter(a)) {
+			if strings.HasPrefix(f, "⚠") {
+				fmt.Fprintf(&b, "          %s\n", f)
+			}
+		}
 	}
 	if separate > 0 {
-		fmt.Fprintf(&b, "  %d of them have a high or critical finding: they are asked one by one whatever you answer here.\n", separate)
+		fmt.Fprintf(&b, "  %d of them are not plain writes (%s, no deletes, no finding above info): they are asked one by one whatever you answer here.\n", separate, PlainKinds)
 	}
 	return b.String()
 }
@@ -320,7 +357,7 @@ func BatchKeys(asks []*Ask) string {
 			safe++
 		}
 	}
-	return fmt.Sprintf("  Approve? [y] yes to the %d without high findings, and the rest of this command  [n] no to all %d  [o] one by one", safe, len(asks))
+	return fmt.Sprintf("  %d requests. Approve? [y] yes to the %d plain ones, and the rest of this command  [n] no to all %d  [o] one by one", len(asks), safe, len(asks))
 }
 
 func simAfter(a *Ask) map[string]any {

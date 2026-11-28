@@ -6,46 +6,144 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
 
 	"golang.org/x/term"
 
+	"github.com/andronaft/kube-belay/internal/consequence"
 	"github.com/andronaft/kube-belay/internal/policy"
 	"github.com/andronaft/kube-belay/internal/textsafe"
 )
 
 // Console serialises output to the serve terminal, so request lines do not
-// tear the approval prompt apart. Everything it prints through Printf is
-// sanitised (textsafe.Lines): text from the cluster or the agent reaches the
-// terminal only with its control, bidi and zero-width characters made
-// visible, whatever path it took to get here (H2 of the round-1 review).
+// tear the approval prompt apart. Everything it prints is sanitised
+// (textsafe): text from the cluster or the agent reaches the terminal only
+// with its control, bidi and invisible characters made visible, whatever
+// path it took to get here (H2 of the round-1 review). Printf makes each
+// string argument one line (textsafe.Visible) before formatting, so only
+// kube-belay's own format string can start a new line (R2-H4 of the
+// round-2 review).
+//
+// While a person answers a prompt the console is held: lines about other
+// requests wait and are printed after the answer, so the last lines above
+// "Approve?" are always the box of the request it answers (R2-M1).
 type Console struct {
-	mu     sync.Mutex
-	out    io.Writer
-	raw    bool
-	prompt string
+	mu      sync.Mutex
+	out     io.Writer
+	raw     bool
+	prompt  string
+	held    bool
+	waiting []string
+	dropped int
 }
+
+// MaxWaitingLines is how many lines a held console keeps for after the
+// answer; the rest are counted (the log has every request).
+const MaxWaitingLines = 200
 
 // NewConsole writes to out.
 func NewConsole(out io.Writer) *Console { return &Console{out: out} }
 
-// Printf prints one or more lines above the prompt.
-func (c *Console) Printf(format string, args ...any) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	s := textsafe.Lines(fmt.Sprintf(format, args...), false)
+// visibleArgs turns every string-like argument into one visible line.
+func visibleArgs(args []any) []any {
+	out := make([]any, len(args))
+	for i, a := range args {
+		switch v := a.(type) {
+		case error:
+			out[i] = textsafe.Visible(v.Error())
+		case fmt.Stringer:
+			out[i] = textsafe.Visible(v.String())
+		default:
+			if rv := reflect.ValueOf(a); rv.IsValid() && rv.Kind() == reflect.String {
+				out[i] = textsafe.Visible(rv.String())
+			} else {
+				out[i] = a
+			}
+		}
+	}
+	return out
+}
+
+func format(f string, args []any) string {
+	s := textsafe.Lines(fmt.Sprintf(f, visibleArgs(args)...), false)
 	if !strings.HasSuffix(s, "\n") {
 		s += "\n"
 	}
+	return s
+}
+
+// Printf prints one line (more only where the format string has newlines).
+// While the console is held, it waits until Release.
+func (c *Console) Printf(f string, args ...any) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	s := format(f, args)
+	if c.held {
+		if len(c.waiting) >= MaxWaitingLines {
+			c.dropped++
+			return
+		}
+		c.waiting = append(c.waiting, s)
+		return
+	}
+	c.emit(s)
+}
+
+// Now prints a line at once, even while the console is held: the answer to
+// the request on screen, or news about it. The prompt is drawn again under
+// it.
+func (c *Console) Now(f string, args ...any) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.emit(format(f, args))
+}
+
+// Block prints multi-line text kube-belay built itself (an approval box) at
+// once; each line is sanitised, newlines are kept.
+func (c *Console) Block(s string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	s = textsafe.Lines(s, false)
+	if !strings.HasSuffix(s, "\n") {
+		s += "\n"
+	}
+	c.emit(s)
+}
+
+// emit writes s; with a prompt on screen it goes on a new line and the
+// prompt is drawn again below it (once: nothing is redrawn above).
+func (c *Console) emit(s string) {
 	if c.prompt != "" {
-		fmt.Fprint(c.out, "\r\033[K")
+		c.write("\n")
 	}
 	c.write(s)
 	if c.prompt != "" {
 		c.write(c.prompt)
 	}
+}
+
+// Hold makes Printf wait until Release.
+func (c *Console) Hold() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.held = true
+}
+
+// Release prints what waited while the console was held.
+func (c *Console) Release() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.held = false
+	for _, s := range c.waiting {
+		c.emit(s)
+	}
+	if c.dropped > 0 {
+		c.emit(fmt.Sprintf("  (and %d more lines while you answered; `kube-belay log` has every request)\n", c.dropped))
+	}
+	c.waiting, c.dropped = nil, 0
 }
 
 // Bell rings the terminal bell.
@@ -104,6 +202,15 @@ func (t *TTY) Close() {
 	}
 }
 
+// inputState is what waitInput saw.
+type inputState int
+
+const (
+	inputReady   inputState = iota // a key can be read
+	inputStopped                   // the ask was withdrawn
+	inputNews                      // news about the ask on screen
+)
+
 // errCancelled is returned when the ask on screen is withdrawn.
 var errCancelled = errors.New("the agent stopped waiting")
 
@@ -114,46 +221,52 @@ func (t *TTY) Run(ctx context.Context, q *Queue) error {
 		if err != nil {
 			return err
 		}
-		if batch := q.Batch(a); len(batch) > 1 && anyRestCovered(batch) {
-			done, err := t.askBatch(q, batch)
-			if err != nil {
-				return err
-			}
-			if done {
-				continue
-			}
-		}
-		v, err := t.ask(a)
-		if errors.Is(err, errCancelled) {
-			t.Console.Printf("  → CLOSED %s: the agent stopped waiting (its command was cancelled or timed out). Nothing was sent.", a.ID)
-			continue
-		}
-		if err != nil {
+		t.Console.Hold()
+		stop, err := t.answer(q, a)
+		t.Console.Release()
+		if err != nil || stop {
 			return err
 		}
-		q.Answer(a, v)
-		c := t.Console
-		switch {
-		case v.By != "":
-			c.Printf("  → REJECTED %s: %s", a.ID, v.Note)
-		case v.Action == policy.Allow && v.Rest:
-			c.Printf("  → APPROVED %s by you, and the rest of this command (from %s)", a.ID, a.Peer)
-		case v.Action == policy.Allow && v.Similar:
-			c.Printf("  → APPROVED %s by you, and for 10 minutes: %s", a.ID, SimilarScope(a))
-		case v.Action == policy.Allow:
-			c.Printf("  → APPROVED %s by you", a.ID)
-		case v.Note != "":
-			c.Printf("  → REJECTED %s by you: %q", a.ID, v.Note)
-		default:
-			c.Printf("  → REJECTED %s by you", a.ID)
-		}
-		if a.Detached() && v.Action == policy.Allow {
-			c.Printf("    The agent stopped waiting before you answered. Your yes is kept for 15 minutes: the exact same request goes through once, if it still does the same.")
-		}
-		if v.By != "" {
-			return nil
+	}
+}
+
+// answer shows one ask (or the batch it belongs to) and records the
+// answer. stop is set when kube-belay is being stopped.
+func (t *TTY) answer(q *Queue, a *Ask) (stop bool, err error) {
+	c := t.Console
+	if batch := q.Batch(a); len(batch) > 1 && anyRestCovered(batch) {
+		done, err := t.askBatch(q, batch)
+		if err != nil || done {
+			return false, err
 		}
 	}
+	v, err := t.ask(a)
+	if errors.Is(err, errCancelled) {
+		c.Now("  → CLOSED %s: the agent stopped waiting (its command was cancelled or timed out). Nothing was sent.", a.ID)
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	q.Answer(a, v)
+	switch {
+	case v.By != "":
+		c.Now("  → REJECTED %s: %s", a.ID, v.Note)
+	case v.Action == policy.Allow && v.Rest:
+		c.Now("  → APPROVED %s by you, and the rest of this command: %s", a.ID, RestScope(a))
+	case v.Action == policy.Allow && v.Similar:
+		c.Now("  → APPROVED %s by you, and for 10 minutes: %s", a.ID, SimilarScope(a))
+	case v.Action == policy.Allow:
+		c.Now("  → APPROVED %s by you", a.ID)
+	case v.Note != "":
+		c.Now("  → REJECTED %s by you: %q", a.ID, v.Note)
+	default:
+		c.Now("  → REJECTED %s by you", a.ID)
+	}
+	if a.Detached() && v.Action == policy.Allow {
+		c.Now("    The agent stopped waiting before you answered. Your yes is kept for 15 minutes: the exact same request goes through once, if it still does the same.")
+	}
+	return v.By != "", nil
 }
 
 // askBatch shows several waiting writes from one client as one review.
@@ -164,8 +277,8 @@ func (t *TTY) askBatch(q *Queue, batch []*Ask) (bool, error) {
 		c.Bell()
 	}
 	for {
-		c.Printf("%s", RenderBatch(batch))
-		key, err := t.key(BatchKeys(batch)+" ", batch[0].Done())
+		c.Block(RenderBatch(batch))
+		key, err := t.key(BatchKeys(batch)+" ", batch[0].Done(), nil)
 		if errors.Is(err, errCancelled) {
 			return false, nil
 		}
@@ -179,16 +292,17 @@ func (t *TTY) askBatch(q *Queue, batch []*Ask) (bool, error) {
 			for _, a := range batch {
 				if RestCovers(a.Req, a.Findings) {
 					q.Answer(a, Verdict{Action: policy.Allow, Rest: true, At: now})
+					c.Now("  → APPROVED %s by you: %s %s", a.ID, a.Req.Action(), consequence.SafeText(a.Req.Target(), 100))
 					n++
 				}
 			}
-			c.Printf("  → APPROVED %d of %d by you, and the rest of this command; the others are asked one by one", n, len(batch))
+			c.Now("  → APPROVED %d of %d by you, and the rest of this command: %s; the others are asked one by one", n, len(batch), RestScope(batch[0]))
 			return true, nil
 		case 'n', 'N':
 			for _, a := range batch {
 				q.Answer(a, Verdict{Action: policy.Deny, At: now})
 			}
-			c.Printf("  → REJECTED all %d by you", len(batch))
+			c.Now("  → REJECTED all %d by you", len(batch))
 			return true, nil
 		case 'o', 'O':
 			return false, nil
@@ -213,8 +327,8 @@ func (t *TTY) ask(a *Ask) (Verdict, error) {
 	}
 	full := false
 	for {
-		c.Printf("%s", Render(a, full))
-		key, err := t.key(Keys(a)+" ", a.Done())
+		c.Block(Render(a, full))
+		key, err := t.key(Keys(a)+" ", a.Done(), a.nudge)
 		if err != nil {
 			return Verdict{Action: policy.Deny}, err
 		}
@@ -226,7 +340,7 @@ func (t *TTY) ask(a *Ask) (Verdict, error) {
 					return Verdict{Action: policy.Deny}, err
 				}
 				if word != "yes" {
-					c.Printf("  (not approved: you typed %q)", word)
+					c.Now("  (not approved: you typed %q)", word)
 					continue
 				}
 			}
@@ -265,7 +379,9 @@ func (t *TTY) settle() {
 	flushInput(int(t.In.Fd()))
 }
 
-func (t *TTY) key(prompt string, cancel <-chan struct{}) (byte, error) {
+// key reads one key. nudge (may be nil) says the request on screen stopped
+// waiting: that is said once, under the prompt.
+func (t *TTY) key(prompt string, cancel <-chan struct{}, nudge <-chan string) (byte, error) {
 	fd := int(t.In.Fd())
 	old, err := term.MakeRaw(fd)
 	if err != nil {
@@ -276,11 +392,23 @@ func (t *TTY) key(prompt string, cancel <-chan struct{}) (byte, error) {
 	t.mu.Unlock()
 	t.Console.setPrompt(prompt, true)
 	t.settle()
-	if !waitInput(fd, cancel) {
-		t.Console.setPrompt("", false)
-		t.Close()
-		t.Console.Printf("")
-		return 0, errCancelled
+	for {
+		in := waitInput(fd, cancel, nudge)
+		if in == inputNews {
+			select {
+			case news := <-nudge:
+				t.Console.Now("%s", news)
+			default:
+			}
+			continue
+		}
+		if in == inputStopped {
+			t.Console.setPrompt("", false)
+			t.Close()
+			t.Console.Now("")
+			return 0, errCancelled
+		}
+		break
 	}
 	// Read straight from the terminal, without a buffer: the second byte of
 	// a double tap must not wait in user space for the next prompt.
@@ -294,7 +422,7 @@ func (t *TTY) key(prompt string, cancel <-chan struct{}) (byte, error) {
 	if n == 0 {
 		return 0, io.EOF
 	}
-	t.Console.Printf("%c", printable(buf[0]))
+	t.Console.Now("%c", printable(buf[0]))
 	return buf[0], nil
 }
 
@@ -315,7 +443,7 @@ func (t *TTY) line(prompt string, cancel <-chan struct{}) (string, error) {
 	var sb strings.Builder
 	b := make([]byte, 1)
 	for {
-		if !waitInput(int(t.In.Fd()), cancel) {
+		if waitInput(int(t.In.Fd()), cancel, nil) == inputStopped {
 			fmt.Fprintln(t.Console.out)
 			return "", errCancelled
 		}

@@ -148,8 +148,8 @@ func TestSimilarScope(t *testing.T) {
 	a := ask("#5")
 	a.Req = classify.Classify(httptest.NewRequest("PATCH", "/apis/apps/v1/namespaces/shop/deployments/web", nil), []byte("{}"))
 	a.Target = policy.Target{Context: "kind-dev"}
-	if !SimilarAllowed(a) || !strings.Contains(Keys(a), "patch apps/deployments in shop") {
-		t.Fatalf("plain patch: %v %s", SimilarAllowed(a), Keys(a))
+	if !SimilarAllowed(a) || !strings.Contains(strings.Join(KeyHelp(a), "\n"), "patch apps/deployments in shop") || !strings.Contains(Keys(a), "[a] yes to similar") {
+		t.Fatalf("plain patch: %v %s %q", SimilarAllowed(a), Keys(a), KeyHelp(a))
 	}
 	a.Findings = []consequence.Finding{{ID: "KB114", Severity: consequence.High}}
 	if SimilarAllowed(a) {
@@ -172,11 +172,16 @@ func TestReattach(t *testing.T) {
 	a := NewAsk("#1")
 	a.Fingerprint = "fp"
 	q.Submit(a)
-	if _, ok := q.Reattach("fp"); ok {
+	a.Reviewed = "rev"
+	if _, ok := q.Reattach("fp", "rev"); ok {
 		t.Fatal("joined an ask whose request still waits")
 	}
 	q.Detach(a)
-	b, ok := q.Reattach("fp")
+	// R2-H2: a retry whose dry run shows something else does not join.
+	if old, ok := q.Reattach("fp", "other"); ok || old != a {
+		t.Fatalf("joined although the dry run differs: %v %v", ok, old)
+	}
+	b, ok := q.Reattach("fp", "rev")
 	if !ok || b != a || a.Detached() {
 		t.Fatal("not joined")
 	}

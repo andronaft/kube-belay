@@ -106,7 +106,7 @@ func TestBatchReview(t *testing.T) {
 	if i, j := strings.Index(out, "#2"), strings.Index(out, "#1"); i < 0 || j < 0 || i > j {
 		t.Fatalf("dangerous first:\n%s", out)
 	}
-	if !strings.Contains(out, "1 of them have a high or critical finding") || !strings.Contains(BatchKeys(batch), "yes to the 2 without high findings") {
+	if !strings.Contains(out, "1 of them are not plain writes") || !strings.Contains(BatchKeys(batch), "yes to the 2 plain ones") {
 		t.Fatalf("%s\n%s", out, BatchKeys(batch))
 	}
 	_ = b

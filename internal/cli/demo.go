@@ -48,7 +48,7 @@ func (s *scripted) Run(ctx context.Context, q *approve.Queue) error {
 		if err != nil {
 			return err
 		}
-		s.c.Printf("%s", approve.Render(a, false))
+		s.c.Block(approve.Render(a, false))
 		v := approve.Verdict{Action: policy.Deny, Note: "no scripted answer left"}
 	lines:
 		for len(s.lines) > 0 {
@@ -73,7 +73,7 @@ func (s *scripted) Run(ctx context.Context, q *approve.Queue) error {
 			}
 			break lines
 		}
-		s.c.Printf("%s  [scripted answer: %s %s]", approve.Keys(a), v.Action, v.Note)
+		s.c.Block(fmt.Sprintf("%s  [scripted answer: %s %s]", approve.Keys(a), v.Action, v.Note))
 		q.Answer(a, v)
 	}
 }
