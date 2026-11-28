@@ -37,6 +37,9 @@ func Policy(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	path := fs.Arg(0)
+	if path == "" && policy.LocalIgnored("") {
+		path = "belay.yaml" // checking a file is safe; serve needs --policy to use it
+	}
 	if path == "" {
 		var err error
 		if path, err = policy.Find(""); err != nil {
@@ -53,8 +56,16 @@ func Policy(args []string, stdout, stderr io.Writer) int {
 	d := p.Defaults
 	fmt.Fprintf(stdout, "defaults: read %s, sensitiveRead %s, write %s, connect %s, credential %s, impersonation %s, unknown %s\n",
 		d.Read, d.SensitiveRead, d.Write, d.Connect, d.Credential, d.Impersonation, d.Unknown)
+	fmt.Fprintf(stdout, "sha256: %s\n", p.SHA256)
 	for _, w := range p.Warnings() {
 		fmt.Fprintln(stdout, "warning:", w)
+	}
+	weaker := p.LetsThrough(policy.Target{})
+	if len(weaker) == 0 {
+		fmt.Fprintln(stdout, "nothing in it is weaker than the built-in defaults")
+	}
+	for _, w := range weaker {
+		fmt.Fprintln(stdout, "WEAKER THAN THE BUILT-IN DEFAULTS:", w)
 	}
 	return 0
 }

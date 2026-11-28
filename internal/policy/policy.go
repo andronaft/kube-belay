@@ -168,7 +168,7 @@ func (p *Policy) Decide(t Target, r *classify.Request, f Facts) Decision {
 	var best *Decision
 	for i := range p.Rules {
 		rule := &p.Rules[i]
-		if !rule.Match.matches(t, r) {
+		if !rule.Match.matches(t, r) || !rule.Match.namesMatch(r, rule.Action) {
 			continue
 		}
 		ok, unsure := rule.When.matches(f)
@@ -223,7 +223,30 @@ func (m Match) matches(t Target, r *classify.Request) bool {
 	}
 	return anyMatch(m.Contexts, t.Context) && anyMatch(m.Clusters, t.Cluster) && anyMatch(m.Namespaces, ns) &&
 		anyMatch(m.Resources, res...) && anyMatch(m.Verbs, r.Verb) && anyMatch(m.Classes, string(r.Class)) &&
-		anyMatch(m.Names, r.Name, r.CreateName) && anyMatch(m.UserAgents, r.UserAgent)
+		anyMatch(m.UserAgents, r.UserAgent)
+}
+
+// namesMatch tests `names`. A deletecollection has no name in its URL: it
+// is matched against every object its dry run would delete (R2-H5 of the
+// round-2 review: a field selector deleted an object a `names` deny rule
+// protects). A deny or ask rule matches when any of them matches, or when
+// kube-belay could not list them; an allow rule only when all of them do.
+func (m Match) namesMatch(r *classify.Request, action Action) bool {
+	if len(m.Names) == 0 {
+		return true
+	}
+	if r.Verb != "deletecollection" {
+		return anyMatch(m.Names, r.Name, r.CreateName)
+	}
+	if r.Targets == nil {
+		return action != Allow
+	}
+	for _, n := range r.Targets {
+		if anyMatch(m.Names, n) != (action == Allow) {
+			return action != Allow
+		}
+	}
+	return action == Allow && len(r.Targets) > 0
 }
 
 // anyMatch reports whether one of the patterns matches one of the values; an
@@ -376,8 +399,14 @@ func Default() *Policy {
 	return p
 }
 
-// Find returns the policy file to use: the flag, else ./belay.yaml, else
-// $XDG_CONFIG_HOME/kube-belay/belay.yaml (~/.config/...). "" means none.
+// Find returns the policy file to use: the flag, else
+// $XDG_CONFIG_HOME/kube-belay/belay.yaml (~/.config/...). "" means the
+// built-in defaults.
+//
+// ./belay.yaml is not read unless the flag names it: the folder serve is
+// started in is usually the agent's working folder, where the agent can
+// write a policy that lets everything through (R2-H3 of the round-2
+// review). LocalIgnored tells serve to say so.
 func Find(flag string) (string, error) {
 	if flag == BuiltInName {
 		return "", nil
@@ -388,16 +417,30 @@ func Find(flag string) (string, error) {
 		}
 		return flag, nil
 	}
-	candidates := []string{"belay.yaml"}
-	if dir := configDir(); dir != "" {
-		candidates = append(candidates, filepath.Join(dir, "kube-belay", "belay.yaml"))
-	}
-	for _, c := range candidates {
-		if _, err := os.Stat(c); err == nil {
-			return c, nil
+	if p := UserFile(); p != "" {
+		if _, err := os.Stat(p); err == nil {
+			return p, nil
 		}
 	}
 	return "", nil
+}
+
+// UserFile is $XDG_CONFIG_HOME/kube-belay/belay.yaml ("" without a home).
+func UserFile() string {
+	if dir := configDir(); dir != "" {
+		return filepath.Join(dir, "kube-belay", "belay.yaml")
+	}
+	return ""
+}
+
+// LocalIgnored reports whether ./belay.yaml exists but Find(flag) does not
+// use it.
+func LocalIgnored(flag string) bool {
+	if flag != "" {
+		return false
+	}
+	_, err := os.Stat("belay.yaml")
+	return err == nil
 }
 
 func configDir() string {

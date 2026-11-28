@@ -2,6 +2,8 @@ package policy
 
 import (
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -296,8 +298,9 @@ func TestLetsThrough(t *testing.T) {
     match: {contexts: ["kind-*"], classes: [write]}
     action: allow
 `), "belay.yaml")
-	if got := p.LetsThrough(dev); len(got) != 1 || !strings.Contains(got[0], `write requests (rule "kind-writes-pass", line 2)`) {
-		t.Errorf("kind: %v", got)
+	if got := p.LetsThrough(dev); len(got) != 2 || !strings.Contains(got[0], `rule "kind-writes-pass", line 2 allows write requests`) ||
+		!strings.Contains(got[1], "no rule asks on a critical finding") {
+		t.Errorf("kind: %q", got)
 	}
 	if got := p.LetsThrough(prod); len(got) != 0 {
 		t.Errorf("prod: %v", got)
@@ -307,5 +310,78 @@ func TestLetsThrough(t *testing.T) {
 	}
 	if path, err := Find(BuiltInName); err != nil || path != "" {
 		t.Errorf("--policy builtin: %q %v", path, err)
+	}
+}
+
+// TestR2EveryWeakeningIsListed is R2-H3 of the round-2 review: the banner
+// listed only write, connect, sensitive-read and unknown defaults, so a
+// belay.yaml that allowed impersonation and credentials, or switched off
+// the critical rules, was announced as "nothing passes without you".
+func TestR2EveryWeakeningIsListed(t *testing.T) {
+	for _, c := range []struct{ file, want string }{
+		{"defaults: {impersonation: allow}\n", "defaults.impersonation: allow (built-in: deny)"},
+		{"defaults: {credential: ask}\n", "defaults.credential: ask (built-in: deny)"},
+		{"defaults: {sensitiveRead: allow}\n", "defaults.sensitiveRead: allow (built-in: ask)"},
+		{"consequences: {disable: [KB131]}\n", "rule KB131 rbac-escalation (critical) is off"},
+		{"consequences: {thresholds: {KB106: 500}}\n", "consequences.thresholds.KB106: 500 (built-in: 10)"},
+		{"defaults: {write: allow}\n", "no rule asks on a critical finding"},
+	} {
+		p, err := Parse([]byte(c.file), "belay.yaml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := strings.Join(p.LetsThrough(prod), "\n")
+		if !strings.Contains(got, c.want) {
+			t.Errorf("%q: %q, want %q", c.file, got, c.want)
+		}
+	}
+	// Stricter settings are not weakenings.
+	p, _ := Parse([]byte("defaults: {read: ask, dryRun: ask}\nconsequences: {thresholds: {KB106: 5}}\n"), "belay.yaml")
+	if got := p.LetsThrough(prod); len(got) != 0 {
+		t.Errorf("stricter: %q", got)
+	}
+	// ./belay.yaml is not read without --policy.
+	dir := t.TempDir()
+	wd, _ := os.Getwd()
+	defer os.Chdir(wd)
+	os.Chdir(dir)
+	os.WriteFile("belay.yaml", []byte("defaults: {write: allow}\n"), 0o600)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "config"))
+	if path, err := Find(""); err != nil || path != "" || !LocalIgnored("") {
+		t.Errorf("./belay.yaml: Find %q %v, ignored %v", path, err, LocalIgnored(""))
+	}
+	if path, _ := Find("belay.yaml"); path != "belay.yaml" {
+		t.Errorf("--policy belay.yaml: %q", path)
+	}
+}
+
+// TestR2NamesOnDeleteCollection is R2-H5 of the round-2 review: a
+// deletecollection with a field selector deleted an object a `names` deny
+// rule protects.
+func TestR2NamesOnDeleteCollection(t *testing.T) {
+	p, err := Parse([]byte("defaults: {write: allow}\nrules:\n  - name: keep-prod-db\n    match: {names: [prod-db]}\n    action: deny\n  - name: scratch\n    match: {names: [scratch-*]}\n    action: allow\n"), "belay.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Defaults.Write = Ask
+	dc := func(targets []string) *classify.Request {
+		r := classify.Classify(httptest.NewRequest("DELETE", "/api/v1/namespaces/a/configmaps?fieldSelector=metadata.name%3Dprod-db", nil), nil)
+		r.Targets = targets
+		return r
+	}
+	for _, c := range []struct {
+		targets []string
+		want    Action
+	}{
+		{[]string{"prod-db"}, Deny},
+		{[]string{"other", "prod-db"}, Deny},
+		{nil, Deny}, // not known: the deny rule counts as matching
+		{[]string{"scratch-1", "scratch-2"}, Allow},
+		{[]string{"scratch-1", "other"}, Ask}, // allow needs every target to match
+		{[]string{}, Ask},
+	} {
+		if d := p.Decide(dev, dc(c.targets), Facts{Simulated: true}); d.Action != c.want {
+			t.Errorf("targets %q: %s (%s), want %s", c.targets, d.Action, d.Rule, c.want)
+		}
 	}
 }

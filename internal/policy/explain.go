@@ -7,28 +7,55 @@ import (
 	"strings"
 
 	"github.com/andronaft/kube-belay/internal/classify"
+	"github.com/andronaft/kube-belay/internal/consequence"
 )
 
 // BuiltInName is the --policy value that asks for the built-in defaults,
 // whatever belay.yaml files exist.
 const BuiltInName = "builtin"
 
-// LetsThrough lists, for one context, what goes to the cluster without a
-// person: the class defaults that allow and the rules that allow, in plain
-// words. `serve` prints it at start, so a policy file found by accident
-// (an example belay.yaml in the current folder) cannot pass writes
-// unnoticed.
+// LetsThrough lists, for one context, every setting that is weaker than
+// the built-in defaults, in plain words: class defaults that ask or allow
+// where the built-in asks or denies (impersonation and credentials
+// included), switched-off consequence rules, raised thresholds, rules that
+// allow, and a missing critical-findings rule where something is allowed.
+// An empty Target lists the rules of every context. `serve` prints it at
+// start, so a policy file the agent wrote (or an
+// example found by accident) cannot weaken kube-belay unnoticed (R2-H3 of
+// the round-2 review: impersonation, credential and disabled rules were
+// not listed, and the banner said nothing passes without you).
 func (p *Policy) LetsThrough(t Target) []string {
 	var out []string
-	for _, c := range []classify.Class{classify.Write, classify.Connect, classify.SensitiveRead, classify.Unknown} {
-		if p.Defaults.For(c) == Allow {
-			out = append(out, fmt.Sprintf("every %s request no rule catches (defaults.%s: allow)", c, defaultKey(c)))
+	builtin := Default()
+	allows := false
+	for _, c := range classify.Classes {
+		have, want := p.Defaults.For(c), builtin.Defaults.For(c)
+		if have.rank() >= want.rank() {
+			continue
+		}
+		if have == Allow {
+			allows = true
+		}
+		out = append(out, fmt.Sprintf("defaults.%s: %s (built-in: %s): %s", defaultKey(c), have, want, weakerDefault(c, have)))
+	}
+	for _, id := range p.Consequences.Disable {
+		name := id
+		if r, ok := consequence.Lookup(id); ok {
+			name = fmt.Sprintf("%s %s (%s)", id, r.Name, r.Severity)
+		}
+		out = append(out, fmt.Sprintf("consequences.disable: rule %s is off: what it finds counts as no risk, also for [a], [r] and a batch yes", name))
+	}
+	for id, v := range p.Consequences.Thresholds {
+		if def := map[string]int{"KB106": 10, "KB114": 50}[id]; v > def {
+			out = append(out, fmt.Sprintf("consequences.thresholds.%s: %d (built-in: %d)", id, v, def))
 		}
 	}
 	for _, r := range p.Rules {
-		if r.Action != Allow || !anyMatch(r.Match.Contexts, t.Context) || !anyMatch(r.Match.Clusters, t.Cluster) {
+		every := t == Target{} // policy check: every context
+		if r.Action != Allow || !every && (!anyMatch(r.Match.Contexts, t.Context) || !anyMatch(r.Match.Clusters, t.Cluster)) {
 			continue
 		}
+		allows = true
 		what := describeMatch(r.Match)
 		if r.When != nil {
 			what += " when " + describeWhen(r.When)
@@ -37,9 +64,50 @@ func (p *Policy) LetsThrough(t Target) []string {
 		if r.Line > 0 {
 			loc = fmt.Sprintf(", line %d", r.Line)
 		}
-		out = append(out, fmt.Sprintf("%s (rule %q%s)", what, r.Name, loc))
+		out = append(out, fmt.Sprintf("rule %q%s allows %s", r.Name, loc, what))
+	}
+	if allows && !p.asksOnCritical() {
+		out = append(out, "no rule asks on a critical finding (the built-in critical-findings-ask is not in this file): what a rule or default lets through passes even with one")
 	}
 	return out
+}
+
+// asksOnCritical reports whether a rule asks or denies on every critical
+// finding.
+func (p *Policy) asksOnCritical() bool {
+	for _, r := range p.Rules {
+		if r.Action != Allow && r.When != nil && r.When.SeverityAtLeast != "" && consequence.Severity(r.When.SeverityAtLeast).Rank() <= consequence.Critical.Rank() &&
+			len(r.When.Findings) == 0 && r.When.Deletes == nil && r.When.Pods == nil && r.Match.empty() {
+			return true
+		}
+	}
+	return false
+}
+
+func (m Match) empty() bool {
+	return len(m.Contexts)+len(m.Clusters)+len(m.Namespaces)+len(m.Resources)+len(m.Verbs)+len(m.Classes)+len(m.Names)+len(m.UserAgents) == 0
+}
+
+func weakerDefault(c classify.Class, a Action) string {
+	pass := "they pass without you"
+	if a == Ask {
+		pass = "they are asked instead of refused"
+	}
+	switch c {
+	case classify.Write:
+		return "writes no rule catches: " + pass
+	case classify.SensitiveRead:
+		return "Secret reads with their values: " + pass
+	case classify.Connect:
+		return "exec, attach, port-forward and proxy: " + pass
+	case classify.Credential:
+		return "minting tokens and approving certificates (a way out of kube-belay altogether): " + pass
+	case classify.Impersonation:
+		return "requests that act as another user or group (system:masters too), not dry-run: " + pass
+	case classify.Unknown:
+		return "requests kube-belay cannot read: " + pass
+	}
+	return pass
 }
 
 func defaultKey(c classify.Class) string {

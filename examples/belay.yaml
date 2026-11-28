@@ -1,7 +1,9 @@
 # belay.yaml: an example policy for kube-belay.
 #
-# kube-belay looks for ./belay.yaml, then ~/.config/kube-belay/belay.yaml,
-# then uses its built-in defaults (`kube-belay policy check --print-default`).
+# kube-belay reads --policy <file>, else ~/.config/kube-belay/belay.yaml,
+# else its built-in defaults (`kube-belay policy check --print-default`).
+# A ./belay.yaml in the current folder is used only with --policy ./belay.yaml:
+# that folder is usually the agent's, and the agent can write there.
 # Check a file with `kube-belay policy check belay.yaml`.
 #
 # How rules work:
