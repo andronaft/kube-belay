@@ -123,7 +123,8 @@ func TestR3ClusterWarningsCannotSpeakAsKubeBelay(t *testing.T) {
 	}
 }
 
-// R3-L3: many asks in a minute: the box offers [p], the 403 says to stop;
+// R3-L3: many asks in a minute: the box offers [p] (the 403 no longer adds
+// the count, wave 1);
 // [p] refuses what would ask for 5 minutes, without asking.
 func TestR3PromptFlood(t *testing.T) {
 	h := newHarness(t, "", 5*time.Second)
@@ -136,10 +137,12 @@ func TestR3PromptFlood(t *testing.T) {
 		h.q.Answer(last, approve.Verdict{Action: policy.Deny})
 		r = wait(t, ch)
 	}
-	if last.Flood != approve.FloodAsks+1 || !strings.Contains(approve.Keys(last), "[p]") || !strings.Contains(approve.Render(last, false), "has asked you 11 times in the last minute") {
+	if last.Flood != approve.FloodAsks+1 || !strings.Contains(approve.Keys(last), "[p]") || !strings.Contains(approve.Render(last, false), "You have been asked 11 times in the last minute") {
 		t.Errorf("flood %d, keys %q", last.Flood, approve.Keys(last))
 	}
-	if !strings.Contains(r.body, "You have asked your user 11 times in the last minute. Stop") {
+	// Wave 1: the count is not added to the agent's text ("Stop sending
+	// requests" on ordinary Helm work); the refusal is the plain one.
+	if strings.Contains(r.body, "times in the last minute") || strings.Contains(r.body, "Stop sending requests") || !strings.Contains(r.body, "said no to request") {
 		t.Errorf("%s", r.body)
 	}
 	ch := h.async("PATCH", cmPath, `{"data":{"k":"again"}}`)
