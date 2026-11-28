@@ -11,15 +11,15 @@ passed on the stated setup; "not proven" means there is no run that shows it, wh
 | Fake upstream | `internal/proxy` tests: the real proxy handler in front of a small in-memory API server over TLS (dry run, merge patch, upgrades) | anywhere | `make test` |
 | envtest | `test/envtest`: a real kube-apiserver and etcd **v1.34.1** from setup-envtest, kube-belay in front of it in the same process, driven by the real **kubectl v1.34.1** binary and by client-go **v0.37.0**. No kubelet, scheduler, controller-manager or garbage collector | macOS arm64 (this machine), and Linux in CI | `make e2e-envtest` (also part of `go test ./...`) |
 | Real binary on a pty | The `kube-belay serve` binary on a pseudo-terminal in front of `test/envcluster`, keys typed into the prompt, kubectl as the agent | macOS arm64, by hand on 28.11.2026; the driver script is not in the repository | — |
-| kind e2e | `test/e2e/run.sh`: kind, the demo namespace with a crashing postgres and a real PVC, the demo build with scripted answers, `demo/agent.sh` as the agent, then checks of the cluster and the log | GitHub Actions only: kind does not start on this Mac (Docker Desktop with a 2 GB VM and cgroup v1) | `make e2e-kind` |
+| kind e2e | `test/e2e/run.sh` (passed in [run 46110072921](https://github.com/andronaft/kube-belay/actions/runs/46110072921)): kind, the demo namespace with a crashing postgres and a real PVC, the demo build with scripted answers, `demo/agent.sh` as the agent, then checks of the cluster and the log | GitHub Actions only: kind does not start on this Mac (Docker Desktop with a 2 GB VM and cgroup v1) | `make e2e-kind` |
 
 ## Assumption register (design section 11)
 
 | ID | Assumption | Result | How |
 |---|---|---|---|
 | T1 | kubectl's default `--request-timeout` is 0, so kubectl waits while a request is held | **Proven for kubectl 1.34.1**: held requests waited 2 s and 20 s and kubectl did not give up | envtest `TestClientSideApply`, every held flow |
-| A1 | exec, attach and port-forward upgrades pass through | **In part.** Proven: the upgrade request is classified before the upgrade, asked with the command or ports, and the approved request goes upstream on the HTTP/1.1 upgrade transport (envtest `TestExecAndPortForwardAreAsked`: the API server answered `pod p does not have a host assigned`); a 101 response and bytes in both directions are spliced (fake upstream `TestUpgradeIsAskedThenSpliced`). kubectl 1.34 tries WebSocket (GET) and falls back to SPDY (POST) on the same URL: seen in envtest, and one yes now covers that retry for 30 s. **Not proven here**: a working shell or tunnel to a real container. The kind job checks `exec deploy/web -- nginx -v` and an HTTP 200 through `port-forward`; see "CI" below for its result | |
-| A2 | watch and `logs -f` stream | **watch proven**: a client-go watch through kube-belay received the event 1.8 ms after the create; `kubectl get -w` printed a new object. **`logs -f` not proven here** (no kubelet); the kind job runs `kubectl logs -f` | envtest `TestReadsAndWatchStream` |
+| A1 | exec, attach and port-forward upgrades pass through | **exec and port-forward proven on kind** ([run 46110072921](https://github.com/andronaft/kube-belay/actions/runs/46110072921), see "CI"); attach not tested. Locally: Proven: the upgrade request is classified before the upgrade, asked with the command or ports, and the approved request goes upstream on the HTTP/1.1 upgrade transport (envtest `TestExecAndPortForwardAreAsked`: the API server answered `pod p does not have a host assigned`); a 101 response and bytes in both directions are spliced (fake upstream `TestUpgradeIsAskedThenSpliced`). kubectl 1.34 tries WebSocket (GET) and falls back to SPDY (POST) on the same URL: seen in envtest, and one yes now covers that retry for 30 s. A working shell and tunnel to real containers were proven only by the kind job | |
+| A2 | watch and `logs -f` stream | **watch proven**: a client-go watch through kube-belay received the event 1.8 ms after the create; `kubectl get -w` printed a new object. **`logs -f` in part**: on kind it opened and printed lines through kube-belay; new lines during the follow were not checked | envtest `TestReadsAndWatchStream` |
 | A3 | Replaying PATCH (merge, JSON, strategic, apply) and PUT/POST/DELETE with `dryRun=All` returns the object as it would be stored | **Proven for PATCH, PUT and POST**, and nothing was persisted. **For DELETE the assumption was wrong**, see "Bugs the tests found" | envtest `TestDryRunReplayAllWriteKinds`, `TestServerSideApply` |
 | A4 | A client-side `kubectl apply` retry sends a byte-identical PATCH, so a late approval matches it | **Proven** for kubectl 1.34.1: the retry's body had the same sha256, passed on the one-shot grant, and only one write reached the server | envtest `TestClientSideApply` |
 | A5 | kubectl sends `propagationPolicy` in the DELETE body; `delete -l` sends one DELETE per object | **Proven**: body `{"propagationPolicy":"Background"}`; `delete configmaps -l tier=cache` sent 3 single DELETEs, each held on its own | envtest `TestDeleteDeploymentBlastRadius`, `TestDeleteBySelectorIsOneRequestPerObject` |
@@ -104,4 +104,25 @@ The first kind run (28.11.2026, run 46109556637) failed its checks because `serv
 `./belay.yaml`, which lets writes through on `kind-*`; the demo now passes `--policy demo/policy.yaml`. That run still
 showed on a real cluster: `exec deploy/web -- nginx -v` through kube-belay printed `nginx version: nginx/1.27.5`; a
 `port-forward` through kube-belay answered `HTTP 200`; KB102 named the real local-path volume (reclaim policy
-Delete) and the PVC survived; `logs -f` streamed; postgres became Ready after the config fix.
+Delete) and the PVC survived; postgres became Ready after the config fix.
+
+**The second kind run passed** (28.11.2026, [run 46110072921](https://github.com/andronaft/kube-belay/actions/runs/46110072921),
+both jobs green: `unit + envtest` with envtest really running, `ok test/envtest 21.9s`, and `e2e on kind`). On kind with
+a real kubelet, controllers and the local-path provisioner, through kube-belay with kubectl 1.34.1, it proved:
+
+- `exec deploy/web -- nginx -v`: asked, approved, printed `nginx version: nginx/1.27.5` (A1 for exec, WebSocket path).
+- `port-forward svc/web 18080:80`: asked, approved, `curl` through the tunnel got `HTTP 200` (A1 for port-forward).
+- `logs -f`: opened through kube-belay and printed the last lines. No new line arrived during the 4-second follow, so
+  **live streaming of new log lines is still not proven** (A2 for `logs -f`: in part).
+- Deleting the PVC `data-postgres-0` on a real dynamically provisioned volume: KB102 named the volume and its reclaim
+  policy Delete, the scripted person rejected it, and the PVC was still there afterwards.
+- The approved `delete pod postgres-0`: the real StatefulSet controller recreated the pod, and with the fixed config
+  it became Ready (`condition met`).
+- The Secret read was asked and rejected; its value (plain or base64) never reached the agent.
+- `scale --replicas=0` (KB114) and `delete namespace shop` (KB101, KB102, KB104, KB106) were asked and rejected; the
+  replicas and the namespace stayed.
+- `kube-belay log verify`: 41 lines, chain intact; 27 requests logged.
+
+Still not proven on kind: a cascade delete carried out by the real garbage collector (every cascading delete in the
+demo is rejected, so the blast radius was compared with the real cluster's objects, not with what GC then removed);
+attach; Helm; exec credential plugins.
