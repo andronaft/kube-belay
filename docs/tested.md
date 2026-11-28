@@ -1,6 +1,6 @@
 # What is tested, and how
 
-Written for v0.1 on 28.11.2026, updated after the round-2 and round-3 reviews of the same day. Every claim below names the test that backs it. "Proven" means a test ran and
+Written for v0.1 on 28.11.2026, updated after the round-2, round-3 and round-4 reviews of the same day. Every claim below names the test that backs it. "Proven" means a test ran and
 passed on the stated setup; "not proven" means there is no run that shows it, whatever the code is designed to do.
 
 ## Test setups
@@ -27,7 +27,7 @@ passed on the stated setup; "not proven" means there is no run that shows it, wh
 | A6 | A dry-run deletecollection returns the list of items it would delete | **Proven**: a `ConfigMapList` with 3 items | envtest `TestDeleteCollectionDryRun` |
 | A7 | client-go retries 429 with `Retry-After` by itself, so a held request must not be answered with 429 | **Proven**: one 429 became 11 requests; a 403 stayed 1 request | `internal/proxy` `TestClientGoRetries429ButNot403` |
 | A8 | kubectl prints `Warning` response headers | **Proven**: `Warning: kube-belay: KB116 …` on an allowed write, and the findings above the error on a refused one | envtest `TestAllowedWriteShowsFindingsInKubectl`, `TestImmutableSelectorRefusedByDryRun` |
-| A9 | Helm 4's release Secret holds the whole manifest | Not tested: v0.1 does not decode release records. Since round 2 Helm's own record reads and writes pass under a release grant after the person's yes to the release's record read (genuine records only since round 3); they are not decoded or shown | envtest `TestR2HelmPromptCounts`, `TestR3HelmGrantReadsReleaseValues` |
+| A9 | Helm 4's release Secret holds the whole manifest | **Proven for Helm 4.3.1** since round 4: kube-belay decodes every record write (base64, gzip, JSON) and the record creates of `helm install`, `upgrade` and `rollback` of `helm create`'s chart listed its three objects and its test hook (KB154). Record reads, status-only rewrites and deletes pass under a release grant after the person's yes to the release's record read (genuine records only) | envtest `TestR2HelmPromptCounts`, `TestR4ForgedHelmRecordIsAsked`, `TestR3HelmGrantReadsReleaseValues`; `consequence` `TestR4HelmRecord` |
 | A10 | Exec credential plugins work inside the proxy process | Not tested (no EKS or OIDC cluster). It uses the same client-go code path as kubectl | — |
 | A11 | `k8s.io/apiserver`'s URL parser adds under 5 MB | Moot: kube-belay has its own parser (see the design's deviations) | — |
 | A12 | Claude Code's Bash tool times out after 2 minutes | Not tested here; the 100 s default comes from that assumption. Cursor and Codex not checked | — |
@@ -148,7 +148,7 @@ their fixes and were not run against the old code.
 
 | Id | Problem | On d057a6e | Now | Test(s) |
 |---|---|---|---|---|
-| R3-C1 | a yes to any write with a Helm annotation the agent wrote opened that release's records; a Secret labelled `owner=helm` came back in the record list with its values | probe failed (the record's values and db-creds' password were read) | fixed: the grant starts only from a yes to a read of the release's records; answers keep genuine records only (name, type `helm.sh/release.v1`, namespace); record writes covered only when genuine; the prompt says the records hold the chart's values, passwords included, names the records and the Secrets not passed on | envtest `TestR3HelmGrantReadsReleaseValues`; fake upstream `TestR2HelmReleaseGrant` (rewritten), `TestR3HelmGrantCoversGenuineRecordsOnly`; `approve` `TestR2HelmRelease` (rewritten); `TestR2HelmPromptCounts` still 10 / 9 |
+| R3-C1 | a yes to any write with a Helm annotation the agent wrote opened that release's records; a Secret labelled `owner=helm` came back in the record list with its values | probe failed (the record's values and db-creds' password were read) | fixed: the grant starts only from a yes to a read of the release's records; answers keep genuine records only (name, type `helm.sh/release.v1`, namespace); record writes covered only when genuine; the prompt says the records hold the chart's values, passwords included, names the records and the Secrets not passed on ; still open after round 3: record writes under the grant were not decoded, so a forged record passed (R4-C1, below) | envtest `TestR3HelmGrantReadsReleaseValues`; fake upstream `TestR2HelmReleaseGrant` (rewritten), `TestR3HelmGrantCoversGenuineRecordsOnly`; `approve` `TestR2HelmRelease` (rewritten); `TestR2HelmPromptCounts` still 10 / 9 |
 | R3-H1 | `get secrets -o yaml`, edit, `replace` erased the password; the box showed `(redacted) → (redacted)` | probe failed (stored password `""`) | fixed: every emptied Secret carries `kube-belay.dev/values-removed`, a write that carries it back is refused without asking; KB135 (high) says "ERASES the value of data.password (11 bytes → empty)"; the diff shows lengths | envtest `TestR3RedactedListRoundTripEmptiesSecret`; fake upstream `TestR3RedactedSecretIsMarkedAndNotWrittenBack`; `consequence` `TestR3SecretErase` |
 | R3-H2 | `[r]`'s "plain" kinds: LoadBalancer Service with externalIPs, externalIPs added, an HPA pinning to 1, a drain-blocking PDB, `aws-auth` and `coredns` in kube-system passed unseen | probes failed (all six) | fixed: `[r]`/batch cover only creates of new ConfigMaps, ServiceAccounts, Events and ClusterIP Services; nothing in kube-system, kube-public, kube-node-lease (also not `[a]`); KB117, KB119, KB120, KB121 | envtest `TestR3RestPlainKindsAreNotHarmless`, `TestR3RestCoversKubeSystemConfigMaps`; fake upstream `TestRestOfTheCommand` (rewritten); `approve` `TestBatchReview`, `TestBatchOnTheTerminal`; `consequence` `TestR3ExposurePDBAndHPA`, `TestR3ClusterConfigMaps` |
 | R3-M1 | `make try`'s etcd open on 127.0.0.1 with no credential; fd 3 held by bash and serve | probe printed the demo password | **documented, not fixable within envtest** (etcd's flags are envtest's); fd 3 opened only in the subshell that becomes serve, and serve closes it after reading | `make try` run by hand on 28.11.2026 after the fix: `lsof` showed fd 3 not open in bash and reused by the Go runtime in serve, and an etcd read without credentials still returned the demo Secret; README, try.md, `make try` output say so |
@@ -166,6 +166,29 @@ their fixes and were not run against the old code.
 
 Also in round 3, from the real-agent report: the Secret-read refusal and the Secret-list warnings say not to suggest
 disabling kube-belay (`message` `TestR3Texts`; not run with a real agent).
+
+## Round 4: the merge-gate review's findings and the tests that now cover them
+
+The round-4 review (28.11.2026, against `b6ffde7`) found 1 critical, 4 medium and 7 low problems, with probes
+(`envtest_r4_probe_test.go`, `proxy_r4_probe_test.go`). Every probe was run against `b6ffde7` first and failed there
+as the review said (all seven; the eighth, a check of the R3-H1 fix, passed). They are kept as regression tests
+(`test/envtest/r4_test.go`, `internal/proxy/r4_test.go`), rewritten to assert the fixed behaviour and renamed after
+it; the other `TestR4…` tests were written with their fixes and were not run against the old code.
+
+| Id | Problem | On b6ffde7 | Now | Test(s) |
+|---|---|---|---|---|
+| R4-C1 | under a release grant a forged release record (manifest with `configmap/victim`, a `pre-delete` hook) was stored unasked; the person's own `helm upgrade` then deleted `victim` and `helm uninstall` ran the hook | probe failed (HTTP 201, nobody asked; victim gone; hook ran) | fixed: every record write is decoded; the grant covers only a write that keeps everything but the status (`info`, hooks' `last_run`) and whose name, revision and labels agree with it; every other record write, and an unreadable one, gets KB154 (high) listing the objects and hooks and is asked on its own, without `[r]` or `[a]`. Texts say "this client's Helm", not "Helm's own". Prompts for install, upgrade, uninstall of `helm create`'s chart: 12 (11 with `[r]`), was 10 (9); `helm rollback`: 3. With the fix the probe's forged records are asked, refused, and the person's upgrade and uninstall leave `victim` and create no hook object | envtest `TestR4ForgedHelmRecordIsAsked`, `TestR2HelmPromptCounts` (now with rollback); fake upstream `TestR2HelmReleaseGrant`, `TestR3HelmGrantCoversGenuineRecordsOnly` (rewritten); `consequence` `TestR4HelmRecord` |
+| R4-M1 | a bootstrap token Secret (type `bootstrap.kubernetes.io/token` in kube-system) was an ordinary write | probe failed (asked as class `write`) | fixed: in kube-system, type `bootstrap.kubernetes.io/token` or a name `bootstrap-token-*` is class `credential`, denied by default. Reviewed: service-account and bootstrap tokens are the Secret types the cluster mints a credential from; Opaque, tls, dockerconfigjson, basic-auth and ssh-auth hold what the writer knows | envtest `TestR4BootstrapTokenSecretIsCredential` (also an Opaque `bootstrap-token-*`). No bootstrap-token authenticator ran |
+| R4-M2 | an EndpointSlice labelled for Service `web` with endpoint 203.0.113.7 had "no known risk" and offered `[a]`, `[r]` | probe failed | fixed: KB119 for EndpointSlices with `kubernetes.io/service-name`, Endpoints, Gateway API Gateways and routes (high, warn only for the controller's own slice with Pod references); `[a]` never covers these kinds | envtest `TestR4EndpointSliceHijackHasFinding`; `consequence` `TestR4EndpointsAndGateways`; `approve` `TestR4RestAndSimilarExclusions`. No kube-proxy ran |
+| R4-M3 | after `[r]` a new Service named `kubernetes` passed unseen | probe failed (201, nobody asked) | fixed: `[r]` and batch never cover a new Service `kubernetes` or `kube-dns`, ConfigMap `kube-root-ca.crt`, ServiceAccount `default`; a new Service `kubernetes` outside default (or `kube-dns` outside kube-system) is KB119. Not excluded: a new ClusterIP Service whose selector matches running pods (it moves no existing traffic, and checking would need a pod list per write) | envtest `TestR4RestSkipsServiceNamedKubernetes`; `consequence` `TestR4ServiceNamedKubernetes`; `approve` `TestR4RestAndSimilarExclusions`. No kubelet ran |
+| R4-M4 | claims: "Helm's own" records, B2/C9's account of a forged record, "token requests are refused" next to R4-M1, CHANGELOG "out-of-band detector could be silenced: fixed" | — | corrected in README, the prompt and HELM texts, threat model (A10, B2, B3, B9, C9, C12, new C13), CHANGELOG, here | `message` `TestR2PinnedTexts`, `approve` `TestR2HelmRelease` (texts) |
+| R4-L1 | out-of-band detector: a no-op write, then a quick delete around kube-belay, never reported | probe failed (fake upstream) | fixed for no-op writes: they keep the baseline. After a write that changes something the next read is still the new baseline (A10's remaining window) | fake upstream `TestR4OutOfBandNoopThenDelete` |
+| R4-L2 | `kube─belay:` in a webhook warning reached the agent as `kube-belay:` | probe failed | fixed: mapped to ASCII before defusing. A webhook's refusal of a dry run still reaches the agent unmarked (documented) | fake upstream `TestR4ClusterWarningBoxDrawingDash` |
+| R4-L3 | PDB `maxUnavailable: "00%"`, `minAvailable: "0100%"` had no KB117 | probe failed | fixed: the number is parsed. An integer `minAvailable` equal to the workload's replicas is still not judged | envtest `TestR4PDBSpellings`; `consequence` `TestR4Lows` |
+| R4-L4 | KB120 ignored HPA metric changes (CPU 80 % → 1000 % scales down) | from reading | fixed: a metric change is KB120, old and new named | `consequence` `TestR4Lows`. No HPA controller ran |
+| R4-L5 | `[p]` cannot be undone and the agent reads it as final | from reading | documented: the PAUSED line says it ends by itself, that only restarting serve ends it sooner, and that earlier grants still pass. No unpause key | — (text only) |
+| R4-L6 | a `~/.config` policy file with only deny rules is used silently; a rule's `message:` reached the agent in kube-belay's voice | from reading | fixed: the message is marked as the policy file's words and defused; the banner says the file was not named with `--policy` | `message` `TestR4PolicyMessageMarked`, fake upstream `TestDeniedByRule` (rewritten); the banner line is not driven by a test |
+| R4-L7 | KB135 named emptied annotations, not removed ones | probe log | fixed: "REMOVES annotation owner-note" | envtest `TestR4StrippedMarkRoundTripStillKB135`; `consequence` `TestR4Lows` |
 
 ## Round 1: the first run (part B) and its tests
 
@@ -233,12 +256,16 @@ pseudo-terminal by `test/drive-try.py` (in the repository): see [try.md](try.md)
 
 ## Not proven anywhere yet
 
-- Helm hooks through kube-belay (install, upgrade and uninstall of small charts are tested on envtest); a forged
-  release record under a grant steering a later `helm upgrade` (reasoned, not run).
-- A real cluster's controllers acting on what round 3 judges: the token controller filling a token Secret (R3-M3),
-  kube-proxy steering traffic to externalIPs (KB119), an HPA controller scaling down (KB120), a PDB blocking a drain
-  (KB117). The rules are tested on objects, not on their effects.
-- The round-3 texts, agent rules, Secret mark and `[p]` with a real agent; `[p]` on a real terminal.
+- Helm hooks of kind Job or Pod running through kube-belay (only the `helm create` chart's test hook was listed, and
+  the review's ConfigMap hook ran outside kube-belay); `helm rollback` and `helm test` with a forged record (the
+  record create is asked the same way; what Helm then does is from its documentation). That a release's objects
+  written one by one match the list in its record create's box is not checked.
+- A real cluster's controllers and authenticators acting on what rounds 3 and 4 judge: a kubelet (service env vars
+  from a Service named `kubernetes`, R4-M3), kube-proxy (EndpointSlice merging, R4-M2; externalIPs, KB119),
+  bootstrap-token authentication (R4-M1), the token controller filling a token Secret (R3-M3), an HPA controller
+  scaling down (KB120), a PDB blocking a drain (KB117). The rules are tested on objects, not on their effects.
+- A real AI agent on the round-3 or round-4 code (the last real-agent runs were on the round-2 code); the round-3 and
+  round-4 texts, agent rules, Secret mark and `[p]` with a real agent; `[p]` on a real terminal.
 - Linux `/proc/<pid>/fd` for the closed descriptor (reasoned; this Mac has no procfs; CI does not run `make try`).
 - `govulncheck` (not installed here).
 - Exec credential plugins (`aws eks get-token`, `gke-gcloud-auth-plugin`, `kubelogin`).

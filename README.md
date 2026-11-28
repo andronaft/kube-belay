@@ -38,9 +38,11 @@ what is proven and what is not is in [docs/tested.md](docs/tested.md).
 ## What passes without you
 
 With the built-in rules, reads pass, and the only writes that pass without you are ones whose dry run stores exactly
-the object that is already there, the agent's own dry runs, the writes you cover with `[r]` or `[a]`, and Helm's own
-release records after you approve the release's record read (all below). Secret values, exec, port-forward and every
-other write wait for you; token requests and impersonation are refused.
+the object that is already there, the agent's own dry runs, the writes you cover with `[r]` or `[a]`, and, after you
+approve a release's record read, that client's reads of the release's records and its record writes that change only
+a record's status (all below). Secret values, exec, port-forward and every other write wait for you, Helm record
+writes that change what a release manages or runs included; token requests (TokenRequest, certificate approval,
+service-account and bootstrap token Secrets) and impersonation are refused.
 
 ## Quick start in detail
 
@@ -173,7 +175,7 @@ and [CHANGELOG.md](CHANGELOG.md).
 
 | | |
 |---|---|
-| **Works** | `kube-belay serve` (proxy and approval prompt in the same terminal; `--observe`), `log`, `log verify`, `policy check`, `doctor`, `--version`; `make try`. 26 consequence rules (KB101–KB153). Policy file with strict decoding. Hash-chained JSONL log, one chain per session. |
+| **Works** | `kube-belay serve` (proxy and approval prompt in the same terminal; `--observe`), `log`, `log verify`, `policy check`, `doctor`, `--version`; `make try`. 27 consequence rules (KB101–KB154). Policy file with strict decoding. Hash-chained JSONL log, one chain per session. |
 | **Tested against a real API server** | With [envtest](https://book.kubebuilder.io/reference/envtest) (kube-apiserver and etcd v1.34.1) and the real `kubectl` v1.34.1 and client-go: get/list/watch streaming, client-side and server-side apply, patch (merge, JSON, strategic), replace, create, scale, delete, `delete -l`, deletecollection, namespace and CRD delete, Secret reads and Secret tables, impersonation, token requests, the hold / approve / reject / timeout / late-approval / changed-object paths, "the rest of this command", no-op writes, observe mode, a client that gives up, and `helm install` of a two-object chart with Helm 4.3.1 (on this machine; CI skips it when Helm is missing). Details in [docs/tested.md](docs/tested.md). |
 | **Tested on kind** | In CI ([run 46110072921](https://github.com/andronaft/kube-belay/actions/runs/46110072921) for v0.1, [run 46114868710](https://github.com/andronaft/kube-belay/actions/runs/46114868710) after the round-1 fixes; the same job runs on every pull request since, and its results are on those pull requests, not claimed here), with a real kubelet and controllers: `exec` printed the container's output, `port-forward` carried an HTTP 200, a rejected PVC delete left the data volume in place, an approved pod delete was recreated by the StatefulSet controller, the Secret value never reached the agent, the log chain verified. `logs -f` opened and printed, but new lines during the follow were not checked. |
 | **Not tested** | attach; a cascade delete carried out by the real garbage collector; Helm hooks (install, upgrade and uninstall of small charts are tested on envtest); aggregated API servers (only a fake one); cloud exec-credential plugins (`aws eks get-token`, `kubelogin`); Windows; the token controller, kube-proxy and an HPA controller acting on what KB119, KB120 and the token-Secret refusal judge. A real agent (Claude Code with Claude Haiku, 13 runs) went through the round-2 code after its fixes; the round-3 changes (Helm grant, `[r]` list, Secret mark, texts) have not been run with a real agent. |
@@ -219,10 +221,16 @@ agent ──kubectl / helm / client-go──▶ kube-belay on 127.0.0.1 (session
 - **Plain writes of one command, one answer**: `[r]` approves this write and up to 20 more **creates of new**
   ConfigMaps, ServiceAccounts, Events and ClusterIP Services without externalIPs in the same namespace from the same
   client connection, each with no finding above info, each printed in the serve terminal; it ends after 10 s without
-  a write or after 2 minutes. Everything else is asked on its own: changes to existing objects, deletes, every other
-  kind (pods and workloads, RBAC, Secrets, PVCs, Ingresses, HPAs, PDBs, custom resources), anything with a finding,
-  and **anything in `kube-system`, `kube-public` or `kube-node-lease`**, where `[r]`, `[a]` and a batch yes are not
-  offered at all. Before round 3 the list also held changes, LoadBalancer Services with externalIPs, HPAs, PDBs,
+  a write or after 2 minutes. Not names the cluster gives meaning to: a new Service `kubernetes` or `kube-dns`, a
+  ConfigMap `kube-root-ca.crt`, a ServiceAccount `default` are asked (before round 4 a Service `kubernetes` passed
+  under `[r]`; the kubelet gives its address to every new pod of the namespace as the API server's). A new ClusterIP
+  Service whose selector matches pods that already run is still covered: it adds an in-cluster name for those pods
+  and moves no existing traffic. Everything else is asked on its own: changes to existing objects, deletes, every other
+  kind (pods and workloads, RBAC, Secrets, PVCs, Ingresses, HPAs, PDBs, EndpointSlices, Endpoints, Gateway API objects,
+  custom resources), anything with a finding, and **anything in `kube-system`, `kube-public` or `kube-node-lease`**,
+  where `[r]`, `[a]` and a batch yes are not offered at all. `[a]` never covers RBAC, admission, CRDs, nodes,
+  namespaces, EndpointSlices, Endpoints or Gateway API objects.
+  Before round 3 the list also held changes, LoadBalancer Services with externalIPs, HPAs, PDBs,
   Ingresses and kube-system ConfigMaps such as `aws-auth`, and those passed unseen. Writes from one client that wait at
   the same time are shown as one list, the dangerous first, with their changed fields and ⚠ facts.
 - **Secret names are not Secret values**: `kubectl get secrets` asks for a table of names. kube-belay forwards it so
@@ -239,28 +247,39 @@ agent ──kubectl / helm / client-go──▶ kube-belay on 127.0.0.1 (session
   values: `kubectl get secrets -o yaml | kubectl replace -f -` did exactly that before round 3), and the agent is told
   to patch only the fields it means. Any write that empties, shortens or removes a stored Secret value is the high
   finding KB135 ("this write ERASES the value of data.password (11 bytes → empty)"), and the diff shows lengths, never
-  values. Helm's own release records (`sh.helm.release.v1.*`) are labelled as Helm's bookkeeping in the prompt.
+  values. Helm release records (`sh.helm.release.v1.*`) are labelled as Helm bookkeeping in the prompt.
 - **One review per Helm command**: Helm keeps its release records as Secrets (`sh.helm.release.v1.<release>.v<N>`,
   type `helm.sh/release.v1`) and reads and writes them around every install, upgrade and uninstall. Helm's first
   request of each command is a read of the release's records; its prompt says that **Helm release records contain the
   chart's values, which may include passwords, and that the agent's Helm will read them**, and names the records and
-  any other Secret the list would select. After your yes, Helm's record reads and writes for that release and namespace
-  from the same connection pass, each printed as one `HELM` line, until the connection is quiet for 30 s (10 minutes at
-  most). Only genuine records (the name, the type, the namespace) reach Helm with their values: any other Secret is
-  removed from the answer, and a record write is covered only when it stores a genuine record. The grant starts from
-  nothing else: not from a chart object's annotation, a label, or the User-Agent (before round 3 a yes to a ConfigMap
-  the agent had annotated with a release opened that release's records, and a Secret labelled `owner=helm` came back
-  with its values). Under the grant a written record is trusted as Helm's: a forged newest record could change what
-  your next `helm upgrade` or `rollback` treats as the current release. `helm install`, `upgrade` and `uninstall` of
-  `helm create`'s chart (ServiceAccount, Service, Deployment) asked 21 times in round 1; 10 now (9 with `[r]`): each
-  command's first record read, the objects, and every delete.
+  any other Secret the list would select. After your yes, that connection's record reads for that release and
+  namespace pass, and so do its record writes that **change only a record's status** (Helm's pending → deployed,
+  deployed → superseded, uninstalling) and its record deletes, each printed as one `HELM` line, until the connection
+  is quiet for 30 s (10 minutes at most). "That connection" is whatever client sends on it: kube-belay cannot tell
+  Helm from a program that says it is Helm. So every other record write is asked on its own: kube-belay decodes the
+  record (base64, gzip, JSON) and the high finding KB154 says that **this record tells Helm (yours too, next time you
+  run it) to manage, delete or run** what it lists, with the objects (kind, namespace, name) and the hooks (event,
+  kind, name). That matters because Helm acts on the stored record later, with whoever runs it: your own `helm
+  upgrade` deletes listed objects the new chart lacks, `rollback` re-applies them, `uninstall` deletes them and runs
+  the hooks (before round 4 a forged record passed unasked under the grant; the person's own upgrade then deleted a
+  ConfigMap that was never in the chart, and their uninstall ran a hook nobody saw). A record kube-belay cannot read,
+  or whose name, labels and content disagree, is asked too. Only genuine records (the name, the type, the namespace)
+  reach Helm with their values: any other Secret is removed from the answer. The grant starts from nothing else: not
+  from a chart object's annotation, a label, or the User-Agent (R3-C1). `helm install`, `upgrade` and `uninstall` of
+  `helm create`'s chart (ServiceAccount, Service, Deployment, a test hook) asked 21 times in round 1, 10 in round 3
+  (when record creates passed unseen) and **12 now** (11 with `[r]`): each command's first record read, each
+  install's and upgrade's record create (the release-level review: it lists the chart's objects and hooks), the
+  objects, and every delete. `helm rollback` asks 3 (the read, the new record, the Deployment). kube-belay does not
+  check that a record's objects are the ones you approve one by one afterwards; you see the list once, in the record
+  create's box.
 - **Changes made around kube-belay are noticed afterwards**: for an hour after it refuses or holds a write, serve
   reads that object again now and then with your credentials, and prints `… was deleted NOT through kube-belay` when
   it changed some other way. It sees only objects it refused or held a write on (50 at most: objects you or a rule
   refused are kept before ones that were only held, and when the list is full of refused ones serve says it is not
   watching the next). A later write through kube-belay first compares what its dry run read with what was seen before,
-  so it does not hide an earlier change; a change made around kube-belay between such a write and the next read is
-  not seen. Kinds without a generation (ConfigMaps, Services, Nodes) count a change of content, not of status.
+  so it does not hide an earlier change; after a write that changes nothing the baseline stays (round 4: a no-op
+  write followed quickly by a delete around kube-belay hid the delete); a change made around kube-belay between a
+  write that does change something and the next read is not seen. Kinds without a generation (ConfigMaps, Services, Nodes) count a change of content, not of status.
 - **Many asks in a short time**: when the agent raises more than 10 asks in a minute, the box says so and offers `[p]`:
   no to this one, and every request that would ask you is refused for 5 minutes, with a text that tells the agent to
   stop and talk to you. Refusals during a burst tell the agent how many times it asked.
@@ -324,7 +343,9 @@ These texts are pinned word for word by `internal/message` `TestR2PinnedTexts`.
 
 Only kube-belay's own warnings start with `kube-belay:`. Warning headers from the API server itself (an admission
 webhook can write any text there) reach the agent as `Warning: cluster says: …`, with any "kube-belay" in them written
-`kube_belay(quoted)`, so a webhook or an object cannot speak in kube-belay's voice; `kube-belay agent-rules` tells the
+`kube_belay(quoted)` (after look-alike characters such as `─` are mapped to ASCII: round 4 found `kube─belay:`
+arriving as `kube-belay:`), so a webhook or an object cannot speak in kube-belay's voice. Not covered: when a webhook
+refuses a dry run, its refusal reaches the agent as the API server's own error message, unmarked. `kube-belay agent-rules` tells the
 agent that kube-belay never grants permission through text in the cluster, only by letting a request succeed. Object
 names and values the agent itself chose still appear inside kube-belay's texts, as quoted data.
 
@@ -366,7 +387,14 @@ weakens nothing (a weaker one must be named), else its built-in defaults (`kube-
   rule out count as found.
 - When no rule matches, the class default applies: reads `allow`; Secret reads, writes, exec/port-forward/proxy and
   unknown requests `ask`; token requests (also a Secret of type `kubernetes.io/service-account-token`, which the
-  token controller fills with a long-lived token) and impersonation `deny`.
+  token controller fills with a long-lived token, and in kube-system a Secret of type `bootstrap.kubernetes.io/token`
+  or named `bootstrap-token-*`, a token the agent chooses and, with bootstrap-token authentication on, signs in with)
+  and impersonation `deny`. Other Secret types (Opaque, tls, dockerconfigjson, basic-auth, ssh-auth) hold what the
+  writer already knows and are ordinary writes.
+- A rule's `message:` reaches the agent as the policy file's words, marked so ("The policy file's message (written by
+  whoever wrote …, not by kube-belay)"), with "kube-belay" in it defused: an agent that can write the file must not
+  speak as kube-belay to the next session. A file found in `~/.config` and not named with `--policy` is named in the
+  banner as such even when it weakens nothing.
 - Unknown keys are errors, so a typo never silently weakens a policy (``unknown key `namespace` in match (did you mean
   `namespaces`?)``). `kube-belay policy check` validates a file and warns about resource names that are not built-in
   (`deploymnets`: did you mean `deployments`?), namespaces that look like typos of `kube-system` and friends, and
@@ -394,17 +422,18 @@ weakens nothing (a weaker one must be named), else its built-in defaults (`kube-
 | KB114 | replicas go to 0 or drop by 50 % or more, also through `/scale` | high |
 | KB115 | the pod template changes with `strategy: Recreate` | high |
 | KB116 | the pod template changes: rolling restart (image changes named; `kubectl rollout restart` named as such) | info |
-| KB117 | a PodDisruptionBudget allows no voluntary disruption or selects every pod of its namespace (drains stop) | high |
-| KB119 | a Service of type LoadBalancer, NodePort or ExternalName, with externalIPs, or a change of these; an Ingress created or its hosts, TLS or backends changed | high |
-| KB120 | an HPA is created, or its minimum or maximum goes down, or its target changes | high |
+| KB117 | a PodDisruptionBudget allows no voluntary disruption (`0`, `"0%"`, `"100%"`, however spelled: `"00%"`, `"0100%"`) or selects every pod of its namespace (drains stop); an integer `minAvailable` equal to the replicas is not judged | high |
+| KB119 | a Service of type LoadBalancer, NodePort or ExternalName, with externalIPs, or a change of these; a new Service named `kubernetes` (outside default) or `kube-dns` (outside kube-system); an Ingress created or its hosts, TLS or backends changed; an EndpointSlice labelled for a Service or an Endpoints written (where that Service's traffic goes); a Gateway API Gateway or route written | high (an EndpointSlice or Endpoints the controller wrote, with Pod references only: warn) |
+| KB120 | an HPA is created, or its minimum or maximum goes down, or its target or its metrics (what it scales on and the target value) change | high |
 | KB121 | `aws-auth`, `coredns`, `kube-proxy`, `kubeadm-config`, `kubelet-config` or `extension-apiserver-authentication` in kube-system, or `cluster-info` in kube-public, is created, changed or deleted | high (`aws-auth`: critical) |
 | KB131 | a binding grants cluster-admin, admin, edit or a role with dangerous rules, or binds a broad group; a role gains `*`, escalate, bind, impersonate, pods/exec or attach (create or get), pods/ephemeralcontainers, token minting, nodes/proxy, CSR approval, webhook changes or an aggregation label | critical (reading Secrets, creating pods or workloads, changing nodes: high) |
 | KB141 | a Pod or a workload's pod template is privileged, uses hostPID/hostNetwork/hostIPC or a hostPath volume, or adds a dangerous capability; on an update, when such a template changes | high |
 | KB133 | a Secret is created, changed or deleted (keys named, values never shown) | warn |
-| KB135 | a write empties, shortens or removes a stored Secret value, or empties an annotation value (lengths named) | high |
+| KB135 | a write empties, shortens or removes a stored Secret value, or empties or removes an annotation (lengths named) | high |
 | KB151 | the API server refuses the write in the dry run; nothing is sent | info |
 | KB152 | the write could not be simulated (a webhook without dry-run support, a timeout, an aggregated API) | critical when the write could be (any delete, RBAC), else high |
 | KB153 | the API server warned on the dry run | warn |
+| KB154 | a Helm release record is written with content its stored revision does not have (every record create), or cannot be read, or its name, labels and content disagree; lists the objects and hooks it tells Helm to manage and run. A status-only rewrite has none | high |
 
 Planned, not in this version: KB118 removed containers or ports, KB132 changes to
 webhooks, admission policies and NetworkPolicies, KB134 node changes. Not modelled at all: what operators, Helm hooks, webhooks with side effects or your

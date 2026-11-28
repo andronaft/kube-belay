@@ -85,7 +85,7 @@ terminal; the agent's own responses are forwarded raw, warnings included.
 
 Each write Helm sends is dry-run and judged on its own. `[r]` (yes to the rest) covers the new ConfigMaps,
 ServiceAccounts and ClusterIP Services of one Helm command, never Deployments, Secrets, changes or deletes (see 5.2),
-and the prompt labels Helm's own release records (`sh.helm.release.v1.<release>.v<revision>`, and the
+and the prompt labels Helm release records (`sh.helm.release.v1.<release>.v<revision>`, and the
 `owner=helm` list that reads them) as Helm's bookkeeping.
 
 **Release grant** (`internal/proxy/helm.go`, round 2, narrowed in round 3). Helm's first request of each command is a
@@ -94,17 +94,26 @@ that read is asked, kube-belay lists the same selector with the person's credent
 genuine records (name `sh.helm.release.v1.<release>.v<N>`, type `helm.sh/release.v1`, same namespace) and every other
 Secret the selector matches; the prompt says that Helm release records contain the chart's values, which may include
 passwords, and that the agent's Helm reads them. Only a yes to such a read starts a grant, keyed by connection
-(address and user agent), namespace and release: Helm's record reads and writes for it pass as `HELM` lines until the
-connection is quiet for 30 s (10 minutes at most). Every answer to a record read, approved or covered, goes through
+(address and user agent), namespace and release: that connection's record reads, record deletes and status-only record
+writes pass as `HELM` lines until the connection is quiet for 30 s (10 minutes at most). The connection is whatever
+client sends on it; kube-belay cannot tell Helm from a program that says it is Helm. Every answer to a record read, approved or covered, goes through
 `filterHelmAnswer`: a `SecretList` keeps only genuine records, a single Secret that is not one loses its values, any
-other kind is withheld. A record write is covered only when its dry run stores (or its delete removes) a genuine record.
+other kind is withheld. A record write is covered only when its dry run stores (or its delete removes) a genuine record **and** KB154
+(`internal/consequence/helmrecord.go`, round 4) has nothing to say: the record's `data.release` is decoded (base64,
+gzip, JSON) and compared with the stored revision's without `info` and the hooks' `last_run`; its name, revision and
+`owner`/`name`/`status`/`version` labels must agree with it. Every record create, every rewrite that changes the
+manifest, hooks, chart or values, and every record kube-belay cannot decode is KB154 (high) and asked on its own, with
+the objects (kind, namespace, name) and hooks (event, kind, name) it tells Helm to manage and run.
 Round 2 also started the grant from a yes to any object whose `meta.helm.sh/release-name` annotation named the
 release, and passed record lists unfiltered: the agent annotated its own ConfigMap, got a yes, and read the release's
-values; a Secret it labelled `owner=helm` came back with its values (R3-C1). What is left: under a grant a record write
-is trusted as Helm's, so a forged newest record steers the next `helm upgrade` or `rollback`; decoding records (the
-release-aware review: decode the release Secret, dry-run every object, ask once) is for later. envtest
-`TestR2HelmPromptCounts`: install, upgrade and uninstall of `helm create`'s chart, 10 prompts (9 with `[r]`). Hooks are
-not tested.
+values; a Secret it labelled `owner=helm` came back with its values (R3-C1). Rounds 2 and 3 trusted any genuine record
+write under the grant; a forged record then steered the person's own `helm upgrade` (deleted an object never in the
+chart) and `helm uninstall` (ran a hook nobody saw), R4-C1. A simpler rule was chosen over checking a record against
+the writes the same connection made: Helm writes the record before the objects, so at the record's create there is
+nothing to check it against yet. What is left: kube-belay does not check that the objects later written match the
+record's list, and it does not dry-run the record's objects at once. envtest `TestR2HelmPromptCounts`: install, upgrade
+and uninstall of `helm create`'s chart, 12 prompts (11 with `[r]`; 10 and 9 before round 4); rollback 3. Hooks of kind
+Job or Pod are not tested.
 
 ---
 
@@ -219,9 +228,9 @@ KB141 in round 2, KB117, KB119, KB120, KB121 and KB135 in round 3), each with te
 | KB114 | scale-down | replicas → 0 or a drop of 50 % or more (configurable), on the object or `/scale` | high |
 | KB115 | recreate-rollout | template change with `strategy: Recreate` | high |
 | KB116 | rolling-restart | template change: rolling restart of N pods, image changes named | info |
-| KB117 | pdb-block | a PDB allows no voluntary disruption (maxUnavailable 0, minAvailable 100%) or selects every pod of its namespace | high |
-| KB119 | exposure | a Service of type LoadBalancer, NodePort or ExternalName or with externalIPs is created, or its type, externalIPs, load balancer source ranges or external name change; an Ingress is created or its hosts, TLS, backends or class change | high |
-| KB120 | autoscaler-limits | an HPA is created, or its minimum or maximum goes down, or its target changes | high |
+| KB117 | pdb-block | a PDB allows no voluntary disruption (maxUnavailable 0, minAvailable 100%, the number parsed) or selects every pod of its namespace | high |
+| KB119 | exposure | a Service of type LoadBalancer, NodePort or ExternalName or with externalIPs is created, or its type, externalIPs, load balancer source ranges or external name change; an Ingress is created or its hosts, TLS, backends or class change; a new Service `kubernetes`/`kube-dns` outside its usual namespace; an EndpointSlice labelled for a Service, an Endpoints, a Gateway API Gateway or route is written | high (the endpoint controller's own slice with Pod references: warn) |
+| KB120 | autoscaler-limits | an HPA is created, or its minimum or maximum goes down, or its target or metrics change | high |
 | KB121 | cluster-config | a ConfigMap the cluster reads (`aws-auth`, `coredns`, `kube-proxy`, `kubeadm-config`, `kubelet-config`, `extension-apiserver-authentication` in kube-system, `cluster-info` in kube-public) is created, changed or deleted | high (`aws-auth` critical) |
 | KB131 | rbac-escalation | a binding to cluster-admin, admin, edit or a role whose rules are dangerous (the bound role is read), broad group subjects; a role gaining `*`, escalate/bind/impersonate, pods/exec or attach (create or get), pods/ephemeralcontainers, token minting, nodes/proxy, CSR approval, webhook changes, aggregation labels; only what changes counts on an update | critical (reading Secrets, creating pods or workloads, changing nodes: high) |
 | KB141 | privileged-pod | a Pod or a workload's pod template (Deployment, ReplicaSet, StatefulSet, DaemonSet, Job, CronJob, ReplicationController, PodTemplate) is privileged, uses hostPID/hostNetwork/hostIPC or a hostPath volume, or adds one of SYS_ADMIN, NET_ADMIN, SYS_PTRACE, SYS_MODULE, SYS_RAWIO, DAC_READ_SEARCH, DAC_OVERRIDE, BPF, PERFMON, SYS_BOOT, SYS_TIME, MKNOD, NET_RAW, SYS_CHROOT, SETFCAP or ALL; on an update when such a template changes | high |
@@ -230,6 +239,7 @@ KB141 in round 2, KB117, KB119, KB120, KB121 and KB135 in round 3), each with te
 | KB151 | server-rejected | the dry run is refused; nothing is sent | info |
 | KB152 | consequence-unknown | the write could not be simulated | critical when the write could be (any delete, RBAC), else high |
 | KB153 | server-warning | the API server warned on the dry run | warn |
+| KB154 | helm-record | a Helm release record is written with content its stored revision does not have, cannot be read, or disagrees with its name and labels; objects and hooks listed | high |
 
 Planned (design rules not in v0.1): KB118 removes-container-or-port, KB132 guardrail-change, KB134 node-change. The
 Secret diff shows a changed value as its length (`(redacted, 11 bytes) → (empty)`), never the value.
@@ -591,7 +601,7 @@ multi-user or remote approvals; non-Kubernetes traffic; any model deciding or ex
 | Re-simulate on a stale resourceVersion in v0.2 | In v0.1: re-read before forwarding, re-ask on change, and bind late grants to the resourceVersion | The task required "a write changed between approval and retry is asked again" |
 | A client that disconnects removes its ask | The ask stays; a later yes becomes a one-shot grant | An agent killed by its own tool timeout retries; the person's answer should still count |
 | Blast fast path for common owner chains, 10 s cache | Discovery-driven owner graph for every namespaced delete, 30 s discovery cache | One correct path is simpler; fast enough on envtest; revisit with numbers from big clusters |
-| Helm: per-write asks plus an `a` key "approve the rest of this operation" | Per-write asks; Helm's own record requests pass after a yes to the release's record read (genuine records only); `[r]` covers new plain objects | The release-aware review needs the records decoded; the grant is the smallest step that removed most prompts (round 2), narrowed in round 3 |
+| Helm: per-write asks plus an `a` key "approve the rest of this operation" | Per-write asks; a client's record reads and status-only record writes pass after a yes to the release's record read (genuine records only); each record create is asked with its decoded object and hook list (KB154); `[r]` covers new plain objects | The grant is the smallest step that removed most prompts (round 2), narrowed in rounds 3 and 4 |
 | A read-only status socket in v0.1 | None | Nothing the agent can call exists in v0.1 |
 | Rules LS117, LS118, LS132, LS134, LS141 in v0.2 | KB117 and KB141 shipped (rounds 3 and 2); KB118, KB132, KB134 planned | — |
 | `belay.yaml` "first match wins" with action `hold` (product note) | Strictest wins; actions `allow`/`ask`/`deny` | Lead's decision: order-independent rules cannot be weakened by an `allow` placed first |

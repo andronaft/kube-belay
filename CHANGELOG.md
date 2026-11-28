@@ -9,12 +9,12 @@ too.
 ### What v0.1 is
 
 `kube-belay serve`: a local HTTPS proxy between an AI agent and kube-apiserver, with the approval prompt in the same
-terminal. Reads pass; every write is replayed with `dryRun=All`, its blast radius worked out (deletes), judged by 26
-consequence rules (KB101–KB153), decided by `belay.yaml` (allow / ask / deny, strictest wins) and, when asked, held
+terminal. Reads pass; every write is replayed with `dryRun=All`, its blast radius worked out (deletes), judged by 27
+consequence rules (KB101–KB154), decided by `belay.yaml` (allow / ask / deny, strictest wins) and, when asked, held
 until a person presses a key. Also: `--observe`, `log` (hash-chained JSONL, `log verify`, `log --summary`),
 `policy check`, `doctor`, `agent-rules`, and `make try` (envtest, no Docker).
 
-### Built in four steps, three adversarial review rounds
+### Built in five steps, four adversarial review rounds
 
 - **v0.1** (PR #1): the proxy, classification, dry-run replay, blast radius, the rules, the policy, the prompt, the
   log, the kind end-to-end job.
@@ -35,10 +35,21 @@ until a person presses a key. Also: `--observe`, `log` (hash-chained JSONL, `log
   `(redacted) → (redacted)` (now kube-belay marks emptied Secrets and refuses to write them back, and KB135 says
   ERASES); `[r]`'s "plain" kinds included externalIPs Services, HPAs, PDBs and kube-system ConfigMaps such as
   `aws-auth` (now creates of four kinds only, nothing in system namespaces; KB117, KB119, KB120, KB121);
-  service-account-token Secrets minted credentials through a plain write (now denied); the out-of-band detector could
-  be silenced; an `ask` rule could lower a built-in deny; cluster warnings could speak as kube-belay; no signal for
-  prompt floods (now `[p]`). Documented as limits: `make try`'s etcd is open to every local process; the
-  no-op/forward window; a forged Helm record under a grant.
+  service-account-token Secrets minted credentials through a plain write (now denied); the out-of-band detector was
+  silenced by one no-op write (now harder to silence; the remaining window is in threat model A10); an `ask` rule
+  could lower a built-in deny; cluster warnings could speak as kube-belay (the `cluster says:` prefix; round 4 found
+  a look-alike dash that still came through); no signal for prompt floods (now `[p]`). Documented as limits:
+  `make try`'s etcd is open to every local process; the no-op/forward window.
+- **Round 4** (PR #8): a review found 1 critical, 4 medium and 7 low problems. Fixed: under a Helm release grant a
+  forged release record was stored unasked, and the person's own later `helm upgrade` deleted an object never in the
+  chart and `helm uninstall` ran a hook nobody saw (now every record write that changes what the record tells Helm is
+  asked with KB154, which lists its objects and hooks; only status rewrites pass; 12 prompts for install, upgrade and
+  uninstall of `helm create`'s chart instead of 10); bootstrap token Secrets were an ordinary write (now denied as
+  credentials); EndpointSlices, Endpoints and Gateway API routes moved a Service's traffic with "no known risk" (now
+  KB119, never covered by `[r]`/`[a]`); `[r]` covered a new Service named `kubernetes`; and seven lows (a no-op
+  write followed by a quick change around kube-belay hid it from the out-of-band detector; `kube─belay` in a
+  cluster warning; PDB `"00%"`; HPA metric changes; `[p]`'s text; a policy file's message in kube-belay's voice;
+  KB135 not naming removed annotations).
 
 ### Known limits
 
