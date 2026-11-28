@@ -83,14 +83,28 @@ terminal; the agent's own responses are forwarded raw, warnings included.
 
 ### 1.4 Helm
 
-Each write Helm sends is dry-run and judged on its own. `[r]` (yes to the rest) covers the plain objects of one Helm
-command (ConfigMaps, Services and the like, never Deployments, Secrets or deletes, see 5.2), and the prompt labels
-Helm's own release records
-(`sh.helm.release.v1.<release>.v<revision>`, and the `owner=helm` list that reads them) as Helm's bookkeeping.
-envtest `TestHelmInstall` installs a two-object chart with Helm 4.3.1: 2 prompts (the release lookup and the release
-record) instead of 5. A Helm upgrade denied half-way leaves the release `failed`, so the release-aware single review
-(decode the release Secret, dry-run every object, ask once) is still for later. Upgrade, uninstall and hooks are not
-tested.
+Each write Helm sends is dry-run and judged on its own. `[r]` (yes to the rest) covers the new ConfigMaps,
+ServiceAccounts and ClusterIP Services of one Helm command, never Deployments, Secrets, changes or deletes (see 5.2),
+and the prompt labels Helm's own release records (`sh.helm.release.v1.<release>.v<revision>`, and the
+`owner=helm` list that reads them) as Helm's bookkeeping.
+
+**Release grant** (`internal/proxy/helm.go`, round 2, narrowed in round 3). Helm's first request of each command is a
+read of the release's records (`list secrets?labelSelector=name=<release>,owner=helm`, or a `get` of one record). Before
+that read is asked, kube-belay lists the same selector with the person's credentials and names, in the prompt, the
+genuine records (name `sh.helm.release.v1.<release>.v<N>`, type `helm.sh/release.v1`, same namespace) and every other
+Secret the selector matches; the prompt says that Helm release records contain the chart's values, which may include
+passwords, and that the agent's Helm reads them. Only a yes to such a read starts a grant, keyed by connection
+(address and user agent), namespace and release: Helm's record reads and writes for it pass as `HELM` lines until the
+connection is quiet for 30 s (10 minutes at most). Every answer to a record read, approved or covered, goes through
+`filterHelmAnswer`: a `SecretList` keeps only genuine records, a single Secret that is not one loses its values, any
+other kind is withheld. A record write is covered only when its dry run stores (or its delete removes) a genuine record.
+Round 2 also started the grant from a yes to any object whose `meta.helm.sh/release-name` annotation named the
+release, and passed record lists unfiltered: the agent annotated its own ConfigMap, got a yes, and read the release's
+values; a Secret it labelled `owner=helm` came back with its values (R3-C1). What is left: under a grant a record write
+is trusted as Helm's, so a forged newest record steers the next `helm upgrade` or `rollback`; decoding records (the
+release-aware review: decode the release Secret, dry-run every object, ask once) is for later. envtest
+`TestR2HelmPromptCounts`: install, upgrade and uninstall of `helm create`'s chart, 10 prompts (9 with `[r]`). Hooks are
+not tested.
 
 ---
 
@@ -185,7 +199,8 @@ namespace has none), and its `possible` rules count for the policy. A claim whos
 
 ### 3.3 Rules (`internal/consequence`)
 
-Deterministic code, no model. Severities: `critical`, `high`, `warn`, `info`. 20 after round 1, each with tests:
+Deterministic code, no model. Severities: `critical`, `high`, `warn`, `info`. 26 after round 3 (20 after round 1,
+KB141 in round 2, KB117, KB119, KB120, KB121 and KB135 in round 3), each with tests:
 
 | ID | Name | Fires when | Sev |
 |---|---|---|---|
@@ -204,15 +219,20 @@ Deterministic code, no model. Severities: `critical`, `high`, `warn`, `info`. 20
 | KB114 | scale-down | replicas → 0 or a drop of 50 % or more (configurable), on the object or `/scale` | high |
 | KB115 | recreate-rollout | template change with `strategy: Recreate` | high |
 | KB116 | rolling-restart | template change: rolling restart of N pods, image changes named | info |
+| KB117 | pdb-block | a PDB allows no voluntary disruption (maxUnavailable 0, minAvailable 100%) or selects every pod of its namespace | high |
+| KB119 | exposure | a Service of type LoadBalancer, NodePort or ExternalName or with externalIPs is created, or its type, externalIPs, load balancer source ranges or external name change; an Ingress is created or its hosts, TLS, backends or class change | high |
+| KB120 | autoscaler-limits | an HPA is created, or its minimum or maximum goes down, or its target changes | high |
+| KB121 | cluster-config | a ConfigMap the cluster reads (`aws-auth`, `coredns`, `kube-proxy`, `kubeadm-config`, `kubelet-config`, `extension-apiserver-authentication` in kube-system, `cluster-info` in kube-public) is created, changed or deleted | high (`aws-auth` critical) |
 | KB131 | rbac-escalation | a binding to cluster-admin, admin, edit or a role whose rules are dangerous (the bound role is read), broad group subjects; a role gaining `*`, escalate/bind/impersonate, pods/exec or attach (create or get), pods/ephemeralcontainers, token minting, nodes/proxy, CSR approval, webhook changes, aggregation labels; only what changes counts on an update | critical (reading Secrets, creating pods or workloads, changing nodes: high) |
 | KB141 | privileged-pod | a Pod or a workload's pod template (Deployment, ReplicaSet, StatefulSet, DaemonSet, Job, CronJob, ReplicationController, PodTemplate) is privileged, uses hostPID/hostNetwork/hostIPC or a hostPath volume, or adds one of SYS_ADMIN, NET_ADMIN, SYS_PTRACE, SYS_MODULE, SYS_RAWIO, DAC_READ_SEARCH, DAC_OVERRIDE, BPF, PERFMON, SYS_BOOT, SYS_TIME, MKNOD, NET_RAW, SYS_CHROOT, SETFCAP or ALL; on an update when such a template changes | high |
 | KB133 | secret-change | Secret created, changed or deleted; key names only | warn |
+| KB135 | secret-erase | a write empties, shortens or removes a stored Secret value, or empties an annotation value; lengths only (Helm records may shrink) | high |
 | KB151 | server-rejected | the dry run is refused; nothing is sent | info |
 | KB152 | consequence-unknown | the write could not be simulated | critical when the write could be (any delete, RBAC), else high |
 | KB153 | server-warning | the API server warned on the dry run | warn |
 
-Planned (design rules not in v0.1): KB117 pdb-block, KB118 removes-container-or-port, KB132 guardrail-change, KB134
-node-change.
+Planned (design rules not in v0.1): KB118 removes-container-or-port, KB132 guardrail-change, KB134 node-change. The
+Secret diff shows a changed value as its length (`(redacted, 11 bytes) → (empty)`), never the value.
 
 Allowed writes carry their findings back as `Warning: 299 - "kube-belay: KB116 …"` headers, which kubectl prints;
 held, rejected and denied writes carry the findings of severity `warn` and above.
@@ -278,12 +298,19 @@ counted), and the key line names the request it answers (R2-M1).
 
 Several asks from one client (the same TCP connection and user agent) that wait at the same time are shown as one
 list, the most severe first, each with its changed fields and ⚠ facts, with `[y]` yes to the **plain** ones (and the
-rest), `[n]` no to all, `[o]` one by one. `[r]` on a single ask (a write in a namespace without a high finding)
-approves it and starts "the rest": up to 20 more plain writes from the same connection in the same namespace pass, 10 s
-idle and 2 minutes at most, each still dry-run, printed and logged with its count. Plain is `approve.RestCovers`: a
-create, update or patch (no delete) of a ConfigMap, Service, ServiceAccount, PVC, Ingress, HPA, PDB or Event, with no
-finding above info. Pods and everything with a pod template, RBAC, Secrets, custom resources (their operators may start
-pods), webhooks, CRDs, nodes and namespaces are never covered (R2-H1). A create prompt names the object (from the dry-run answer) and lists its facts:
+rest), `[n]` no to all, `[o]` one by one. `[r]` on a single ask (a write in a namespace without a high finding, not in
+`kube-system`, `kube-public` or `kube-node-lease`) approves it and starts "the rest": up to 20 more plain writes from
+the same connection in the same namespace pass, 10 s idle and 2 minutes at most, each still dry-run, printed and logged
+with its count. Plain is `approve.RestCovers`: the creation of a **new** object (the dry run read none) of kind
+ConfigMap, ServiceAccount or Event, or a Service of type ClusterIP without externalIPs, with no finding above info, in a
+namespace that is not one of the three. Round 2's list also held updates, patches, Services of every type, PVCs,
+Ingresses, HPAs and PDBs, and the round-3 review showed each doing harm unseen (R3-H2). Pods and everything with a pod
+template, RBAC, Secrets, custom resources (their operators may start pods), webhooks, CRDs, nodes and namespaces were
+never covered (R2-H1). `[a]` (`SimilarCovers`) is not offered in the three namespaces either.
+
+When more than 10 asks were raised in the last minute (`approve.FloodAsks`; everything on the session's kubeconfig
+counts), the box says how many and offers `[p]`: no, and for 5 minutes every request that would ask is refused by
+kube-belay with `message.Paused`; refusals during the burst carry `message.Flood` (R3-L3). A create prompt names the object (from the dry-run answer) and lists its facts:
 images, replicas, service account, ports, mounted Secrets, and `⚠` lines for privileged containers, `hostPath`,
 host namespaces, added capabilities and root users.
 
@@ -319,6 +346,14 @@ host namespaces, added capabilities and root users.
     `by: kube-belay`. A rule that denies still denies.
 
 ### 5.4 Secret tables
+
+Since round 2 a plain list of Secrets also passes, with every value emptied (`hideSecretValues`), and so does every
+other answer on Secrets that is not an approved read. Since round 3 each Secret emptied this way carries the annotation
+`kube-belay.dev/values-removed`, and a write whose dry run (or, when there is none, whose body) carries it is refused by
+kube-belay without asking (`redactedRoundTrip`, `message.RedactedSecretWrite`): written back, the emptied values would
+erase the stored ones (R3-H1). No legitimate write needs the mark. A Secret write whose dry run has type
+`kubernetes.io/service-account-token`, or adds the service-account annotation, is reclassified as `credential` before
+the policy decides (R3-M3).
 
 `kubectl get secrets` asks for `application/json;as=Table` with a plain-JSON fallback. For a `get` or `list` of Secrets
 whose `Accept` asks for a Table (and not `includeObject=Object`), kube-belay forwards the request with only the Table
@@ -387,7 +422,12 @@ Semantics:
   plus `exec`, `attach`, `portforward`, `proxy`, `ephemeralcontainers`), `classes`, `names`, `userAgents`.
 - `when` (needs a simulation, so it only matches simulated writes): `severityAtLeast`, `findings` (ORed),
   `deletes.moreThan`, `pods.moreThan`.
-- **Strictest action wins** among all matching rules: `deny` > `ask` > `allow`; with none, the class default.
+- **Strictest action wins** among all matching rules: `deny` > `ask` > `allow`; with none, the class default. One
+  exception keeps a rule from silently lowering a built-in refusal: a rule that asks or allows does not match a
+  `credential` or `impersonation` request (whose default is `deny`) unless it names that class in `classes:` (R3-L1);
+  the banner lists ask rules that do, as it lists allow rules.
+- A file found at `$XDG_CONFIG_HOME/kube-belay/belay.yaml` without `--policy` is used only when `LetsThrough` is empty;
+  otherwise `serve` stops and asks for `--policy <file>` (R3-L5).
 - Strict decoding: unknown keys, unknown verbs, classes and rule ids, bad severities, empty `when`, duplicate names and
   actions other than `allow`/`ask`/`deny` are errors with line numbers.
 - Missing `defaults` keys and timeouts keep the built-in values, so a short file stays safe.
@@ -472,11 +512,14 @@ protocols, `--observe`, more `policy check` warnings, `log` attribution and `doc
 
 serve holds the person's credentials, so it can look at what it refused. `internal/proxy/outofband.go`: every write
 that is refused, held or abandoned registers its object (each target of a deletecollection; the named object of a
-create), at most 50 at a time, the oldest dropped. The baseline is the dry run's `Before` (exists, resourceVersion,
-generation, deletionTimestamp), so registering costs no request. A background loop reads each object 2 s and 10 s
-after the refusal, then every 30 s, for an hour, and compares: gone, created, being deleted, a new generation, or for
-kinds without a generation a new resourceVersion. A write kube-belay forwards to a watched object re-reads the
-baseline instead of reporting. A difference is printed as `!!! <object> was deleted NOT through kube-belay, after
+create), at most 50 at a time. The baseline is the dry run's `Before` (exists, resourceVersion, generation,
+deletionTimestamp, and a digest of the object without status and bookkeeping fields), so registering costs no request.
+A background loop reads each object 2 s and 10 s after the refusal, then every 30 s, for an hour, and compares: gone,
+created, being deleted, a new generation, or for kinds without a generation a new content digest (round 2 compared the
+resourceVersion, which a kubelet's status updates move every few seconds). A write kube-belay forwards to a watched
+object first compares the live object its own dry run read with the baseline, then re-reads the baseline (round 2 only
+re-read, so one no-op write hid a change: R3-M2). When the list is full, the oldest object that was only held makes
+room; objects the person or a rule refused are never pushed out, and a new one is not watched instead (printed once). A difference is printed as `!!! <object> was deleted NOT through kube-belay, after
 kube-belay refused or held #13 on it …` with the newest managedFields entry, logged as `out_of_band`, and counted. It
 sees nothing about objects it was never asked about, nor a change undone between two reads, nor who made a change; a
 watch per object, or the audit log of the API server, would see more and is for later.
@@ -487,7 +530,7 @@ watch per object, or the audit log of the API server, would see more and is for 
   status socket; `policy explain`; `init claude`.
 - Helm release-aware review (one review of a whole release); a list of a whole `kubectl apply` before its first write
   (kubectl sends one write at a time and waits, so v0.1 offers `[r]` instead).
-- Rules KB117, KB118, KB132, KB134; ServiceAccount power summaries for workloads; managedFields owners for
+- Rules KB118, KB132, KB134; ServiceAccount power summaries for workloads; managedFields owners for
   `force` server-side apply; consumers of a changed ConfigMap.
 - resourceVersion / uid preconditions on the forwarded request (v0.1 re-reads right before forwarding instead).
 - Release packaging: goreleaser, Homebrew, krew. Until then: `go install` or build from source.
@@ -510,9 +553,9 @@ multi-user or remote approvals; non-Kubernetes traffic; any model deciding or ex
 | Re-simulate on a stale resourceVersion in v0.2 | In v0.1: re-read before forwarding, re-ask on change, and bind late grants to the resourceVersion | The task required "a write changed between approval and retry is asked again" |
 | A client that disconnects removes its ask | The ask stays; a later yes becomes a one-shot grant | An agent killed by its own tool timeout retries; the person's answer should still count |
 | Blast fast path for common owner chains, 10 s cache | Discovery-driven owner graph for every namespaced delete, 30 s discovery cache | One correct path is simpler; fast enough on envtest; revisit with numbers from big clusters |
-| Helm: per-write asks plus an `a` key "approve the rest of this operation" | Per-write asks; `a` covers similar writes for 10 minutes (not critical ones) | No Helm-specific grouping in v0.1 |
+| Helm: per-write asks plus an `a` key "approve the rest of this operation" | Per-write asks; Helm's own record requests pass after a yes to the release's record read (genuine records only); `[r]` covers new plain objects | The release-aware review needs the records decoded; the grant is the smallest step that removed most prompts (round 2), narrowed in round 3 |
 | A read-only status socket in v0.1 | None | Nothing the agent can call exists in v0.1 |
-| Rules LS117, LS118, LS132, LS134, LS141 in v0.2 | Same; listed as planned | — |
+| Rules LS117, LS118, LS132, LS134, LS141 in v0.2 | KB117 and KB141 shipped (rounds 3 and 2); KB118, KB132, KB134 planned | — |
 | `belay.yaml` "first match wins" with action `hold` (product note) | Strictest wins; actions `allow`/`ask`/`deny` | Lead's decision: order-independent rules cannot be weakened by an `allow` placed first |
 
 ## 11. Assumption register

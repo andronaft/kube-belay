@@ -14,6 +14,7 @@ The optional second argument records the serve terminal with asciinema.
 import os
 import pty
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -143,6 +144,14 @@ def shorten(s):
     return s
 
 
+DEMO_NOTE = """**A demo cluster: anything on this machine can read and write it; never put real data in it.** envtest's etcd listens
+on `127.0.0.1` without TLS or a password (`ps` shows its port), so any local process, of any user, reads and writes
+every object with one `curl`; the round-3 review read the demo Secret that way. envtest gives no way to change it. The
+admin kubeconfig is opened as descriptor 3 only by the subshell that becomes `serve`, deleted before `serve` starts,
+and closed once `serve` has read it (on Linux an open descriptor of a deleted file is readable through
+`/proc/<pid>/fd` by the same user). The credential still sits in `serve`'s and envcluster's memory.
+"""
+
 with open(OUT, "w") as f:
     f.write("# `make try`, driven once\n\n")
     f.write("A real run of `make try` on %s, driven through a pseudo-terminal by `test/drive-try.py`: the keys were typed\n"
@@ -151,6 +160,8 @@ with open(OUT, "w") as f:
     f.write("Keys typed, in order: `m` + note `deploy v2 first` (the Service patch); `n` (the scale to 0); `y`, then\n"
             "`no` at the typed-yes question, then `n` (the PVC delete, which is critical); `n` (the Secret read); `r`\n"
             "(the first ConfigMap of the apply: yes to the rest of the command); Ctrl-C at the end.\n\n")
+    f.write(DEMO_NOTE + "\n")
     f.write("## The serve terminal\n\n```\n" + shorten(serve).strip() + "\n```\n\n")
     f.write("## The agent's terminal\n\n```\n" + shorten(agentout).strip() + "\n```\n")
+shutil.rmtree(STATE, ignore_errors=True)  # this run's state folder (its log too)
 print("wrote", OUT)
