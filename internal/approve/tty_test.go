@@ -178,3 +178,62 @@ func TestConsoleShowsControlCharactersVisibly(t *testing.T) {
 		t.Fatalf("%q", got)
 	}
 }
+
+// The prompt closes when its request's client goes away, and the next ask
+// is shown.
+func TestPromptClosesWhenTheAgentStopsWaiting(t *testing.T) {
+	r := newPTYRig(t)
+	a := r.submit()
+	if !r.waitFor("Approve?", 3*time.Second) {
+		t.Fatal("no prompt")
+	}
+	r.q.Cancel(a)
+	if !r.waitFor("CLOSED #1: the agent stopped waiting", 3*time.Second) {
+		t.Fatal("the prompt did not close")
+	}
+	b := r.submit()
+	time.Sleep(Guard + 300*time.Millisecond)
+	r.master.Write([]byte("n"))
+	if v, ok := result(b, 3*time.Second); !ok || v.Action != policy.Deny {
+		t.Fatalf("next ask: %+v %v", v, ok)
+	}
+}
+
+// Several writes from one client are one review; y answers those without
+// high findings and starts "the rest of this command".
+func TestBatchOnTheTerminal(t *testing.T) {
+	r := newPTYRig(t)
+	mk := func(sev consequence.Severity) *Ask {
+		r.n++
+		a := NewAsk("#" + string(rune('0'+r.n)))
+		a.Req = classify.Classify(httptest.NewRequest("PATCH", "/api/v1/namespaces/shop/configmaps/c", nil), []byte("{}"))
+		a.Peer = "127.0.0.1:5000"
+		if sev != "" {
+			a.Findings = []consequence.Finding{{ID: "KB114", Severity: sev}}
+		}
+		return a
+	}
+	a, b, c := mk(""), mk(""), mk(consequence.High)
+	r.q.Submit(a)
+	r.q.Submit(b)
+	r.q.Submit(c)
+	if !r.waitFor("3 requests from one client", 3*time.Second) {
+		t.Fatal("no batch review")
+	}
+	time.Sleep(Guard + 300*time.Millisecond)
+	r.master.Write([]byte("y"))
+	for _, x := range []*Ask{a, b} {
+		if v, ok := result(x, 3*time.Second); !ok || v.Action != policy.Allow || !v.Rest {
+			t.Fatalf("%s: %+v %v", x.ID, v, ok)
+		}
+	}
+	// The high one is asked on its own.
+	if !r.waitFor("CHANGE", 100*time.Millisecond) && !r.waitFor("PATCH  configmap/c", 3*time.Second) {
+		t.Fatal("the high one was not asked")
+	}
+	time.Sleep(Guard + 300*time.Millisecond)
+	r.master.Write([]byte("n"))
+	if v, ok := result(c, 3*time.Second); !ok || v.Action != policy.Deny {
+		t.Fatalf("high: %+v %v", v, ok)
+	}
+}

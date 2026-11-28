@@ -2,6 +2,7 @@ package approve
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -103,6 +104,9 @@ func (t *TTY) Close() {
 	}
 }
 
+// errCancelled is returned when the ask on screen is withdrawn.
+var errCancelled = errors.New("the agent stopped waiting")
+
 // Run answers asks until ctx ends.
 func (t *TTY) Run(ctx context.Context, q *Queue) error {
 	for {
@@ -110,7 +114,20 @@ func (t *TTY) Run(ctx context.Context, q *Queue) error {
 		if err != nil {
 			return err
 		}
+		if batch := q.Batch(a); len(batch) > 1 {
+			done, err := t.askBatch(q, batch)
+			if err != nil {
+				return err
+			}
+			if done {
+				continue
+			}
+		}
 		v, err := t.ask(a)
+		if errors.Is(err, errCancelled) {
+			t.Console.Printf("  → CLOSED %s: the agent stopped waiting (its command was cancelled or timed out). Nothing was sent.", a.ID)
+			continue
+		}
 		if err != nil {
 			return err
 		}
@@ -119,6 +136,8 @@ func (t *TTY) Run(ctx context.Context, q *Queue) error {
 		switch {
 		case v.By != "":
 			c.Printf("  → REJECTED %s: %s", a.ID, v.Note)
+		case v.Action == policy.Allow && v.Rest:
+			c.Printf("  → APPROVED %s by you, and the rest of this command (from %s)", a.ID, a.Peer)
 		case v.Action == policy.Allow && v.Similar:
 			c.Printf("  → APPROVED %s by you, and for 10 minutes: %s", a.ID, SimilarScope(a))
 		case v.Action == policy.Allow:
@@ -137,6 +156,53 @@ func (t *TTY) Run(ctx context.Context, q *Queue) error {
 	}
 }
 
+// askBatch shows several waiting writes from one client as one review.
+// It returns true when they were answered here, false for "one by one".
+func (t *TTY) askBatch(q *Queue, batch []*Ask) (bool, error) {
+	c := t.Console
+	if t.Bell {
+		c.Bell()
+	}
+	for {
+		c.Printf("%s", RenderBatch(batch))
+		key, err := t.key(BatchKeys(batch)+" ", batch[0].Done())
+		if errors.Is(err, errCancelled) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		now := time.Now()
+		switch key {
+		case 'y', 'Y':
+			n := 0
+			for _, a := range batch {
+				if RestCovers(a.Req, a.Findings) {
+					q.Answer(a, Verdict{Action: policy.Allow, Rest: true, At: now})
+					n++
+				}
+			}
+			c.Printf("  → APPROVED %d of %d by you, and the rest of this command; the others are asked one by one", n, len(batch))
+			return true, nil
+		case 'n', 'N':
+			for _, a := range batch {
+				q.Answer(a, Verdict{Action: policy.Deny, At: now})
+			}
+			c.Printf("  → REJECTED all %d by you", len(batch))
+			return true, nil
+		case 'o', 'O':
+			return false, nil
+		case 3: // Ctrl-C: refuse them all and stop kube-belay.
+			for _, a := range batch {
+				q.Answer(a, Verdict{Action: policy.Deny, Note: StopNote, By: "kube-belay", At: now})
+			}
+			p, _ := os.FindProcess(os.Getpid())
+			_ = p.Signal(os.Interrupt)
+			return true, nil
+		}
+	}
+}
+
 // StopNote is the note of asks refused because kube-belay was stopped.
 const StopNote = "kube-belay was stopped while the request waited"
 
@@ -148,14 +214,14 @@ func (t *TTY) ask(a *Ask) (Verdict, error) {
 	full := false
 	for {
 		c.Printf("%s", Render(a, full))
-		key, err := t.key(Keys(a) + " ")
+		key, err := t.key(Keys(a)+" ", a.Done())
 		if err != nil {
 			return Verdict{Action: policy.Deny}, err
 		}
 		switch key {
 		case 'y', 'Y':
 			if NeedsTypedYes(a) {
-				word, err := t.line("  This has a critical finding. Type yes and Enter to approve, anything else to go back: ")
+				word, err := t.line("  This has a critical finding. Type yes and Enter to approve, anything else to go back: ", a.Done())
 				if err != nil {
 					return Verdict{Action: policy.Deny}, err
 				}
@@ -171,8 +237,12 @@ func (t *TTY) ask(a *Ask) (Verdict, error) {
 			if SimilarAllowed(a) {
 				return Verdict{Action: policy.Allow, Similar: true, At: time.Now()}, nil
 			}
+		case 'r', 'R':
+			if RestAllowed(a) {
+				return Verdict{Action: policy.Allow, Rest: true, At: time.Now()}, nil
+			}
 		case 'm', 'M':
-			note, err := t.line("  note> ")
+			note, err := t.line("  note> ", a.Done())
 			if err != nil {
 				return Verdict{Action: policy.Deny}, err
 			}
@@ -195,7 +265,7 @@ func (t *TTY) settle() {
 	flushInput(int(t.In.Fd()))
 }
 
-func (t *TTY) key(prompt string) (byte, error) {
+func (t *TTY) key(prompt string, cancel <-chan struct{}) (byte, error) {
 	fd := int(t.In.Fd())
 	old, err := term.MakeRaw(fd)
 	if err != nil {
@@ -206,6 +276,12 @@ func (t *TTY) key(prompt string) (byte, error) {
 	t.mu.Unlock()
 	t.Console.setPrompt(prompt, true)
 	t.settle()
+	if !waitInput(fd, cancel) {
+		t.Console.setPrompt("", false)
+		t.Close()
+		t.Console.Printf("")
+		return 0, errCancelled
+	}
 	// Read straight from the terminal, without a buffer: the second byte of
 	// a double tap must not wait in user space for the next prompt.
 	buf := make([]byte, 64)
@@ -231,7 +307,7 @@ func printable(b byte) byte {
 
 // line reads one line in the terminal's normal (cooked) mode, after the
 // same guard and flush as a key.
-func (t *TTY) line(prompt string) (string, error) {
+func (t *TTY) line(prompt string, cancel <-chan struct{}) (string, error) {
 	t.Console.mu.Lock()
 	fmt.Fprint(t.Console.out, textsafe.Lines(prompt, false))
 	t.Console.mu.Unlock()
@@ -239,6 +315,10 @@ func (t *TTY) line(prompt string) (string, error) {
 	var sb strings.Builder
 	b := make([]byte, 1)
 	for {
+		if !waitInput(int(t.In.Fd()), cancel) {
+			fmt.Fprintln(t.Console.out)
+			return "", errCancelled
+		}
 		n, err := t.In.Read(b)
 		if n == 1 {
 			if b[0] == '\n' || b[0] == '\r' {

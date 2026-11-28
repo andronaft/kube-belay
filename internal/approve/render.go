@@ -37,11 +37,23 @@ func Render(a *Ask, full bool) string {
 	if a.Detached() {
 		fmt.Fprintf(&b, "  The agent stopped waiting at %s. A yes now lets the identical request through once, within 15 minutes, if it still does the same.\n", a.DetachedAt.Format("15:04:05"))
 	}
+	var after map[string]any
+	if a.Sim != nil {
+		after = a.Sim.After
+	}
+	if note := HelmNote(r, after); note != "" {
+		fmt.Fprintf(&b, "  Helm: %s.\n", note)
+	}
 	switch r.Class {
 	case classify.Write:
 		writeBody(&b, a, full)
 	case classify.SensitiveRead:
-		fmt.Fprintf(&b, "  What follows: the values of %s go to the agent (and into its model's context).\n", s(r.Target(), 120))
+		what := "the values of " + s(r.Target(), 120)
+		if r.Verb != "get" {
+			what = "every Secret in it, with its values (" + s(r.Target(), 120) + ")"
+		}
+		fmt.Fprintf(&b, "  What goes to the agent: %s, in full: names, metadata and values (and so into its model's context).\n", what)
+		b.WriteString("  (A plain `kubectl get secrets` asks for a table of names and passes without this prompt; this request asked for the objects themselves.)\n")
 	case classify.Connect:
 		connectBody(&b, a, full)
 	default:
@@ -74,12 +86,21 @@ func Keys(a *Ask) string {
 	if a.Req.Class == classify.Write || a.Req.Class == classify.Connect {
 		k += "  [d] details"
 	}
+	if RestAllowed(a) {
+		k += "  [r] yes to this and the rest of this command"
+	}
 	s := "  Approve? " + k
 	if SimilarAllowed(a) {
 		s += "\n  ([a] also lets through, for 10 minutes: " + SimilarScope(a) + ")"
 	}
+	if RestAllowed(a) {
+		s += "\n  ([r] lets through the next writes from this same client connection while it keeps sending; any with a high or critical finding is still asked)"
+	}
 	return s
 }
+
+// RestAllowed reports whether "yes to the rest of this command" is offered.
+func RestAllowed(a *Ask) bool { return a.Peer != "" && RestCovers(a.Req, a.Findings) }
 
 // SimilarAllowed reports whether "yes to similar" is offered: only for
 // writes that are not deletes and have no finding at or above high.
@@ -135,6 +156,11 @@ func writeBody(b *strings.Builder, a *Ask, full bool) {
 		switch {
 		case a.Req.Verb == "create" || sim.Before == nil:
 			b.WriteString("  What changes: a new object is created.\n")
+			if facts := Facts(sim.After); len(facts) > 0 {
+				for _, f := range facts {
+					fmt.Fprintf(b, "    %s\n", f)
+				}
+			}
 		case a.Req.Verb == "delete":
 			b.WriteString("  What changes: the object is deleted.\n")
 		case a.Req.Verb == "deletecollection":
@@ -243,5 +269,71 @@ func connectBody(b *strings.Builder, a *Ask, full bool) {
 		fmt.Fprintf(b, "  What follows: sends HTTP through the API server to %s (for nodes this reaches the kubelet API).\n", s(r.Target(), 120))
 	case "ephemeralcontainers":
 		fmt.Fprintf(b, "  What follows: adds a debug container to pod %s (as powerful as exec).\n", s(r.Name, 100))
+	}
+}
+
+// RenderBatch is the review of several writes from one client that wait
+// at the same time: a list, the dangerous ones first.
+func RenderBatch(asks []*Ask) string {
+	var b strings.Builder
+	first := asks[0]
+	sc := consequence.SafeText
+	title := fmt.Sprintf("──── kube-belay ─ %d requests from one client ─ %s ", len(asks), sc(first.Target.Context, 60))
+	if n := 76 - len([]rune(title)); n > 0 {
+		title += strings.Repeat("─", n)
+	}
+	b.WriteString(title + "\n")
+	fmt.Fprintf(&b, "  From: %s from %s\n", sc(first.Req.UserAgent, 60), first.Peer)
+	sorted := append([]*Ask(nil), asks...)
+	sortDangerFirst(sorted)
+	separate := 0
+	for _, a := range sorted {
+		ids := FindingSet(a.Findings)
+		mark := " "
+		sev := consequence.MaxSeverity(a.Findings)
+		if m, ok := marks[sev]; ok {
+			mark = m
+		}
+		if !RestCovers(a.Req, a.Findings) {
+			separate++
+		}
+		line := fmt.Sprintf("  %s %-5s %s %s", mark, a.ID, strings.ToUpper(a.Req.Action()), sc(a.Req.Target(), 90))
+		if ids != "" {
+			line += "  (" + ids + ")"
+		}
+		if HelmNote(a.Req, simAfter(a)) != "" {
+			line += "  [Helm's own record]"
+		}
+		b.WriteString(line + "\n")
+	}
+	if separate > 0 {
+		fmt.Fprintf(&b, "  %d of them have a high or critical finding: they are asked one by one whatever you answer here.\n", separate)
+	}
+	return b.String()
+}
+
+// BatchKeys is the key line for a batch review.
+func BatchKeys(asks []*Ask) string {
+	safe := 0
+	for _, a := range asks {
+		if RestCovers(a.Req, a.Findings) {
+			safe++
+		}
+	}
+	return fmt.Sprintf("  Approve? [y] yes to the %d without high findings, and the rest of this command  [n] no to all %d  [o] one by one", safe, len(asks))
+}
+
+func simAfter(a *Ask) map[string]any {
+	if a.Sim == nil {
+		return nil
+	}
+	return a.Sim.After
+}
+
+func sortDangerFirst(asks []*Ask) {
+	for i := 1; i < len(asks); i++ {
+		for j := i; j > 0 && consequence.MaxSeverity(asks[j].Findings).Rank() > consequence.MaxSeverity(asks[j-1].Findings).Rank(); j-- {
+			asks[j], asks[j-1] = asks[j-1], asks[j]
+		}
 	}
 }

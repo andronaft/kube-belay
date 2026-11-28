@@ -42,11 +42,21 @@ type Ask struct {
 	// DetachedAt is when the request stopped waiting (zero while it waits).
 	DetachedAt time.Time
 
-	result   chan Verdict
-	mu       sync.Mutex
-	answered *Verdict
-	detached bool
+	result    chan Verdict
+	mu        sync.Mutex
+	answered  *Verdict
+	detached  bool
+	cancelled chan struct{}
 }
+
+// BatchKey groups asks that come from one client invocation: the same TCP
+// connection (kubectl, helm and client-go programs keep one) and user
+// agent.
+func (a *Ask) BatchKey() string { return a.Peer + "\x00" + a.Req.UserAgent }
+
+// Done is closed when the ask is withdrawn because its request stopped
+// waiting for good (the client went away); the prompt then closes.
+func (a *Ask) Done() <-chan struct{} { return a.cancelled }
 
 // Verdict is a person's answer.
 type Verdict struct {
@@ -54,7 +64,9 @@ type Verdict struct {
 	Note   string        // the person's note to the agent (deny with a note)
 	// Similar asks for a grant that lets similar writes pass for a while.
 	Similar bool
-	At      time.Time
+	// Rest asks for "yes to the rest of this command".
+	Rest bool
+	At   time.Time
 	// By is who answered: "" for the person, "kube-belay" when serve was
 	// stopped with the ask open.
 	By string
@@ -62,7 +74,7 @@ type Verdict struct {
 
 // NewAsk prepares an ask.
 func NewAsk(id string) *Ask {
-	return &Ask{ID: id, Created: time.Now(), result: make(chan Verdict, 1)}
+	return &Ask{ID: id, Created: time.Now(), result: make(chan Verdict, 1), cancelled: make(chan struct{})}
 }
 
 // Result delivers the verdict to the waiting request.
@@ -185,6 +197,77 @@ func (q *Queue) Detach(a *Ask) (Verdict, bool) {
 	return Verdict{}, false
 }
 
+// Cancel withdraws an ask whose client went away: it leaves the queue and
+// its prompt closes. If a verdict arrived in the meantime it is returned.
+func (q *Queue) Cancel(a *Ask) (Verdict, bool) {
+	a.mu.Lock()
+	if a.answered != nil {
+		defer a.mu.Unlock()
+		select {
+		case v := <-a.result:
+			return v, true
+		default:
+			return *a.answered, true
+		}
+	}
+	a.answered = &Verdict{Action: policy.Deny, By: "agent", Note: "the agent stopped waiting"}
+	close(a.cancelled)
+	a.mu.Unlock()
+	q.remove(a)
+	return Verdict{}, false
+}
+
+// Cancelled reports whether the ask was withdrawn.
+func (a *Ask) Cancelled() bool {
+	select {
+	case <-a.cancelled:
+		return true
+	default:
+		return false
+	}
+}
+
+func (q *Queue) remove(a *Ask) {
+	q.mu.Lock()
+	for i, p := range q.pending {
+		if p == a {
+			q.pending = append(q.pending[:i], q.pending[i+1:]...)
+			break
+		}
+	}
+	q.mu.Unlock()
+	select {
+	case q.signal <- struct{}{}:
+	default:
+	}
+}
+
+// StopAll answers every pending ask with v (kube-belay is stopping), so
+// each held request gets a clear refusal before the server closes.
+func (q *Queue) StopAll(v Verdict) int {
+	q.mu.Lock()
+	all := append([]*Ask(nil), q.pending...)
+	q.mu.Unlock()
+	for _, a := range all {
+		q.Answer(a, v)
+	}
+	return len(all)
+}
+
+// Batch returns the pending asks from the same client as a, oldest first
+// (a included).
+func (q *Queue) Batch(a *Ask) []*Ask {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	var out []*Ask
+	for _, p := range q.pending {
+		if p == a || p.Peer != "" && p.BatchKey() == a.BatchKey() && !p.Cancelled() {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
 // Reattach finds an unanswered ask for the same request whose client
 // stopped waiting (the agent retried after the held answer), and lets the
 // retry wait on it: one ask on the screen, not one per retry (M6).
@@ -224,12 +307,90 @@ type Grants struct {
 	mu       sync.Mutex
 	oneShots map[string]OneShot
 	similar  map[string]time.Time
+	rest     map[string]*Rest
+	denies   map[string]Deny
 	now      func() time.Time
 }
 
 // NewGrants returns an empty store.
 func NewGrants() *Grants {
-	return &Grants{oneShots: map[string]OneShot{}, similar: map[string]time.Time{}, now: time.Now}
+	return &Grants{oneShots: map[string]OneShot{}, similar: map[string]time.Time{}, rest: map[string]*Rest{}, denies: map[string]Deny{}, now: time.Now}
+}
+
+// Rest is "yes to the rest of this command": the writes that follow from
+// the same client connection pass while it keeps sending, unless one has a
+// high or critical finding.
+type Rest struct {
+	AskID string
+	Count int
+	last  time.Time
+	until time.Time
+}
+
+// RestIdle and RestMax bound a "rest of this command" grant: it ends when
+// the client is quiet for RestIdle, and after RestMax in any case.
+const (
+	RestIdle = 15 * time.Second
+	RestMax  = 5 * time.Minute
+)
+
+// AddRest starts a "rest of this command" grant for a client.
+func (g *Grants) AddRest(batchKey, askID string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	now := g.now()
+	g.rest[batchKey] = &Rest{AskID: askID, last: now, until: now.Add(RestMax)}
+}
+
+// TakeRest reports whether a "rest" grant covers another write from the
+// client, and counts it.
+func (g *Grants) TakeRest(batchKey string) (Rest, bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	r, ok := g.rest[batchKey]
+	now := g.now()
+	if !ok || now.After(r.until) || now.Sub(r.last) > RestIdle {
+		delete(g.rest, batchKey)
+		return Rest{}, false
+	}
+	r.last = now
+	r.Count++
+	return *r, true
+}
+
+// Deny remembers a no for the identical retry of a connect request
+// (kubectl's WebSocket-to-SPDY fallback), so the person is not asked twice
+// and the agent gets the note.
+type Deny struct {
+	AskID   string
+	Note    string
+	Expires time.Time
+}
+
+// AddDeny remembers a no for a fingerprint.
+func (g *Grants) AddDeny(fp string, d Deny) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.denies[fp] = d
+}
+
+// TakeDeny returns a remembered no for a fingerprint, once.
+func (g *Grants) TakeDeny(fp string) (Deny, bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	d, ok := g.denies[fp]
+	delete(g.denies, fp)
+	if !ok || g.now().After(d.Expires) {
+		return Deny{}, false
+	}
+	return d, true
+}
+
+// RestCovers reports whether "yes to the rest" may cover a request: a
+// write without a finding at or above high. Those are always asked on
+// their own.
+func RestCovers(r *classify.Request, findings []consequence.Finding) bool {
+	return r.Class == classify.Write && consequence.MaxSeverity(findings).Rank() < consequence.High.Rank()
 }
 
 // OneShotTTL is how long a late approval waits for its retry.
