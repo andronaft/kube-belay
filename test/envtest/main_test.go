@@ -60,6 +60,9 @@ type Env struct {
 	logDir    string
 	proxyURL  string
 	kubectlVV string
+	// dir holds the agent kubeconfig, the audit log, the test HOME and the
+	// envtest admin kubeconfig; TestMain removes it.
+	dir string
 }
 
 // recorder sees every request kube-belay sends upstream.
@@ -152,9 +155,20 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	code := 1
+	var dir string
 	func() {
+		// The test folder holds an admin kubeconfig of this throwaway API
+		// server: it is removed after the server stops, also when a test
+		// failed (they used to pile up in $TMPDIR). A panic or -timeout ends
+		// the process before this runs.
+		defer func() {
+			if dir != "" {
+				os.RemoveAll(dir)
+			}
+		}()
 		defer te.Stop()
-		e, err := start(cfg)
+		e, d, err := start(cfg)
+		dir = d
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "kube-belay start:", err)
 			return
@@ -165,10 +179,13 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-func start(cfg *rest.Config) (*Env, error) {
+// start runs kube-belay in front of the API server. dir is the test
+// folder it made ("" if none), returned also on an error so it can be
+// removed.
+func start(cfg *rest.Config) (e *Env, dir string, err error) {
 	up, err := upstream.FromConfig(cfg, "envtest", "default")
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	rec := &recorder{next: up.Transport}
 	up.Transport = rec
@@ -178,16 +195,16 @@ func start(cfg *rest.Config) (*Env, error) {
 
 	sess, err := session.New(time.Hour)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	dir, err := os.MkdirTemp("", "kube-belay-envtest-")
+	dir, err = os.MkdirTemp("", "kube-belay-envtest-")
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	logDir := filepath.Join(dir, "audit")
 	logw, err := audit.Open(logDir, "envtest")
 	if err != nil {
-		return nil, err
+		return nil, dir, err
 	}
 	q := approve.NewQueue()
 	srv := proxy.New(up, sess, policy.Default(), q, logw, nil)
@@ -198,21 +215,21 @@ func start(cfg *rest.Config) (*Env, error) {
 	// httptest serves on 127.0.0.1, which the session certificate covers.
 	kc := filepath.Join(dir, "agent.kubeconfig")
 	if err := sess.WriteKubeconfig(kc, ps.URL, "envtest", "default"); err != nil {
-		return nil, err
+		return nil, dir, err
 	}
 	agentCfg, err := clientcmd.BuildConfigFromFlags("", kc)
 	if err != nil {
-		return nil, err
+		return nil, dir, err
 	}
 	home := filepath.Join(dir, "home")
 	os.MkdirAll(home, 0o700)
-	e := &Env{
+	e = &Env{
 		admin: cfg, adminCS: kubernetes.NewForConfigOrDie(cfg), agentCfg: agentCfg, agentCS: kubernetes.NewForConfigOrDie(agentCfg),
-		kubectl: filepath.Join(assetDir, "kubectl"), agentKC: kc, home: home, srv: srv, q: q, rec: rec, upgrades: upgrades, logDir: logDir, proxyURL: ps.URL,
+		kubectl: filepath.Join(assetDir, "kubectl"), agentKC: kc, home: home, srv: srv, q: q, rec: rec, upgrades: upgrades, logDir: logDir, proxyURL: ps.URL, dir: dir,
 	}
 	out, _ := exec.Command(e.kubectl, "version", "--client").CombinedOutput()
 	e.kubectlVV = strings.TrimSpace(string(out))
-	return e, nil
+	return e, dir, nil
 }
 
 func need(t *testing.T) *Env {
