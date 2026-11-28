@@ -353,14 +353,14 @@ func TestSecretChangeNeverShowsValues(t *testing.T) {
 func TestEveryRuleIsTested(t *testing.T) {
 	// Each shipped rule appears in at least one must(...) above; this list is
 	// checked by hand against the tests and keeps the catalogue honest.
-	tested := "KB101 KB102 KB103 KB104 KB105 KB106 KB107 KB108 KB109 KB111 KB112 KB113 KB114 KB115 KB116 KB131 KB133 KB141 KB151 KB152 KB153"
+	tested := "KB101 KB102 KB103 KB104 KB105 KB106 KB107 KB108 KB109 KB111 KB112 KB113 KB114 KB115 KB116 KB117 KB119 KB120 KB121 KB131 KB133 KB135 KB141 KB151 KB152 KB153"
 	for _, r := range Rules {
 		if !strings.Contains(tested, r.ID) {
 			t.Errorf("rule %s has no test", r.ID)
 		}
 	}
-	if len(Rules) != 21 {
-		t.Errorf("this version ships 21 rules, have %d", len(Rules))
+	if len(Rules) != 26 {
+		t.Errorf("this version ships 26 rules, have %d", len(Rules))
 	}
 }
 

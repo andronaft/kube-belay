@@ -162,3 +162,23 @@ func (s *Writer) Flush() error {
 	_, err := io.WriteString(s.w, Lines(string(t), true))
 	return err
 }
+
+// Defuse breaks every "kube-belay" (any case) in text that comes from the
+// cluster, so a webhook's warning or an object's content cannot read as
+// kube-belay's own voice to an agent (R3-L2 of the round-3 review).
+func Defuse(text string) string {
+	var b strings.Builder
+	low := strings.ToLower(text)
+	for {
+		i := strings.Index(low, "kube-belay")
+		if i < 0 || len(low) != len(text) {
+			if i >= 0 { // ToLower changed the length: replace on the original
+				return strings.NewReplacer("kube-belay", "kube_belay(quoted)", "Kube-Belay", "kube_belay(quoted)", "KUBE-BELAY", "kube_belay(quoted)").Replace(b.String() + text)
+			}
+			b.WriteString(text)
+			return b.String()
+		}
+		b.WriteString(text[:i] + "kube_belay(quoted)")
+		text, low = text[i+len("kube-belay"):], low[i+len("kube-belay"):]
+	}
+}

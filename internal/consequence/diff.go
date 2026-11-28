@@ -7,6 +7,7 @@
 package consequence
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"reflect"
@@ -361,13 +362,37 @@ func join(path, key string) string {
 	return path + "." + key
 }
 
-// redact hides Secret values: only the fact that a key changed is shown.
+// redact hides Secret values: the box shows that a key changed and the
+// lengths, never the values, so an erased value reads "(redacted, 12 bytes)
+// → (empty)" and not "(redacted) → (redacted)" (R3-H1 of the round-3
+// review).
 func redact(changes []Change) {
 	for i, c := range changes {
 		if strings.HasPrefix(c.Path, "data") || strings.HasPrefix(c.Path, "stringData") {
-			changes[i].Old, changes[i].New = redacted(c.Old), redacted(c.New)
+			changes[i].Old, changes[i].New = redactedLen(c.Old, c.OldFull, c.Path), redactedLen(c.New, c.NewFull, c.Path)
 		}
 	}
+}
+
+// redactedLen is a Secret value shown as its length ("(empty)" for none).
+func redactedLen(shown, full, path string) string {
+	if shown == "<none>" || shown == "<removed>" || shown == "present" {
+		return shown
+	}
+	var v string
+	if json.Unmarshal([]byte(full), &v) != nil {
+		return "(redacted)"
+	}
+	n := len(v)
+	if strings.HasPrefix(path, "data") {
+		if b, err := base64.StdEncoding.DecodeString(v); err == nil {
+			n = len(b)
+		}
+	}
+	if n == 0 {
+		return "(empty)"
+	}
+	return fmt.Sprintf("(redacted, %d bytes)", n)
 }
 
 func redacted(v string) string {

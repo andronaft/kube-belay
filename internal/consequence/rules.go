@@ -4,6 +4,7 @@
 package consequence
 
 import (
+	"encoding/base64"
 	"fmt"
 	"sort"
 	"strings"
@@ -78,9 +79,14 @@ var Rules = []RuleInfo{
 	{"KB114", "scale-down", High, "Replicas go to 0, or drop by half or more, on the object or through /scale."},
 	{"KB115", "recreate-rollout", High, "The pod template changes on a Deployment with strategy Recreate: all pods stop before new ones start."},
 	{"KB116", "rolling-restart", Info, "The pod template changes: a rolling restart of the workload's pods (image changes are named)."},
+	{"KB117", "pdb-block", High, "A PodDisruptionBudget allows no voluntary disruption (maxUnavailable 0, minAvailable 100%) or selects every pod of its namespace: node drains and cluster upgrades stop at those pods."},
+	{"KB119", "exposure", High, "A Service is made reachable from outside its pods' usual path: type LoadBalancer, NodePort or ExternalName, externalIPs (with them every pod's traffic to those addresses goes to the Service, CVE-2020-8554), or a change of type, externalIPs, load balancer source ranges or external name; an Ingress is created, or its hosts, TLS or backends change."},
+	{"KB120", "autoscaler-limits", High, "A HorizontalPodAutoscaler is created (from then on it sets the target's replicas, down too), or its minimum or maximum goes down, or its target changes."},
+	{"KB121", "cluster-config", High, "A ConfigMap the cluster itself reads is created, changed or deleted: aws-auth (critical: on EKS it maps IAM identities to groups such as system:masters), coredns, kube-proxy, kubeadm-config, kubelet-config, extension-apiserver-authentication in kube-system, cluster-info in kube-public."},
 	{"KB131", "rbac-escalation", Critical, "A binding grants a powerful role (cluster-admin, admin, edit, or any role whose rules are dangerous) or binds a broad group (system:authenticated, system:serviceaccounts, system:unauthenticated); or a Role or ClusterRole gains dangerous rules (*, escalate, bind, impersonate, pods/exec or attach (create or get), pods/ephemeralcontainers, serviceaccounts/token, nodes/proxy, CSR approval, webhook configurations, nonResourceURLs *) or an aggregate-to-admin/edit/view label. Reading Secrets, creating pods or workloads (they run as any service account of the namespace) and changing nodes are reported as high."},
 	{"KB141", "privileged-pod", High, "A Pod, or the pod template of a workload, reaches past its container: privileged, hostPID, hostNetwork or hostIPC, a hostPath volume, or a dangerous added capability (SYS_ADMIN, NET_ADMIN, SYS_PTRACE, ALL …). On an update it fires when such a template changes."},
 	{"KB133", "secret-change", Warn, "A Secret is created, changed or deleted; keys are named, values are never shown."},
+	{"KB135", "secret-erase", High, "A write to a Secret empties, shortens or removes a stored value, or empties an annotation value (lengths named, values never shown). The values in a Secret list kube-belay passed to the agent were emptied, so writing such a Secret back erases the real ones."},
 	{"KB151", "server-rejected", Info, "The API server refuses the write in a dry run; the real write would fail the same way, so nothing is sent."},
 	{"KB152", "consequence-unknown", Critical, "kube-belay could not simulate the write (a webhook without dry-run support, a timeout, a server error, an aggregated API whose dry run is not trusted). Critical when the write could have a critical consequence (any delete, RBAC), high otherwise; the rules it could not check count as found for the policy."},
 	{"KB153", "server-warning", Warn, "The API server returned a warning on the dry run (Pod Security, deprecated API, a policy in warn mode)."},
@@ -88,7 +94,6 @@ var Rules = []RuleInfo{
 
 // Planned rules from the design that v0.1 does not ship.
 var Planned = []RuleInfo{
-	{"KB117", "pdb-block", High, "A rollout, scale-down or eviction would violate a PodDisruptionBudget."},
 	{"KB118", "removes-container-or-port", Warn, "A container, or a named port a Service targets, is removed."},
 	{"KB132", "guardrail-change", Critical, "Webhook configurations, admission policies, Pod Security labels or NetworkPolicies are changed or removed."},
 	{"KB134", "node-change", High, "A node is deleted, cordoned or tainted."},
@@ -193,15 +198,28 @@ func PossibleFor(r *classify.Request) []string {
 		if r.Group == "rbac.authorization.k8s.io" {
 			ids = append(ids, "KB131")
 		}
-		if gr == "services" {
-			ids = append(ids, "KB113")
+		switch gr {
+		case "services":
+			ids = append(ids, "KB113", "KB119")
+		case "networking.k8s.io/ingresses":
+			ids = append(ids, "KB119")
+		case "autoscaling/horizontalpodautoscalers":
+			ids = append(ids, "KB120")
+		case "policy/poddisruptionbudgets":
+			ids = append(ids, "KB117")
 		}
 		if workloads[r.Resource] || r.Subresource == "scale" {
 			ids = append(ids, "KB114", "KB115", "KB116")
 		}
 	}
+	if gr == "configmaps" && clusterConfigMaps[r.Namespace+"/"+r.Name] != "" {
+		ids = append(ids, "KB121")
+	}
 	if gr == "secrets" {
 		ids = append(ids, "KB133")
+		if r.Verb == "update" || r.Verb == "patch" {
+			ids = append(ids, "KB135")
+		}
 	}
 	return ids
 }
@@ -234,7 +252,7 @@ func Evaluate(in *Input, cfg Config) []Finding {
 		c.rejected()
 	default:
 		for _, w := range sim.Warnings {
-			c.add("KB153", "the API server warns: %s", safeText(w, 200))
+			c.add("KB153", "the API server warns: %s", safeText(textsafe.Defuse(w), 200))
 		}
 		if in.Req.Verb == "delete" || in.Req.Verb == "deletecollection" {
 			c.deletes()
@@ -243,6 +261,7 @@ func Evaluate(in *Input, cfg Config) []Finding {
 		}
 		c.rbac()
 		c.secret()
+		c.clusterConfig()
 	}
 	sort.SliceStable(c.out, func(i, j int) bool { return c.out[i].Severity.Rank() > c.out[j].Severity.Rank() })
 	return c.out
@@ -394,6 +413,16 @@ func (c *checker) updates() {
 		c.scale(before, after, kobj.Str(before, "kind"))
 		return
 	}
+	if c.in.Req.Subresource == "" {
+		switch kind {
+		case "Service", "Ingress":
+			c.exposure(before, after, kind)
+		case "PodDisruptionBudget":
+			c.pdb(before, after)
+		case "HorizontalPodAutoscaler":
+			c.hpa(before, after)
+		}
+	}
 	if before == nil {
 		return // a new object: no rollout or traffic change
 	}
@@ -494,6 +523,178 @@ func selector(o map[string]any) string {
 	}
 	sort.Strings(parts)
 	return strings.Join(parts, ",")
+}
+
+// ---- exposure, disruption budgets, autoscalers, cluster config ------------------
+
+func serviceType(o map[string]any) string {
+	if t := kobj.Str(o, "spec", "type"); t != "" {
+		return t
+	}
+	return "ClusterIP"
+}
+
+// exposure is KB119: Services and Ingresses that reach outside the
+// cluster's usual paths (R3-H2 of the round-3 review: under [r] a
+// LoadBalancer Service with externalIPs 10.96.0.10 and 8.8.8.8 passed).
+func (c *checker) exposure(before, after map[string]any, kind string) {
+	name := safeText(kobj.Name(after), 120)
+	verb := "creates"
+	if before != nil {
+		verb = "changes"
+	}
+	var parts []string
+	switch kind {
+	case "Service":
+		t := serviceType(after)
+		switch {
+		case before == nil && t != "ClusterIP":
+			parts = append(parts, "type "+safeText(t, 30))
+		case before != nil && serviceType(before) != t:
+			parts = append(parts, "type "+safeText(serviceType(before), 30)+" → "+safeText(t, 30))
+		}
+		if t == "LoadBalancer" && len(parts) > 0 {
+			parts[len(parts)-1] += " (a cloud load balancer, often reachable from the internet)"
+		}
+		if t == "NodePort" && len(parts) > 0 {
+			parts[len(parts)-1] += " (open on a port of every node)"
+		}
+		if ips := stringsOf(kobj.Slice(after, "spec", "externalIPs")); len(ips) > 0 && (before == nil || changed(before, after, "spec", "externalIPs")) {
+			parts = append(parts, "externalIPs "+safeText(strings.Join(ips, ", "), 160)+" (every pod's traffic to these addresses goes to this Service)")
+		}
+		if before != nil && changed(before, after, "spec", "loadBalancerSourceRanges") {
+			parts = append(parts, "loadBalancerSourceRanges change")
+		}
+		if t == "ExternalName" && (before == nil || changed(before, after, "spec", "externalName")) {
+			parts = append(parts, "points the name at "+safeText(kobj.Str(after, "spec", "externalName"), 120))
+		}
+	case "Ingress":
+		var hosts, backends []string
+		for _, r := range kobj.Slice(after, "spec", "rules") {
+			h := kobj.Str(r, "host")
+			if h == "" {
+				h = "*"
+			}
+			hosts = append(hosts, h)
+			for _, p := range kobj.Slice(r, "http", "paths") {
+				if svc := kobj.Str(p, "backend", "service", "name"); svc != "" {
+					backends = append(backends, svc)
+				}
+			}
+		}
+		if svc := kobj.Str(after, "spec", "defaultBackend", "service", "name"); svc != "" {
+			backends = append(backends, svc+" (default)")
+		}
+		if before != nil && !changed(before, after, "spec", "rules") && !changed(before, after, "spec", "tls") && !changed(before, after, "spec", "defaultBackend") &&
+			!changed(before, after, "spec", "ingressClassName") {
+			return
+		}
+		tls := "no TLS"
+		if n := len(kobj.Slice(after, "spec", "tls")); n > 0 {
+			tls = fmt.Sprintf("TLS for %d entr(ies)", n)
+		}
+		parts = append(parts, fmt.Sprintf("traffic from outside the cluster for hosts %s reaches Service(s) %s, %s", safeText(orNone(strings.Join(hosts, ", ")), 200), safeText(orNone(strings.Join(backends, ", ")), 200), tls))
+	}
+	if len(parts) == 0 {
+		return
+	}
+	c.add("KB119", "%s %s %s: %s", verb, kind, name, strings.Join(parts, "; "))
+}
+
+// pdb is KB117: a budget that blocks every drain.
+func (c *checker) pdb(before, after map[string]any) {
+	if before != nil && !changed(before, after, "spec") {
+		return
+	}
+	var parts []string
+	maxU, minA := kobj.Get(after, "spec", "maxUnavailable"), kobj.Get(after, "spec", "minAvailable")
+	if maxU == float64(0) || maxU == "0%" || maxU == "0" || minA == "100%" {
+		parts = append(parts, "allows no voluntary disruption, so node drains and cluster upgrades stop at its pods")
+	}
+	sel := kobj.Map(after, "spec", "selector")
+	if len(kobj.Map(sel, "matchLabels")) == 0 && len(kobj.Slice(sel, "matchExpressions")) == 0 {
+		parts = append(parts, "selects every pod in its namespace")
+	}
+	if len(parts) > 0 {
+		c.add("KB117", "PodDisruptionBudget %s %s", safeText(kobj.Name(after), 120), strings.Join(parts, "; "))
+	}
+}
+
+// hpa is KB120: an autoscaler sets replicas from now on, down too.
+func (c *checker) hpa(before, after map[string]any) {
+	target := func(o map[string]any) string {
+		return strings.ToLower(kobj.Str(o, "spec", "scaleTargetRef", "kind")) + "/" + kobj.Str(o, "spec", "scaleTargetRef", "name")
+	}
+	limits := func(o map[string]any) (int64, int64) {
+		lo, ok := kobj.Int(o, "spec", "minReplicas")
+		if !ok {
+			lo = 1
+		}
+		hi, _ := kobj.Int(o, "spec", "maxReplicas")
+		return lo, hi
+	}
+	lo, hi := limits(after)
+	zero := ""
+	if lo == 0 {
+		zero = " (it can scale it to zero)"
+	}
+	name := safeText(kobj.Name(after), 120)
+	if before == nil {
+		c.add("KB120", "creates HorizontalPodAutoscaler %s: from now on it sets the replicas of %s between %d and %d, and scales it down if it runs more%s", name, safeText(target(after), 160), lo, hi, zero)
+		return
+	}
+	blo, bhi := limits(before)
+	if target(before) != target(after) || lo < blo || hi < bhi {
+		c.add("KB120", "changes HorizontalPodAutoscaler %s: replicas of %s between %d and %d, before %d and %d of %s%s", name, safeText(target(after), 160), lo, hi, blo, bhi, safeText(target(before), 160), zero)
+	}
+}
+
+// clusterConfigMaps are ConfigMaps the cluster itself reads.
+var clusterConfigMaps = map[string]string{
+	"kube-system/aws-auth":                           "on EKS it maps IAM roles and users to Kubernetes users and groups (system:masters is cluster-admin)",
+	"kube-system/coredns":                            "the cluster's DNS: where every pod's name lookups go",
+	"kube-system/kube-proxy":                         "how every node routes Service traffic",
+	"kube-system/kubeadm-config":                     "what kubeadm uses for upgrades and new nodes",
+	"kube-system/kubelet-config":                     "the kubelet configuration nodes read",
+	"kube-system/extension-apiserver-authentication": "how aggregated API servers trust requests",
+	"kube-public/cluster-info":                       "the CA and address new nodes and clients trust",
+}
+
+// clusterConfig is KB121 (critical for aws-auth).
+func (c *checker) clusterConfig() {
+	r := c.in.Req
+	if r.GroupResource() != "configmaps" {
+		return
+	}
+	if r.Verb == "deletecollection" {
+		for _, it := range kobj.Slice(c.in.Sim.After, "items") {
+			m, _ := it.(map[string]any)
+			if n := kobj.Name(m); clusterConfigMaps[r.Namespace+"/"+n] != "" {
+				c.addSev("KB121", Critical, nil, "deletes configmap/%s in %s, with the others: %s", n, r.Namespace, clusterConfigMaps[r.Namespace+"/"+n])
+			}
+		}
+		return
+	}
+	name := r.Name
+	if name == "" {
+		name = kobj.Name(c.in.Sim.After)
+	}
+	what := clusterConfigMaps[r.Namespace+"/"+name]
+	if what == "" {
+		return
+	}
+	verb := "changes"
+	switch {
+	case r.Verb == "delete":
+		verb = "deletes"
+	case c.in.Sim.Before == nil:
+		verb = "creates"
+	}
+	sev := High
+	if name == "aws-auth" {
+		sev = Critical
+	}
+	c.addSev("KB121", sev, nil, "%s configmap/%s in %s: %s", verb, name, r.Namespace, what)
 }
 
 // ---- privileged pods (KB141) ---------------------------------------------------
@@ -808,7 +1009,67 @@ func (c *checker) secret() {
 		if len(changedKeys) > 0 || sim.Before == nil {
 			c.add("KB133", "changes Secret %s (keys changed: %s); values are not shown", kobj.Name(sim.After), orNone(safeText(strings.Join(changedKeys, ", "), 200)))
 		}
+		if sim.Before != nil && sim.After != nil {
+			if erased := secretErasures(sim.Before, sim.After); len(erased) > 0 {
+				c.add("KB135", "this write %s of Secret %s (a Secret the agent got from a list has its values emptied by kube-belay: writing it back erases the real ones)", safeText(strings.Join(erased, "; "), 400), kobj.Name(sim.After))
+			}
+		}
 	}
+}
+
+// secretErasures says, in words and lengths only, which stored values of a
+// Secret a write empties, shortens or removes, and which annotation values
+// it empties (R3-H1 of the round-3 review: `get -o yaml | replace` of a
+// listed Secret wiped its password, and the box showed "(redacted) →
+// (redacted)").
+func secretErasures(before, after map[string]any) []string {
+	var out []string
+	bd, ad := kobj.Map(before, "data"), kobj.Map(after, "data")
+	for _, k := range sortedKeys(bd) {
+		bn := decodedLen(bd[k])
+		if bn == 0 {
+			continue
+		}
+		av, ok := ad[k]
+		switch an := decodedLen(av); {
+		case !ok:
+			out = append(out, fmt.Sprintf("REMOVES data.%s (%d bytes)", k, bn))
+		case an == 0:
+			out = append(out, fmt.Sprintf("ERASES the value of data.%s (%d bytes → empty)", k, bn))
+		case an < bn && kobj.Str(after, "type") != "helm.sh/release.v1":
+			// Helm rewrites its release records all the time; a shorter
+			// record is normal, an empty one is not.
+			out = append(out, fmt.Sprintf("shortens data.%s from %d to %d bytes", k, bn, an))
+		}
+	}
+	ba, aa := kobj.Map(before, "metadata", "annotations"), kobj.Map(after, "metadata", "annotations")
+	for _, k := range sortedKeys(ba) {
+		if v, _ := ba[k].(string); v == "" {
+			continue
+		}
+		if v, ok := aa[k].(string); ok && v == "" {
+			out = append(out, fmt.Sprintf("ERASES the value of annotation %s", k))
+		}
+	}
+	return out
+}
+
+// decodedLen is the length of a Secret data value (base64 in JSON).
+func decodedLen(v any) int {
+	s, _ := v.(string)
+	if b, err := base64.StdEncoding.DecodeString(s); err == nil {
+		return len(b)
+	}
+	return len(s)
+}
+
+func sortedKeys(m map[string]any) []string {
+	ks := make([]string, 0, len(m))
+	for k := range m {
+		ks = append(ks, k)
+	}
+	sort.Strings(ks)
+	return ks
 }
 
 func keys(o map[string]any) string {
