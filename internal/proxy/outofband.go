@@ -209,7 +209,11 @@ func (s *Server) through(p *request) {
 	if !ok {
 		return
 	}
-	if p.sim != nil && p.sim.Err == nil {
+	if p.sim != nil && p.sim.Err == nil && r.Subresource == "" {
+		// A subresource's Before (a Scale, a status) is not the object, as
+		// in watchRefused: compared with the object's baseline, every
+		// approved scale was reported as "changed (generation N → 0) NOT
+		// through kube-belay". The read after this write sets the baseline.
 		s.compare(w, p.sim.Before, p.sim.Before == nil)
 	}
 	s.oob.mu.Lock()
