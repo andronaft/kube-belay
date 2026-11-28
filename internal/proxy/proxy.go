@@ -276,9 +276,9 @@ func (s *Server) handle(w http.ResponseWriter, p *request, repeat string) {
 		}
 	}
 	if simulated && tokenSecret(p) {
-		// The token controller fills such a Secret with a long-lived token of
-		// the service account: a credential request like a TokenRequest
-		// (R3-M3 of the round-3 review).
+		// A service-account token Secret (the token controller fills it
+		// with a long-lived token, R3-M3) or a bootstrap token in
+		// kube-system (R4-M1): a credential request like a TokenRequest.
 		req.Class = classify.Credential
 	}
 	p.decision = s.Policy().Decide(t, req, policy.Facts{Simulated: simulated, Findings: p.findings, Blast: p.blast})
@@ -313,7 +313,8 @@ func (s *Server) handle(w http.ResponseWriter, p *request, repeat string) {
 		s.forward(w, p, audit.Verdict{Action: "allow", By: "kube-belay", Reason: why}, []string{message.NoChangeWarning(p.id)})
 		return
 	}
-	// Helm's own release records, after a yes to the same release.
+	// This client's Helm release records, after a yes to the same release
+	// (writes only when they change nothing but the status: KB154).
 	if s.helmCovered(w, p) {
 		return
 	}
@@ -486,7 +487,7 @@ func (s *Server) pause() string {
 	defer s.floodMu.Unlock()
 	s.pausedUntil = s.now().Add(approve.PauseFor)
 	until := s.pausedUntil.Format("15:04:05")
-	s.printf("%s  PAUSED the agent until %s: requests that would ask you are refused, and the agent is told to stop", s.clock(), until)
+	s.printf("%s  PAUSED the agent until %s: requests that would ask you are refused, and the agent is told to stop. It ends by itself then; there is no key to end it sooner (stop and start kube-belay serve for that). Grants you gave before ([r], [a], a Helm release, a late yes) still let their requests through.", s.clock(), until)
 	return until
 }
 
@@ -788,7 +789,7 @@ func (s *Server) forward(w http.ResponseWriter, p *request, v audit.Verdict, war
 	case v.By == "grant" && strings.HasPrefix(v.Grant, "the rest of"):
 		suffix = ": " + v.Grant
 	case v.By == "grant" && strings.HasPrefix(v.Grant, "helm"):
-		suffix = ": Helm's own record, covered by your yes to the " + v.Grant
+		suffix = ": a record of this client's Helm, status only, covered by your yes to the " + v.Grant
 	}
 	if v.By != "observe" {
 		s.printf("%s  %-6s %-8s %s %s %s%s", s.clock(), short(req.Class), label, p.id, req.Action(), consequence.SafeText(req.Target(), 100), suffix)
@@ -930,11 +931,14 @@ func clusterWarnings(resp *http.Response) error {
 		for v != "" {
 			m := warningRe.FindStringSubmatchIndex(v)
 			if m == nil {
-				resp.Header.Add("Warning", warningValue(message.ClusterWarning(v)))
+				resp.Header.Add("Warning", warningValue(message.ClusterWarning(asciiReplacer.Replace(v))))
 				break
 			}
 			text := strings.ReplaceAll(strings.ReplaceAll(v[m[6]:m[7]], `\"`, `"`), `\\`, `\`)
-			resp.Header.Add("Warning", warningValue(message.ClusterWarning(text)))
+			// Mapped to ASCII before defusing: "kube─belay" became
+			// "kube-belay" after Defuse had looked (R4-L2 of the round-4
+			// review).
+			resp.Header.Add("Warning", warningValue(message.ClusterWarning(asciiReplacer.Replace(text))))
 			v = v[m[1]:]
 		}
 	}

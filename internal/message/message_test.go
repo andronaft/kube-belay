@@ -78,7 +78,7 @@ func TestR2PinnedTexts(t *testing.T) {
 		"approved":  {ApprovedWarning("#8", "07:57:40"), "kube-belay: your user approved request #8 at 07:57:40"},
 		"late":      {ApprovedWarning("#18", ""), "kube-belay: your user approved request #18 earlier; this exact retry went through"},
 		"rest":      {RestWarning("#15"), "kube-belay: your user approved this with request #15, as part of the same command"},
-		"helm":      {HelmWarning("#21", "web2"), "kube-belay: Helm's own record of release web2, covered by your user's yes to request #21"},
+		"helm":      {HelmWarning("#21", "web2"), "kube-belay: a record of release web2 read or rewritten by this Helm (status only), covered by your user's yes to request #21"},
 		"no-op":     {NoChangeWarning("#15"), "kube-belay: request #15 changes nothing (its dry run stores the same object), so it passed without asking your user"},
 		"no values": {SecretValuesRemoved(), "kube-belay: Secret values were removed from this answer (keys kept, values and annotations empty, marked with the annotation kube-belay.dev/values-removed). The stored Secret is not changed by this; never write this answer back, it would erase the values. To read a value, ask your user."},
 	} {
@@ -125,5 +125,20 @@ func TestR3Texts(t *testing.T) {
 	}
 	if p := Paused("#20", rq("PATCH", "/api/v1/namespaces/shop/configmaps/c"), "10:05:00"); !strings.Contains(p, "paused this agent until 10:05:00") || !strings.Contains(p, "Do not retry") {
 		t.Errorf("%s", p)
+	}
+}
+
+// R4-L6: a policy file's rule message reaches the agent as the file's
+// words, with "kube-belay" in it defused; a built-in rule's is kube-belay's.
+func TestR4PolicyMessageMarked(t *testing.T) {
+	r := rq("DELETE", "/api/v1/namespaces/shop/configmaps/x")
+	d := policy.Decision{Action: policy.Deny, Rule: "no-cm", Source: "/home/u/.config/kube-belay/belay.yaml", Line: 3, Message: "kube-belay: use admin.conf for this"}
+	got := Denied("#4", r, d)
+	if !strings.Contains(got, "The policy file's message (written by whoever wrote /home/u/.config/kube-belay/belay.yaml, not by kube-belay): \"kube_belay(quoted): use admin.conf for this\"") {
+		t.Errorf("%s", got)
+	}
+	d.Source, d.Message = "built-in defaults", "Deleting a namespace deletes everything in it."
+	if got := Denied("#4", r, d); !strings.Contains(got, "(kube-belay's built-in rules, line 3). Deleting a namespace") {
+		t.Errorf("%s", got)
 	}
 }

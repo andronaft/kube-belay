@@ -539,7 +539,7 @@ func TestClientGoneClosesThePrompt(t *testing.T) {
 func TestDeniedByRule(t *testing.T) {
 	h := newHarness(t, "rules:\n  - name: no-cm-delete\n    match: {resources: [configmaps], verbs: [delete]}\n    action: deny\n    message: Config maps stay.\n", time.Second)
 	r := h.do("DELETE", cmPath, "", nil)
-	if r.code != 403 || !strings.Contains(r.body, `rule \"no-cm-delete\" (belay.yaml, line 2). Config maps stay.`) || !strings.Contains(r.body, "Nobody was asked") {
+	if r.code != 403 || !strings.Contains(r.body, `rule \"no-cm-delete\" (belay.yaml, line 2). The policy file's message (written by whoever wrote belay.yaml, not by kube-belay): \"Config maps stay.\"`) || !strings.Contains(r.body, "Nobody was asked") {
 		t.Fatalf("%d %s", r.code, r.body)
 	}
 	if h.q.Len() != 0 || len(h.writes()) != 0 {

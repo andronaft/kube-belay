@@ -193,7 +193,7 @@ func (o *outOfBand) add(w *watched) bool {
 // change made around kube-belay before this write is still reported (one
 // no-op write used to hide it, R3-M2). The object is then read again for a
 // new baseline; a change made around kube-belay between this write and
-// that read is not seen.
+// that read is not seen, unless the write changed nothing.
 func (s *Server) through(p *request) {
 	r := p.req
 	path := objectPath(r, r.Name)
@@ -213,7 +213,12 @@ func (s *Server) through(p *request) {
 		s.compare(w, p.sim.Before, p.sim.Before == nil)
 	}
 	s.oob.mu.Lock()
-	w.rebase = true
+	// A write whose dry run stores the same object leaves the baseline as
+	// it is: before, a no-op write followed quickly by a change around
+	// kube-belay was never reported (R4-L1 of the round-4 review). After a
+	// write that changes something, the next read is the new baseline (the
+	// window A10 of the threat model describes).
+	w.rebase = noop(p) == ""
 	w.next = s.now().Add(checks[0])
 	s.oob.mu.Unlock()
 }

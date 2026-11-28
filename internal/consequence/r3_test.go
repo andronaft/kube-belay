@@ -60,7 +60,7 @@ data: {password: "", token: eA==}
 		}
 	}
 	// A new value of the same or greater length is not an erase.
-	after2 := obj(t, "apiVersion: v1\nkind: Secret\nmetadata: {name: db, namespace: shop}\ndata: {password: bmV3LXBhc3N3b3JkLTQ1Ng==, user: c2hvcA==, token: bG9uZy10b2tlbg==}\n")
+	after2 := obj(t, "apiVersion: v1\nkind: Secret\nmetadata: {name: db, namespace: shop, annotations: {kubectl.kubernetes.io/last-applied-configuration: \"{}\", note: keep-me}}\ndata: {password: bmV3LXBhc3N3b3JkLTQ1Ng==, user: c2hvcA==, token: bG9uZy10b2tlbg==}\n")
 	fs = Evaluate(&Input{Req: r, Sim: &simulate.Simulation{Before: before, After: after2}}, Config{})
 	none(t, fs, "KB135")
 }

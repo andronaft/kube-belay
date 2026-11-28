@@ -9,6 +9,7 @@ import (
 	"mime"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/andronaft/kube-belay/internal/classify"
 	"github.com/andronaft/kube-belay/internal/kobj"
@@ -198,17 +199,41 @@ func withheld(w http.ResponseWriter, err error) bool {
 	return true
 }
 
-// tokenSecret reports whether a write makes a Secret that the token
-// controller fills with a service account's token: type
-// kubernetes.io/service-account-token, or the service-account annotation
-// added. When the write could not be dry-run, the body decides.
+// tokenSecret reports whether a write makes a Secret that is a cluster
+// credential:
+//
+//   - one the token controller fills with a service account's token: type
+//     kubernetes.io/service-account-token, or the service-account
+//     annotation added (R3-M3 of the round-3 review);
+//   - a bootstrap token: any write of a Secret in kube-system of type
+//     bootstrap.kubernetes.io/token or named bootstrap-token-<id>. The
+//     agent chooses the token, and with bootstrap-token authentication on
+//     (kubeadm's default) it signs in as system:bootstrappers with it; on
+//     kubeadm the auto-approved node certificate request then gives it a
+//     node identity (R4-M1 of the round-4 review).
+//
+// Other Secret types (Opaque, tls, dockerconfigjson, basic-auth, ssh-auth)
+// hold what the writer already knows; nothing in the cluster mints a
+// credential from them. When the write could not be dry-run, the body
+// decides.
 func tokenSecret(p *request) bool {
 	r := p.req
 	if r.GroupResource() != "secrets" || r.Verb != "create" && r.Verb != "update" && r.Verb != "patch" {
 		return false
 	}
 	const typ, ann = "kubernetes.io/service-account-token", "kubernetes.io/service-account.name"
+	const boot, bootPrefix = "bootstrap.kubernetes.io/token", "bootstrap-token-"
 	sim := p.sim
+	if r.Namespace == "kube-system" {
+		name := r.Name
+		if name == "" && sim != nil {
+			name = kobj.Name(sim.After)
+		}
+		if strings.HasPrefix(name, bootPrefix) || bytes.Contains(r.Body, []byte(boot)) || bytes.Contains(r.Body, []byte(bootPrefix)) ||
+			sim != nil && (kobj.Str(sim.After, "type") == boot || kobj.Str(sim.Before, "type") == boot) {
+			return true
+		}
+	}
 	if sim == nil || sim.Err != nil || sim.After == nil {
 		return bytes.Contains(r.Body, []byte(typ)) || bytes.Contains(r.Body, []byte(ann))
 	}

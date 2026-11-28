@@ -165,6 +165,11 @@ func Serve(args []string, stdout, stderr io.Writer) int {
 	if ppath != "" {
 		fmt.Fprintf(stdout, "            sha256 %s\n", pol.SHA256)
 	}
+	if ppath != "" && *policyPath == "" {
+		// R4-L6 of the round-4 review: a file found there is in force even
+		// when it only adds deny rules, and its rule messages reach the agent.
+		fmt.Fprintf(stdout, "            not named with --policy: if you did not write this file, look at it (an agent running as your OS user can write there; its rule messages reach the agent, marked as the file's words)\n")
+	}
 	if policy.LocalIgnored(*policyPath) {
 		fmt.Fprintf(stdout, "            ./belay.yaml is here but NOT used: the agent can usually write in this folder. Use --policy ./belay.yaml to use it.\n")
 	}

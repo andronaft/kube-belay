@@ -214,7 +214,8 @@ func TestR2HelmReleaseGrant(t *testing.T) {
 	list := "/api/v1/namespaces/default/secrets"
 	rec := list + "/sh.helm.release.v1.web2.v1"
 	h.fake.mu.Lock()
-	h.fake.put(rec, map[string]any{"kind": "Secret", "apiVersion": "v1", "type": "helm.sh/release.v1", "metadata": map[string]any{"name": "sh.helm.release.v1.web2.v1", "namespace": "default"}, "data": map[string]any{"release": "eA=="}})
+	h.fake.put(rec, map[string]any{"kind": "Secret", "apiVersion": "v1", "type": "helm.sh/release.v1", "data": map[string]any{"release": helmRecordData("web2", "default", 1, "pending-install", "kind: ConfigMap\nmetadata: {name: web2-cm}\n")},
+		"metadata": map[string]any{"name": "sh.helm.release.v1.web2.v1", "namespace": "default", "labels": map[string]any{"owner": "helm", "name": "web2", "status": "pending-install", "version": "1"}}})
 	// The list holds the record and a Secret labelled like one (R3-C1): only
 	// the record reaches Helm.
 	h.fake.put(list, map[string]any{"kind": "SecretList", "apiVersion": "v1", "metadata": map[string]any{}, "items": []any{
@@ -231,16 +232,18 @@ func TestR2HelmReleaseGrant(t *testing.T) {
 		t.Errorf("the prompt's listing: %+v", a.Helm)
 	}
 	h.q.Answer(a, approve.Verdict{Action: policy.Allow})
-	if r := wait(t, ch); r.code != 200 || strings.Contains(r.body, "c2VjcmV0") || strings.Contains(r.body, "db-like") || !strings.Contains(r.body, "eA==") ||
+	if r := wait(t, ch); r.code != 200 || strings.Contains(r.body, "c2VjcmV0") || strings.Contains(r.body, "db-like") || !strings.Contains(r.body, helmRecordData("web2", "default", 1, "pending-install", "kind: ConfigMap\nmetadata: {name: web2-cm}\n")) ||
 		!strings.Contains(strings.Join(r.warning, " "), "not Helm records of release web2") {
 		t.Fatalf("list: %d %s %v", r.code, r.body, r.warning)
 	}
 	// The record: covered, values kept for Helm on the read, a HELM line.
-	if r := h.do("GET", rec, "", helmUA); r.code != 200 || h.q.Len() != 0 || !strings.Contains(r.body, "eA==") {
+	if r := h.do("GET", rec, "", helmUA); r.code != 200 || h.q.Len() != 0 || !strings.Contains(r.body, helmRecordData("web2", "default", 1, "pending-install", "kind: ConfigMap\nmetadata: {name: web2-cm}\n")) {
 		t.Fatalf("record read: %d queue %d %s", r.code, h.q.Len(), r.body)
 	}
-	if r := h.do("PATCH", rec, `{"metadata":{"labels":{"status":"deployed"}}}`, helmUA); r.code != 200 || h.q.Len() != 0 ||
-		!strings.Contains(strings.Join(r.warning, " "), "Helm's own record of release web2, covered by your user's yes to request "+a.ID) {
+	// Helm's status rewrite (pending-install → deployed, nothing else).
+	deployed := `{"metadata":{"labels":{"status":"deployed"}},"data":{"release":"` + helmRecordData("web2", "default", 1, "deployed", "kind: ConfigMap\nmetadata: {name: web2-cm}\n") + `"}}`
+	if r := h.do("PATCH", rec, deployed, helmUA); r.code != 200 || h.q.Len() != 0 ||
+		!strings.Contains(strings.Join(r.warning, " "), "a record of release web2 read or rewritten by this Helm (status only), covered by your user's yes to request "+a.ID) {
 		t.Fatalf("record write: %d queue %d %v", r.code, h.q.Len(), r.warning)
 	}
 	if !strings.Contains(out.all(), "HELM") {

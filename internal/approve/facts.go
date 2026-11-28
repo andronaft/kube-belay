@@ -195,7 +195,7 @@ func orDash(s string) string {
 	return s
 }
 
-// HelmRelease says which Helm release a request of Helm's own release
+// HelmRelease says which Helm release a request of a client's Helm release
 // records belongs to: a Secret named sh.helm.release.v1.<release>.v<N>
 // (read, created, changed or deleted), or a list of Secrets selected by
 // owner=helm,name=<release>. Only these: an annotation or label on some
@@ -241,7 +241,7 @@ func HelmRelease(r *classify.Request, obj map[string]any) (release, ns string, r
 }
 
 // HelmRecordType is the type of Helm 3 and 4 release records.
-const HelmRecordType = "helm.sh/release.v1"
+const HelmRecordType = consequence.HelmRecordType
 
 // helmRecordRelease reads the release from a record name
 // sh.helm.release.v1.<release>.v<N> (N digits).
@@ -272,7 +272,7 @@ func GenuineHelmRecord(obj map[string]any, release, ns string) bool {
 	return ok && rel == release && kobj.Str(obj, "type") == HelmRecordType && kobj.Namespace(obj) == ns
 }
 
-// HelmNote says what a request is when it is Helm's own bookkeeping: the
+// HelmNote says what a request is when it is Helm bookkeeping: the
 // release records Helm keeps as Secrets (sh.helm.release.v1.<name>.v<N>,
 // label owner=helm). "" for anything else.
 func HelmNote(r *classify.Request, after map[string]any) string {
@@ -288,7 +288,7 @@ func HelmNote(r *classify.Request, after map[string]any) string {
 		if i := strings.LastIndex(rest, ".v"); i > 0 {
 			rel, rev = rest[:i], rest[i+2:]
 		}
-		return fmt.Sprintf("Helm's own record of release %s, revision %s: bookkeeping that holds the chart's rendered manifests and values, not a Secret your app uses", consequence.SafeText(rel, 100), consequence.SafeText(rev, 10))
+		return fmt.Sprintf("a Helm release record of release %s, revision %s, written by this client: Helm bookkeeping that holds the chart's rendered manifests and values (not a Secret your app uses), and that Helm, yours included, acts on later", consequence.SafeText(rel, 100), consequence.SafeText(rev, 10))
 	}
 	if (r.Verb == "list" || r.Verb == "watch") && strings.Contains(r.RawQuery, "owner%3Dhelm") {
 		return "Helm reading its release records (owner=helm): they hold the values of every Helm release in this namespace"

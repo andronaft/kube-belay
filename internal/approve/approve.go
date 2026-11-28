@@ -417,7 +417,7 @@ func (g *Grants) TakeRest(batchKey string, r *classify.Request, sim *simulate.Si
 	return *rest, true
 }
 
-// HelmIdle and HelmMax bound a Helm release grant: Helm's own record reads
+// HelmIdle and HelmMax bound a Helm release grant: this client's record reads
 // and writes for one release, from one connection, after the person said
 // yes to a request of that release.
 const (
@@ -512,7 +512,7 @@ var plainResources = map[string]bool{
 }
 
 // PlainKinds names what "yes to the rest" covers, for the prompt.
-const PlainKinds = "new ConfigMaps, ServiceAccounts, Events and ClusterIP Services without externalIPs"
+const PlainKinds = "new ConfigMaps, ServiceAccounts, Events and ClusterIP Services without externalIPs, none named like the cluster's own (kubernetes, kube-dns, kube-root-ca.crt, default)"
 
 // ProtectedNamespace reports whether writes in ns are always shown one by
 // one: [r], [a] and a batch yes never cover them.
@@ -523,8 +523,10 @@ func ProtectedNamespace(ns string) bool {
 // RestCovers reports whether "yes to the rest" (and a batch yes) may cover
 // a write the person was not shown: the creation of a new object of a
 // plain kind (sim says it did not exist), in a namespace that is not
-// protected, with no finding above info; a Service only of type ClusterIP
-// without externalIPs.
+// protected, with no finding above info, not of a reserved name (a
+// Service kubernetes or kube-dns, a ConfigMap kube-root-ca.crt, a
+// ServiceAccount default); a Service only of type ClusterIP without
+// externalIPs.
 func RestCovers(r *classify.Request, sim *simulate.Simulation, findings []consequence.Finding) bool {
 	if r.Class != classify.Write || r.Verb == "delete" || r.Verb == "deletecollection" || !plainResources[r.GroupResource()] ||
 		r.Subresource != "" || r.Namespace == "" || ProtectedNamespace(r.Namespace) || r.Aggregated != "" ||
@@ -534,6 +536,9 @@ func RestCovers(r *classify.Request, sim *simulate.Simulation, findings []conseq
 	if sim == nil || sim.Err != nil || sim.Rejected != nil || sim.Before != nil || sim.After == nil {
 		return false // not known to be a new object
 	}
+	if reservedNames[r.GroupResource()+"/"+kobj.Name(sim.After)] {
+		return false
+	}
 	if r.GroupResource() == "services" {
 		t := kobj.Str(sim.After, "spec", "type")
 		return (t == "" || t == "ClusterIP") && len(kobj.Slice(sim.After, "spec", "externalIPs")) == 0
@@ -541,14 +546,27 @@ func RestCovers(r *classify.Request, sim *simulate.Simulation, findings []conseq
 	return true
 }
 
+// reservedNames are names the cluster gives meaning to, in any namespace:
+// [r] and a batch yes never cover a new object of this name (R4-M3 of the
+// round-4 review: a Service named kubernetes passed under [r]; the
+// kubelet hands its address to every new pod of the namespace as the API
+// server's).
+var reservedNames = map[string]bool{
+	"services/kubernetes": true, "services/kube-dns": true,
+	"configmaps/kube-root-ca.crt": true, "serviceaccounts/default": true,
+}
+
 // riskyResources are never covered by "yes to similar" either: one more
-// write of these can hand out the cluster.
+// write of these can hand out the cluster, or move a Service's traffic
+// (EndpointSlices, Endpoints, Gateway API objects: R4-M2 of the round-4
+// review).
 func riskyResource(r *classify.Request) bool {
 	switch r.Group {
-	case "rbac.authorization.k8s.io", "admissionregistration.k8s.io", "apiextensions.k8s.io", "apiregistration.k8s.io", "certificates.k8s.io":
+	case "rbac.authorization.k8s.io", "admissionregistration.k8s.io", "apiextensions.k8s.io", "apiregistration.k8s.io", "certificates.k8s.io",
+		"discovery.k8s.io", "gateway.networking.k8s.io":
 		return true
 	}
-	return r.Group == "" && (r.Resource == "nodes" || r.Resource == "namespaces")
+	return r.Group == "" && (r.Resource == "nodes" || r.Resource == "namespaces" || r.Resource == "endpoints")
 }
 
 // OneShotTTL is how long a late approval waits for its retry.

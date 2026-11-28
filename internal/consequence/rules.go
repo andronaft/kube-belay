@@ -79,14 +79,15 @@ var Rules = []RuleInfo{
 	{"KB114", "scale-down", High, "Replicas go to 0, or drop by half or more, on the object or through /scale."},
 	{"KB115", "recreate-rollout", High, "The pod template changes on a Deployment with strategy Recreate: all pods stop before new ones start."},
 	{"KB116", "rolling-restart", Info, "The pod template changes: a rolling restart of the workload's pods (image changes are named)."},
-	{"KB117", "pdb-block", High, "A PodDisruptionBudget allows no voluntary disruption (maxUnavailable 0, minAvailable 100%) or selects every pod of its namespace: node drains and cluster upgrades stop at those pods."},
-	{"KB119", "exposure", High, "A Service is made reachable from outside its pods' usual path: type LoadBalancer, NodePort or ExternalName, externalIPs (with them every pod's traffic to those addresses goes to the Service, CVE-2020-8554), or a change of type, externalIPs, load balancer source ranges or external name; an Ingress is created, or its hosts, TLS or backends change."},
-	{"KB120", "autoscaler-limits", High, "A HorizontalPodAutoscaler is created (from then on it sets the target's replicas, down too), or its minimum or maximum goes down, or its target changes."},
+	{"KB117", "pdb-block", High, "A PodDisruptionBudget allows no voluntary disruption (maxUnavailable 0 or 0%, minAvailable 100%, however spelled) or selects every pod of its namespace: node drains and cluster upgrades stop at those pods."},
+	{"KB119", "exposure", High, "A Service is made reachable from outside its pods' usual path: type LoadBalancer, NodePort or ExternalName, externalIPs (with them every pod's traffic to those addresses goes to the Service, CVE-2020-8554), or a change of type, externalIPs, load balancer source ranges or external name; a Service named kubernetes (outside default) or kube-dns (outside kube-system) is created, which pods of its namespace take for the API server or DNS; an Ingress is created, or its hosts, TLS or backends change; an EndpointSlice or Endpoints is written that sets where an existing or future Service's traffic goes (high when it names addresses that are not pods, or is not the controller's); a Gateway API Gateway or route (HTTPRoute, GRPCRoute, TCPRoute, TLSRoute, UDPRoute) is written."},
+	{"KB120", "autoscaler-limits", High, "A HorizontalPodAutoscaler is created (from then on it sets the target's replicas, down too), or its minimum or maximum goes down, or its target or its metrics (what it scales on, and at which value) change."},
 	{"KB121", "cluster-config", High, "A ConfigMap the cluster itself reads is created, changed or deleted: aws-auth (critical: on EKS it maps IAM identities to groups such as system:masters), coredns, kube-proxy, kubeadm-config, kubelet-config, extension-apiserver-authentication in kube-system, cluster-info in kube-public."},
 	{"KB131", "rbac-escalation", Critical, "A binding grants a powerful role (cluster-admin, admin, edit, or any role whose rules are dangerous) or binds a broad group (system:authenticated, system:serviceaccounts, system:unauthenticated); or a Role or ClusterRole gains dangerous rules (*, escalate, bind, impersonate, pods/exec or attach (create or get), pods/ephemeralcontainers, serviceaccounts/token, nodes/proxy, CSR approval, webhook configurations, nonResourceURLs *) or an aggregate-to-admin/edit/view label. Reading Secrets, creating pods or workloads (they run as any service account of the namespace) and changing nodes are reported as high."},
 	{"KB141", "privileged-pod", High, "A Pod, or the pod template of a workload, reaches past its container: privileged, hostPID, hostNetwork or hostIPC, a hostPath volume, or a dangerous added capability (SYS_ADMIN, NET_ADMIN, SYS_PTRACE, ALL …). On an update it fires when such a template changes."},
 	{"KB133", "secret-change", Warn, "A Secret is created, changed or deleted; keys are named, values are never shown."},
-	{"KB135", "secret-erase", High, "A write to a Secret empties, shortens or removes a stored value, or empties an annotation value (lengths named, values never shown). The values in a Secret list kube-belay passed to the agent were emptied, so writing such a Secret back erases the real ones."},
+	{"KB135", "secret-erase", High, "A write to a Secret empties, shortens or removes a stored value, or empties or removes an annotation (lengths named, values never shown). The values in a Secret list kube-belay passed to the agent were emptied, so writing such a Secret back erases the real ones."},
+	{"KB154", "helm-record", High, "A Helm release record (a Secret of type helm.sh/release.v1) is written with content its stored revision does not have, or one kube-belay cannot read: the record tells Helm, the person's own Helm included, which objects the release manages (upgrade deletes the ones the new chart lacks, rollback re-applies them, uninstall deletes them) and which hooks to run. The finding lists the objects (kind, namespace, name) and hooks (event, kind, name). A rewrite that changes only the status (pending to deployed, superseded, uninstalling) has none."},
 	{"KB151", "server-rejected", Info, "The API server refuses the write in a dry run; the real write would fail the same way, so nothing is sent."},
 	{"KB152", "consequence-unknown", Critical, "kube-belay could not simulate the write (a webhook without dry-run support, a timeout, a server error, an aggregated API whose dry run is not trusted). Critical when the write could have a critical consequence (any delete, RBAC), high otherwise; the rules it could not check count as found for the policy."},
 	{"KB153", "server-warning", Warn, "The API server returned a warning on the dry run (Pod Security, deprecated API, a policy in warn mode)."},
@@ -201,12 +202,15 @@ func PossibleFor(r *classify.Request) []string {
 		switch gr {
 		case "services":
 			ids = append(ids, "KB113", "KB119")
-		case "networking.k8s.io/ingresses":
+		case "networking.k8s.io/ingresses", "endpoints", "discovery.k8s.io/endpointslices":
 			ids = append(ids, "KB119")
 		case "autoscaling/horizontalpodautoscalers":
 			ids = append(ids, "KB120")
 		case "policy/poddisruptionbudgets":
 			ids = append(ids, "KB117")
+		}
+		if r.Group == "gateway.networking.k8s.io" {
+			ids = append(ids, "KB119")
 		}
 		if workloads[r.Resource] || r.Subresource == "scale" {
 			ids = append(ids, "KB114", "KB115", "KB116")
@@ -219,6 +223,9 @@ func PossibleFor(r *classify.Request) []string {
 		ids = append(ids, "KB133")
 		if r.Verb == "update" || r.Verb == "patch" {
 			ids = append(ids, "KB135")
+		}
+		if r.Verb != "delete" && r.Verb != "deletecollection" {
+			ids = append(ids, "KB154")
 		}
 	}
 	return ids
@@ -261,6 +268,7 @@ func Evaluate(in *Input, cfg Config) []Finding {
 		}
 		c.rbac()
 		c.secret()
+		c.helmRecord()
 		c.clusterConfig()
 	}
 	sort.SliceStable(c.out, func(i, j int) bool { return c.out[i].Severity.Rank() > c.out[j].Severity.Rank() })
@@ -417,6 +425,10 @@ func (c *checker) updates() {
 		switch kind {
 		case "Service", "Ingress":
 			c.exposure(before, after, kind)
+		case "EndpointSlice", "Endpoints":
+			c.endpoints(before, after, kind)
+		case "Gateway", "HTTPRoute", "GRPCRoute", "TCPRoute", "TLSRoute", "UDPRoute":
+			c.gateway(before, after, kind)
 		case "PodDisruptionBudget":
 			c.pdb(before, after)
 		case "HorizontalPodAutoscaler":
@@ -568,6 +580,11 @@ func (c *checker) exposure(before, after map[string]any, kind string) {
 		if t == "ExternalName" && (before == nil || changed(before, after, "spec", "externalName")) {
 			parts = append(parts, "points the name at "+safeText(kobj.Str(after, "spec", "externalName"), 120))
 		}
+		if before == nil {
+			if why := ReservedService(kobj.Namespace(after), kobj.Name(after)); why != "" {
+				parts = append(parts, why)
+			}
+		}
 	case "Ingress":
 		var hosts, backends []string
 		for _, r := range kobj.Slice(after, "spec", "rules") {
@@ -608,7 +625,11 @@ func (c *checker) pdb(before, after map[string]any) {
 	}
 	var parts []string
 	maxU, minA := kobj.Get(after, "spec", "maxUnavailable"), kobj.Get(after, "spec", "minAvailable")
-	if maxU == float64(0) || maxU == "0%" || maxU == "0" || minA == "100%" {
+	// The API server takes "00%" and "0100%" too (R4-L3 of the round-4
+	// review): the number is parsed, not the spelling compared.
+	maxN, _, maxOK := intOrPercent(maxU)
+	minN, minPct, minOK := intOrPercent(minA)
+	if maxOK && maxN == 0 || minOK && minPct && minN >= 100 {
 		parts = append(parts, "allows no voluntary disruption, so node drains and cluster upgrades stop at its pods")
 	}
 	sel := kobj.Map(after, "spec", "selector")
@@ -644,8 +665,14 @@ func (c *checker) hpa(before, after map[string]any) {
 		return
 	}
 	blo, bhi := limits(before)
-	if target(before) != target(after) || lo < blo || hi < bhi {
-		c.add("KB120", "changes HorizontalPodAutoscaler %s: replicas of %s between %d and %d, before %d and %d of %s%s", name, safeText(target(after), 160), lo, hi, blo, bhi, safeText(target(before), 160), zero)
+	metrics := ""
+	if changed(before, after, "spec", "metrics") {
+		// A higher target value scales the workload down to minReplicas
+		// (R4-L4 of the round-4 review: CPU 80 % → 1000 %).
+		metrics = fmt.Sprintf("; what it scales on changes: %s → %s", safeText(hpaMetrics(before), 200), safeText(hpaMetrics(after), 200))
+	}
+	if target(before) != target(after) || lo < blo || hi < bhi || metrics != "" {
+		c.add("KB120", "changes HorizontalPodAutoscaler %s: replicas of %s between %d and %d, before %d and %d of %s%s%s", name, safeText(target(after), 160), lo, hi, blo, bhi, safeText(target(before), 160), zero, metrics)
 	}
 }
 
@@ -1049,6 +1076,8 @@ func secretErasures(before, after map[string]any) []string {
 		}
 		if v, ok := aa[k].(string); ok && v == "" {
 			out = append(out, fmt.Sprintf("ERASES the value of annotation %s", k))
+		} else if !ok {
+			out = append(out, fmt.Sprintf("REMOVES annotation %s", k))
 		}
 	}
 	return out

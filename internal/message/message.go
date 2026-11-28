@@ -90,7 +90,14 @@ func why(d policy.Decision, r *classify.Request) string {
 	}
 	s := fmt.Sprintf("rule %q (%s).", d.Rule, loc)
 	if d.Message != "" {
-		s += " " + consequence.SafeText(d.Message, 200)
+		if d.Source == "built-in defaults" {
+			s += " " + consequence.SafeText(d.Message, 200)
+		} else {
+			// A policy file's message is the file's words, not kube-belay's:
+			// a file an agent wrote must not speak as kube-belay to the next
+			// session (R4-L6 of the round-4 review).
+			s += " The policy file's message (written by whoever wrote " + src + ", not by kube-belay): \"" + textsafe.Defuse(consequence.SafeText(d.Message, 200)) + "\""
+		}
 	}
 	if d.Unsure {
 		s += " (kube-belay could not see the whole effect of this request, so it could not rule this consequence out.)"
@@ -226,10 +233,10 @@ func RestWarning(id string) string {
 	return fmt.Sprintf("kube-belay: your user approved this with request %s, as part of the same command", id)
 }
 
-// HelmWarning goes with Helm's own release-record request covered by a
+// HelmWarning goes with a release-record request of this client's Helm covered by a
 // yes to the same release.
 func HelmWarning(id, release string) string {
-	return fmt.Sprintf("kube-belay: Helm's own record of release %s, covered by your user's yes to request %s", consequence.SafeText(release, 100), id)
+	return fmt.Sprintf("kube-belay: a record of release %s read or rewritten by this Helm (status only), covered by your user's yes to request %s", consequence.SafeText(release, 100), id)
 }
 
 // HelmNotRecords goes with a read of a release's records whose answer held

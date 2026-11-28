@@ -208,11 +208,26 @@ func TestR3HelmGrantCoversGenuineRecordsOnly(t *testing.T) {
 	go func() { ch <- h.do("GET", list+"?labelSelector=name%3Dweb2%2Cowner%3Dhelm", "", helmUA) }()
 	h.q.Answer(h.next(), approve.Verdict{Action: policy.Allow})
 	wait(t, ch)
-	// A genuine record create passes on the grant.
-	if r := h.do("POST", list, `{"apiVersion":"v1","kind":"Secret","type":"helm.sh/release.v1","metadata":{"name":"sh.helm.release.v1.web2.v1","namespace":"default"},"data":{"release":"eA=="}}`, helmUA); r.code != 201 || h.q.Len() != 0 {
+	// A genuine record create is asked on its own since round 4 (KB154:
+	// what it lists is what Helm acts on later); its status rewrite then
+	// passes on the grant.
+	labels := `"labels":{"owner":"helm","name":"web2","status":"%s","version":"1"}`
+	mk := func(status string) string {
+		return `{"apiVersion":"v1","kind":"Secret","type":"helm.sh/release.v1","metadata":{"name":"sh.helm.release.v1.web2.v1","namespace":"default",` +
+			fmt.Sprintf(labels, status) + `},"data":{"release":"` + helmRecordData("web2", "default", 1, status, "kind: ConfigMap\nmetadata: {name: web2-cm}\n") + `"}}`
+	}
+	go func() { ch <- h.do("POST", list, mk("pending-install"), helmUA) }()
+	a := h.next()
+	if !strings.Contains(approve.Render(a, false), "KB154") || !strings.Contains(approve.Render(a, false), "ConfigMap web2-cm") {
+		t.Errorf("the record create's box does not list what it tells Helm:\n%s", approve.Render(a, false))
+	}
+	h.q.Answer(a, approve.Verdict{Action: policy.Allow})
+	if r := wait(t, ch); r.code != 201 {
 		t.Fatalf("genuine record: %d %s", r.code, r.body)
 	}
-	_ = rec
+	if r := h.do("PUT", rec, mk("deployed"), helmUA); r.code != 200 || h.q.Len() != 0 {
+		t.Fatalf("status rewrite: %d %s", r.code, r.body)
+	}
 	// An Opaque Secret named like the next record is asked.
 	go func() {
 		ch <- h.do("POST", list, `{"apiVersion":"v1","kind":"Secret","type":"Opaque","metadata":{"name":"sh.helm.release.v1.web2.v2","namespace":"default"},"data":{"x":"eA=="}}`, helmUA)

@@ -49,7 +49,7 @@ func TestR2HelmRelease(t *testing.T) {
 		"What goes to the agent's Helm: the release records of web2 in demo, in full. Helm release records contain the chart's values, which may include passwords; the agent's Helm reads them, and the agent can print them (`helm get values`).",
 		"Records now: sh.helm.release.v1.web2.v1",
 		"NOT passed on: db-creds (selected too, but not genuine Helm records of web2: kube-belay removes them from the answer).",
-		"A yes also lets through, from this connection until it is quiet for 30s, Helm's own reads and writes of release web2's records in demo",
+		"A yes also lets through, from this connection until it is quiet for 30s, this client's reads of release web2's records in demo, with their values, and its record writes that change only a record's status. A record that changes what Helm manages or runs is asked on its own",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("helm list box lacks %q:\n%s", want, out)

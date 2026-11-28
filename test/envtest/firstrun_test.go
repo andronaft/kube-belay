@@ -149,7 +149,7 @@ func TestObserveModeWithKubectl(t *testing.T) {
 	t.Logf("kubectl printed in observe mode:\n%s", r.stderr)
 }
 
-// Helm through kube-belay: its release records are labelled as Helm's own
+// Helm through kube-belay: its release records are labelled as Helm release records
 // bookkeeping, and "the rest of this command" covers the install.
 func TestHelmInstall(t *testing.T) {
 	e := need(t)
@@ -179,7 +179,7 @@ func TestHelmInstall(t *testing.T) {
 				t.Fatalf("helm install failed:\n%s", out)
 			}
 			if helmNotes == 0 {
-				t.Error("no prompt said it was Helm's own record")
+				t.Error("no prompt said it was a Helm release record")
 			}
 			if len(asked) > 3 {
 				t.Errorf("helm install of 2 objects asked %d times", len(asked))

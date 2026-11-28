@@ -40,7 +40,13 @@ func (e *Env) helmRun(t *testing.T, rest bool, args ...string) ([]string, string
 		case <-time.After(100 * time.Millisecond):
 			for e.q.Len() > 0 {
 				a, _ := e.q.Next(context.Background())
-				asked = append(asked, a.Req.Verb+" "+a.Req.Target())
+				line := a.Req.Verb + " " + a.Req.Target()
+				for _, f := range a.Findings {
+					if f.ID == "KB154" {
+						line += " [KB154: " + f.Message + "]"
+					}
+				}
+				asked = append(asked, line)
 				e.q.Answer(a, approve.Verdict{Action: policy.Allow, Rest: rest && approve.RestAllowed(a)})
 			}
 		}
@@ -54,6 +60,10 @@ func (e *Env) helmRun(t *testing.T, rest bool, args ...string) ([]string, string
 // said yes to a request of the same release on the same connection: what
 // is left is each command's first record read, the chart's objects and
 // every delete.
+//
+// Round 4 (R4-C1): each record create (install, upgrade, rollback) is
+// asked on its own, with the objects and hooks it lists (KB154); Helm's
+// status rewrites of records still pass on the grant.
 func TestR2HelmPromptCounts(t *testing.T) {
 	e := need(t)
 	helm, err := exec.LookPath("helm")
@@ -76,19 +86,34 @@ func TestR2HelmPromptCounts(t *testing.T) {
 		for _, args := range [][]string{
 			{"install", "web2", chart, "-n", ns},
 			{"upgrade", "web2", chart, "-n", ns, "--set", "replicaCount=2"},
+			{"rollback", "web2", "1", "-n", ns},
 			{"uninstall", "web2", "-n", ns},
 		} {
 			mark := e.rec.mark()
 			asked, out, err := e.helmRun(t, rest, args...)
-			total += len(asked)
+			if args[0] != "rollback" {
+				total += len(asked)
+			}
 			t.Logf("rest=%v helm %s: %d prompt(s): %q", rest, args[0], len(asked), asked)
 			if err != nil {
 				t.Fatalf("helm %s: %v\n%s", args[0], err, out)
 			}
+			creates := 0
 			for _, a := range asked {
-				if strings.Contains(a, "sh.helm.release.v1.") && !strings.HasPrefix(a, "list") && args[0] != "install" {
-					t.Errorf("a release record was asked after the release was approved: %s", a)
+				if !strings.Contains(a, "secret/sh.helm.release.v1.") {
+					continue
 				}
+				if !strings.HasPrefix(a, "create ") {
+					t.Errorf("a release record write other than its create was asked after the release was approved: %s", a)
+					continue
+				}
+				creates++
+				if !strings.Contains(a, "[KB154: ") || !strings.Contains(a, "Deployment web2-mychart") || !strings.Contains(a, "hooks: test: Pod web2-mychart-test-connection") {
+					t.Errorf("the record create's box does not list the chart's objects and hooks: %s", a)
+				}
+			}
+			if want := map[string]int{"install": 1, "upgrade": 1, "rollback": 1}[args[0]]; creates != want {
+				t.Errorf("helm %s: %d record create(s) asked, want %d", args[0], creates, want)
 			}
 			// Every write that reached the API server was either asked, a
 			// release record, or (with [r]) a plain kind.
@@ -99,13 +124,13 @@ func TestR2HelmPromptCounts(t *testing.T) {
 			}
 		}
 		t.Logf("rest=%v: %d prompts for install, upgrade and uninstall", rest, total)
-		// Measured on 28.11.2026 with Helm 4.3.1: 10 with y alone and 9 with
-		// [r] (on 5b49737 the same test counted 21, and 9 with [r], which
-		// then also covered the Deployment and the deletes unseen). The
-		// three deletes of uninstall and the Deployment are always asked.
-		limit := 10
+		// Measured on 28.11.2026 with Helm 4.3.1: 12 with y alone and 11 with
+		// [r]; 10 and 9 before round 4, when the record creates passed on
+		// the grant unseen (R4-C1), and 21 on 5b49737. The three deletes of
+		// uninstall, the Deployment and each record create are always asked.
+		limit := 12
 		if rest {
-			limit = 9
+			limit = 11
 		}
 		if total > limit {
 			t.Errorf("rest=%v: %d prompts, want at most %d", rest, total, limit)
