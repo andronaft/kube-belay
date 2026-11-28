@@ -188,7 +188,7 @@ func (s *Server) handle(w http.ResponseWriter, p *request, repeat string) {
 	// Ask. A late approval of this exact request may already be waiting.
 	if g, ok := s.Grants.TakeOneShot(req.Fingerprint(t.Context)); ok {
 		if changed, why := s.objectChanged(p, g.BeforeRV, g.Existed); !changed {
-			s.forward(w, p, audit.Verdict{Action: "allow", By: "grant", Grant: "one-shot from " + g.AskID}, []string{message.ApprovedWarning(g.AskID, "an earlier answer")})
+			s.forward(w, p, audit.Verdict{Action: "allow", By: "grant", Grant: "one-shot from " + g.AskID}, []string{message.ApprovedWarning(g.AskID, "")})
 			return
 		} else {
 			repeat = fmt.Sprintf("a person approved %s, but %s since then", g.AskID, why)

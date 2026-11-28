@@ -132,8 +132,12 @@ func Upstream(err error) string {
 // Warning texts go back to the agent as Kubernetes Warning headers on
 // requests that went through; kubectl prints them as "Warning: ...".
 
-// ApprovedWarning says a person approved the request.
+// ApprovedWarning says a person approved the request (at "" means the
+// answer came earlier, for a retry).
 func ApprovedWarning(id, at string) string {
+	if at == "" {
+		return fmt.Sprintf("kube-belay: approved by a person earlier (request %s)", id)
+	}
 	return fmt.Sprintf("kube-belay: approved by a person at %s (request %s)", at, id)
 }
 
