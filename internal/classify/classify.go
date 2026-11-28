@@ -13,6 +13,8 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+
+	"github.com/andronaft/kube-belay/internal/deleteopts"
 )
 
 // Class is the kind of request, which decides how kube-belay treats it.
@@ -51,7 +53,17 @@ type Request struct {
 	Subresource string
 	Name        string
 
-	DryRun        bool
+	// DryRun is set when the API server will treat the request as a dry
+	// run: for DELETE the body decides when there is one (see deleteopts),
+	// otherwise the dryRun query parameter.
+	DryRun bool
+	// Upgrade is set when the request asks to switch protocols
+	// (WebSocket or SPDY).
+	Upgrade bool
+	// Aggregated names the aggregated API server (an APIService backed by a
+	// Service) that serves the request's group and version; "" for the
+	// API server's own APIs. Set by the proxy, which reads APIServices.
+	Aggregated    string
 	Watch         bool
 	ExecCommand   []string
 	Ports         []string
@@ -144,11 +156,8 @@ func Classify(r *http.Request, body []byte) *Request {
 		Body:        body,
 		BodySHA256:  hex.EncodeToString(sum[:]),
 	}
-	for _, v := range q["dryRun"] {
-		if v == "All" {
-			req.DryRun = true
-		}
-	}
+	req.DryRun = deleteopts.ServerDryRun(r.Method, q, body)
+	req.Upgrade = IsUpgrade(r.Header)
 	for k := range r.Header {
 		if strings.HasPrefix(strings.ToLower(k), "impersonate-") {
 			req.Impersonation = append(req.Impersonation, k)
@@ -298,9 +307,30 @@ var reviews = map[string]bool{
 	"authentication.k8s.io/selfsubjectreviews":       true,
 }
 
+// IsUpgrade reports whether the headers ask to switch protocols.
+func IsUpgrade(h http.Header) bool {
+	return strings.Contains(strings.ToLower(h.Get("Connection")), "upgrade") && h.Get("Upgrade") != ""
+}
+
 func classOf(r *Request) Class {
 	if len(r.Impersonation) > 0 {
 		return Impersonation
+	}
+	if r.Upgrade {
+		// Only exec, attach, port-forward and proxy switch protocols. An
+		// upgrade anywhere else (a console or VNC subresource of an
+		// aggregated API, a write that would stream its body) is not
+		// something kube-belay can read, so it is asked as unknown.
+		if _, ok := connectSubresources[r.Subresource]; !ok || !r.IsResource {
+			if r.IsResource && r.Subresource == "" && (r.Verb == "list" || r.Verb == "watch") {
+				// A WebSocket watch of a collection is still a read.
+				if r.GroupResource() == "secrets" {
+					return SensitiveRead
+				}
+				return Read
+			}
+			return Unknown
+		}
 	}
 	if !r.IsResource {
 		if r.Method == http.MethodGet || r.Method == http.MethodHead {

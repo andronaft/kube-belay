@@ -16,9 +16,9 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	utilnet "k8s.io/apimachinery/pkg/util/net"
-	"k8s.io/client-go/kubernetes/scheme"
 
 	"github.com/andronaft/kube-belay/internal/classify"
+	"github.com/andronaft/kube-belay/internal/deleteopts"
 )
 
 // Simulation is what the API server says a write would do.
@@ -38,6 +38,9 @@ type Simulation struct {
 	Warnings []string `json:"warnings,omitempty"`
 	// Err is set when the write could not be simulated at all.
 	Err error `json:"-"`
+	// Untrusted is set when kube-belay chose not to dry-run the write
+	// (an aggregated API, which may not honour dryRun).
+	Untrusted bool `json:"untrusted,omitempty"`
 }
 
 // Rejection is a dry run the API server refused.
@@ -69,33 +72,40 @@ type Simulator struct {
 }
 
 // Simulate runs the dry run for a write. It never persists anything.
+//
+// A failure to read the object as it is now does not stop the dry run:
+// the API server's answer (the object it would store) is still worth
+// having, because rules such as KB131 judge that answer alone. The
+// simulation is then marked unknown (Err), and the rules treat it as the
+// worst case.
 func (s *Simulator) Simulate(ctx context.Context, r *classify.Request) *Simulation {
 	sim := &Simulation{}
-	if path := s.beforePath(r); path != "" {
+	var beforeErr error
+	if path, ok := s.beforePath(r); path != "" {
 		obj, code, err := s.get(ctx, path)
 		switch {
 		case err != nil:
-			sim.Err = fmt.Errorf("reading the current object: %w", err)
-			return sim
+			beforeErr = fmt.Errorf("reading the current object: %w", err)
 		case code == http.StatusNotFound:
 		case code/100 != 2:
-			sim.Err = fmt.Errorf("reading the current object: HTTP %d", code)
-			return sim
+			beforeErr = fmt.Errorf("reading the current object: HTTP %d", code)
 		default:
 			sim.Before = obj
 			sim.BeforeRV = nestedString(obj, "metadata", "resourceVersion")
 		}
+	} else if !ok {
+		beforeErr = errors.New("the object name in the request body cannot be read back from the API server")
 	}
 
 	q, _ := url.ParseQuery(r.RawQuery)
 	q.Set("dryRun", "All")
 	body, contentType := r.Body, r.ContentType
-	if r.Method == http.MethodDelete && len(bytes.TrimSpace(body)) > 0 {
+	if r.Method == http.MethodDelete {
 		// The API server reads DeleteOptions from the body when there is one
-		// and then ignores the dryRun query parameter: without this, the
-		// "dry run" of `kubectl delete` (which always sends a body) would
-		// really delete. Found by the envtest suite.
-		b, err := dryRunDeleteBody(body)
+		// (any body) and then ignores the dryRun query parameter. So the dry
+		// run of a delete always carries its own body with dryRun: [All],
+		// whatever the agent sent. Found by the envtest suite.
+		b, err := deleteopts.DryRunBody(body)
 		if err != nil {
 			sim.Err = err
 			return sim
@@ -135,6 +145,7 @@ func (s *Simulator) Simulate(ctx context.Context, r *classify.Request) *Simulati
 			return sim
 		}
 		sim.After = obj
+		sim.Err = beforeErr
 		return sim
 	}
 	st := &metav1.Status{}
@@ -149,44 +160,14 @@ func (s *Simulator) Simulate(ctx context.Context, r *classify.Request) *Simulati
 		sim.Err = errors.New("the API server could not run the dry run: " + msg)
 		return sim
 	}
+	// A refusal is a fact about the real write whatever the read before it
+	// said: the real write would be refused the same way.
 	sim.Rejected = &Rejection{Code: resp.StatusCode, Status: st, Message: msg, Body: answer, ContentType: resp.Header.Get("Content-Type")}
 	return sim
 }
 
-// ParseDeleteOptions reads a DeleteOptions body: JSON (kubectl) or
-// protobuf (client-go programs using the typed clients).
-func ParseDeleteOptions(body []byte) (*metav1.DeleteOptions, error) {
-	if len(bytes.TrimSpace(body)) == 0 {
-		return &metav1.DeleteOptions{}, nil
-	}
-	if bytes.HasPrefix(body, []byte("k8s\x00")) {
-		obj, _, err := scheme.Codecs.UniversalDeserializer().Decode(body, nil, nil)
-		if err != nil {
-			return nil, err
-		}
-		if o, ok := obj.(*metav1.DeleteOptions); ok {
-			return o, nil
-		}
-		return nil, fmt.Errorf("unexpected %T in a delete body", obj)
-	}
-	o := &metav1.DeleteOptions{}
-	if err := json.Unmarshal(body, o); err != nil {
-		return nil, err
-	}
-	return o, nil
-}
-
-// dryRunDeleteBody turns the agent's DeleteOptions into JSON with
-// dryRun: [All]. The agent's own bytes are kept for the real request.
-func dryRunDeleteBody(body []byte) ([]byte, error) {
-	o, err := ParseDeleteOptions(body)
-	if err != nil {
-		return nil, errors.New("kube-belay cannot read the delete options, so it cannot add dryRun to them safely; nothing was sent (" + err.Error() + ")")
-	}
-	o.DryRun = []string{metav1.DryRunAll}
-	o.APIVersion, o.Kind = "v1", "DeleteOptions"
-	return json.Marshal(o)
-}
+// ParseDeleteOptions reads a DeleteOptions body (see deleteopts.Parse).
+func ParseDeleteOptions(body []byte) (*metav1.DeleteOptions, error) { return deleteopts.Parse(body) }
 
 // noDryRunSupport spots admission webhooks with side effects, which make
 // the API server refuse any dry run.
@@ -198,7 +179,7 @@ func noDryRunSupport(msg string) bool {
 // CurrentResourceVersion reads the object's resourceVersion now ("" and
 // false when it does not exist or the request has no single target).
 func (s *Simulator) CurrentResourceVersion(ctx context.Context, r *classify.Request) (string, bool, error) {
-	path := s.beforePath(r)
+	path, _ := s.beforePath(r)
 	if path == "" {
 		return "", false, nil
 	}
@@ -215,22 +196,33 @@ func (s *Simulator) CurrentResourceVersion(ctx context.Context, r *classify.Requ
 	return nestedString(obj, "metadata", "resourceVersion"), true, nil
 }
 
-// beforePath is the GET path of the object a write targets.
-func (s *Simulator) beforePath(r *classify.Request) string {
+// beforePath is the GET path of the object a write targets. ok is false
+// when there should be one but it cannot be built (a create whose body
+// names the object with characters that cannot be a path segment).
+//
+// The path is unescaped, like r.Path: url() escapes it once. (Escaping the
+// name here as well turned "evil x" into evil%2520x, the read failed, and
+// with it the critical RBAC check: C2 of the round-1 review.)
+func (s *Simulator) beforePath(r *classify.Request) (string, bool) {
 	switch r.Verb {
 	case "update", "patch", "delete":
-		return r.Path
+		return r.Path, true
 	case "create":
 		if r.Subresource != "" || r.Name != "" {
-			return ""
+			return "", true
 		}
 		name := bodyName(r)
 		if name == "" {
-			return ""
+			return "", true
 		}
-		return strings.TrimSuffix(r.Path, "/") + "/" + url.PathEscape(name)
+		if name == "." || name == ".." || strings.ContainsAny(name, "/%") {
+			// The API server refuses such names for every resource stored
+			// by path; reading "a/../b" back would read another object.
+			return "", false
+		}
+		return strings.TrimSuffix(r.Path, "/") + "/" + name, true
 	}
-	return ""
+	return "", true
 }
 
 func bodyName(r *classify.Request) string {

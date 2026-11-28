@@ -31,6 +31,7 @@ import (
 
 	"github.com/andronaft/kube-belay/internal/approve"
 	"github.com/andronaft/kube-belay/internal/audit"
+	"github.com/andronaft/kube-belay/internal/deleteopts"
 	"github.com/andronaft/kube-belay/internal/policy"
 	"github.com/andronaft/kube-belay/internal/proxy"
 	"github.com/andronaft/kube-belay/internal/session"
@@ -84,12 +85,16 @@ func (r *recorder) RoundTrip(req *http.Request) (*http.Response, error) {
 	sum := sha256.Sum256(body)
 	r.mu.Lock()
 	r.sent = append(r.sent, sent{req.Method, req.URL.Path, req.URL.RawQuery, req.Header.Get("Content-Type"), hex.EncodeToString(sum[:]),
-		string(body), req.URL.Query().Get("dryRun") == "All"})
+		string(body), deleteopts.ServerDryRun(req.Method, req.URL.Query(), body)})
 	r.mu.Unlock()
 	return r.next.RoundTrip(req)
 }
 
 // writes returns the persisted (not dry-run) non-GET requests since mark.
+// Whether a request was a dry run follows the API server's own rule
+// (deleteopts.ServerDryRun, checked against kube-apiserver in
+// TestServerDeleteDryRunRule): the query alone used to count, which hid a
+// really persisted DELETE that carried ?dryRun=All and a body.
 func (r *recorder) writes(mark int) []sent {
 	r.mu.Lock()
 	defer r.mu.Unlock()

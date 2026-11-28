@@ -14,6 +14,7 @@ import (
 	"k8s.io/client-go/kubernetes/scheme"
 
 	"github.com/andronaft/kube-belay/internal/classify"
+	"github.com/andronaft/kube-belay/internal/deleteopts"
 )
 
 func TestDryRunDeleteBodyJSONAndProtobuf(t *testing.T) {
@@ -32,7 +33,7 @@ func TestDryRunDeleteBodyJSONAndProtobuf(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, body := range map[string][]byte{"json": js, "protobuf": []byte(pb.String())} {
-		out, err := dryRunDeleteBody(body)
+		out, err := deleteopts.DryRunBody(body)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -44,7 +45,7 @@ func TestDryRunDeleteBodyJSONAndProtobuf(t *testing.T) {
 			t.Fatalf("%s: %s", name, out)
 		}
 	}
-	if _, err := dryRunDeleteBody([]byte("not json")); err == nil {
+	if _, err := deleteopts.DryRunBody([]byte("not json")); err == nil {
 		t.Fatal("an unreadable body must not be dry-run")
 	}
 }
@@ -111,5 +112,77 @@ func TestRejectionAndUnknown(t *testing.T) {
 	code = 503
 	if sim := s.Simulate(t.Context(), r); sim.Err == nil {
 		t.Fatalf("5xx: %+v", sim)
+	}
+}
+
+// C2: the read before a create must ask for the object by its real name,
+// escaped once. Any name that needs escaping used to be escaped twice, the
+// read failed, and the dry run was never sent.
+func TestBeforeReadEscapesNamesOnce(t *testing.T) {
+	names := []string{"plain", "evil x", "evil:x", "Ünïcödé-ñame", "evil\x1bx", "a\u202ebc", "zero\u200bwidth", "tab\there", "new\nline", "q?uery", "hash#tag"}
+	var gets []string
+	var dryRuns int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			gets = append(gets, r.URL.Path)
+			w.WriteHeader(404)
+			return
+		}
+		dryRuns++
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"kind":"ClusterRoleBinding","apiVersion":"rbac.authorization.k8s.io/v1","metadata":{"name":"x"}}`))
+	}))
+	defer srv.Close()
+	base, _ := url.Parse(srv.URL)
+	s := &Simulator{Client: srv.Client(), Base: base}
+	const coll = "/apis/rbac.authorization.k8s.io/v1/clusterrolebindings"
+	for _, name := range names {
+		gets, dryRuns = nil, 0
+		b, _ := json.Marshal(map[string]any{"metadata": map[string]any{"name": name}})
+		hr := httptest.NewRequest("POST", coll, strings.NewReader(string(b)))
+		hr.Header.Set("Content-Type", "application/json")
+		sim := s.Simulate(t.Context(), classify.Classify(hr, b))
+		if len(gets) != 1 || gets[0] != coll+"/"+name {
+			t.Errorf("%q: read %q, want %q", name, gets, coll+"/"+name)
+		}
+		if sim.Err != nil || sim.After == nil || dryRuns != 1 {
+			t.Errorf("%q: err=%v dryRuns=%d", name, sim.Err, dryRuns)
+		}
+	}
+	// Names that cannot be a path segment are not read back (that would
+	// read another object), the dry run still runs, and the result is
+	// marked unknown.
+	for _, name := range []string{"a/../b", "50%", "..", "."} {
+		gets, dryRuns = nil, 0
+		b, _ := json.Marshal(map[string]any{"metadata": map[string]any{"name": name}})
+		hr := httptest.NewRequest("POST", coll, strings.NewReader(string(b)))
+		hr.Header.Set("Content-Type", "application/json")
+		sim := s.Simulate(t.Context(), classify.Classify(hr, b))
+		if len(gets) != 0 || dryRuns != 1 || sim.Err == nil {
+			t.Errorf("%q: gets=%v dryRuns=%d err=%v", name, gets, dryRuns, sim.Err)
+		}
+	}
+}
+
+// A failed read before the write does not stop the dry run: the answer is
+// kept for the rules, and the simulation is marked unknown.
+func TestBeforeReadFailureKeepsTheDryRunAnswer(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			w.WriteHeader(500)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"kind":"ClusterRoleBinding","roleRef":{"name":"cluster-admin"},"metadata":{"name":"x"}}`))
+	}))
+	defer srv.Close()
+	base, _ := url.Parse(srv.URL)
+	s := &Simulator{Client: srv.Client(), Base: base}
+	b := []byte(`{"metadata":{"name":"x"}}`)
+	hr := httptest.NewRequest("POST", "/apis/rbac.authorization.k8s.io/v1/clusterrolebindings", strings.NewReader(string(b)))
+	hr.Header.Set("Content-Type", "application/json")
+	sim := s.Simulate(t.Context(), classify.Classify(hr, b))
+	if sim.Err == nil || sim.After == nil || sim.State() != "unknown" {
+		t.Fatalf("%+v", sim)
 	}
 }

@@ -120,3 +120,56 @@ func TestTarget(t *testing.T) {
 		}
 	}
 }
+
+// C1 and L1: a DELETE is a dry run only when the API server will treat it
+// as one, and for a DELETE with a body that is decided by the body.
+func TestDeleteDryRunFollowsTheServerRule(t *testing.T) {
+	cases := []struct {
+		path, body string
+		want       Class
+	}{
+		{"/api/v1/namespaces/a/configmaps/c?dryRun=All", "", DryRun},
+		{"/api/v1/namespaces/a/configmaps/c?dryRun=All", `{"kind":"DeleteOptions","apiVersion":"v1"}`, Write},
+		{"/api/v1/namespaces/a/configmaps?dryRun=All", `{"kind":"DeleteOptions","apiVersion":"v1"}`, Write},
+		{"/api/v1/namespaces/a/configmaps?dryRun=All", "", DryRun},
+		{"/api/v1/namespaces/a/configmaps/c", `{"kind":"DeleteOptions","apiVersion":"v1","dryRun":["All"]}`, DryRun},
+		{"/api/v1/namespaces/a/configmaps/c?dryRun=All", `{"DryRun":["All"]}`, Write},
+		{"/api/v1/namespaces/a/configmaps/c?dryRun=All", " ", Write},
+	}
+	for _, c := range cases {
+		r := httptest.NewRequest("DELETE", c.path, strings.NewReader(c.body))
+		if got := Classify(r, []byte(c.body)).Class; got != c.want {
+			t.Errorf("DELETE %s body %q: %s, want %s", c.path, c.body, got, c.want)
+		}
+	}
+	r := httptest.NewRequest("PATCH", "/api/v1/namespaces/a/configmaps/c?dryRun=All&dryRun=", nil)
+	if got := Classify(r, []byte("{}")).Class; got != Write {
+		t.Errorf("two dryRun values: %s", got)
+	}
+}
+
+// H7 and L2: only exec, attach, port-forward and proxy may switch
+// protocols. An upgrade anywhere else is asked as unknown.
+func TestUpgradeOutsideConnectIsUnknown(t *testing.T) {
+	cases := []struct {
+		method, path string
+		want         Class
+	}{
+		{"GET", "/apis/subresources.kubevirt.io/v1/namespaces/a/virtualmachineinstances/vm/console", Unknown},
+		{"GET", "/apis/subresources.kubevirt.io/v1/namespaces/a/virtualmachineinstances/vm/vnc", Unknown},
+		{"PATCH", "/api/v1/namespaces/a/configmaps/c", Unknown},
+		{"GET", "/api/v1/namespaces/a/pods/p/exec?command=ls", Connect},
+		{"POST", "/api/v1/namespaces/a/pods/p/portforward", Connect},
+		{"GET", "/api/v1/namespaces/a/configmaps?watch=true", Read},
+		{"GET", "/api/v1/namespaces/a/secrets?watch=true", SensitiveRead},
+		{"GET", "/version", Unknown},
+	}
+	for _, c := range cases {
+		r := httptest.NewRequest(c.method, c.path, nil)
+		r.Header.Set("Connection", "Upgrade")
+		r.Header.Set("Upgrade", "websocket")
+		if got := Classify(r, nil).Class; got != c.want {
+			t.Errorf("%s %s with Upgrade: %s, want %s", c.method, c.path, got, c.want)
+		}
+	}
+}
