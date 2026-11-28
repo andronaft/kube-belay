@@ -170,7 +170,9 @@ For a write `R` (buffered, at most 3 MiB):
      the same way. **Nothing is forwarded**; the agent gets the API server's own error from the dry run, with
      kube-belay's findings (KB151, and KB111/KB112 for immutable fields) as warnings. A rule can still deny it.
    - A webhook without dry-run support, `5xx`, `429`, a transport error, or an aggregated API (not dry-run at all,
-     see §2) → KB152 `consequence-unknown`. Unknown means the worst case: KB152 lists the rules it could not rule out
+     see §2) → KB152 `consequence-unknown`, except a 429 on `pods/eviction` that carries the DisruptionBudget cause or
+     message: that is a refusal of the real write, answered to the agent as 403 (`message.EvictionRefused`), nothing
+     sent, nobody asked. Unknown means the worst case: KB152 lists the rules it could not rule out
      (`possible`: for any delete KB102, KB104, KB105, KB106; for RBAC KB131; …), is critical when one of them is, and
      the policy's `when` clauses treat those rules as found.
 4. **Noise** is removed from both sides before comparing: `status`, `managedFields`, `resourceVersion`, `generation`,
@@ -320,7 +322,7 @@ never covered (R2-H1). `[a]` (`SimilarCovers`) is not offered in the three names
 
 When more than 10 asks were raised in the last minute (`approve.FloodAsks`; everything on the session's kubeconfig
 counts), the box says how many and offers `[p]`: no, and for 5 minutes every request that would ask is refused by
-kube-belay with `message.Paused`; refusals during the burst carry `message.Flood` (R3-L3). A create prompt names the object (from the dry-run answer) and lists its facts:
+kube-belay with `message.Paused`; refusals during the burst carry no count since wave 1 (`message.Flood` was removed); the person's box shows it (R3-L3). A create prompt names the object (from the dry-run answer) and lists its facts:
 images, replicas, service account, ports, mounted Secrets, and `⚠` lines for privileged containers, `hostPath`,
 host namespaces, added capabilities and root users.
 

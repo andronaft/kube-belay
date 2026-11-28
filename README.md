@@ -84,10 +84,12 @@ The full list with severities, and the `belay.yaml` policy that turns findings i
 [docs/rules.md](docs/rules.md).
 
 **What it does not know yet.** A write with no matching rule shows "no known risk", and that includes every custom
-resource: kube-belay does not know what your operators do with them. Known gaps today: `:latest` or untagged images,
-removed or lowered resource limits, `maxUnavailable: 100%`, finalizer removal (`pvc-protection` too), a PDB deleted or
-tightened, a StatefulSet scaled down by less than half, a scale that an HPA will undo, NetworkPolicy default-deny, a
-default StorageClass unset or deleted. A dry run shows what the API server would store, not what controllers do next.
+resource, deletes too: kube-belay does not know what your operators do with them. Known gaps today: `:latest` or
+untagged images, removed or lowered resource limits, `maxUnavailable: 100%`, finalizer removal (`pvc-protection` too),
+a PDB deleted or tightened, a StatefulSet scaled down by less than half, a scale that an HPA will undo, NetworkPolicy
+default-deny, a default StorageClass unset or deleted. Proven on kind: a StatefulSet scale-down with `whenScaled:
+Delete` destroys a volume under "no known risk", and a StatefulSet delete that lets a Terminating PVC (and its
+volume) go does not name it. A dry run shows what the API server would store, not what controllers do next.
 
 ## What it is not
 
@@ -129,11 +131,15 @@ default StorageClass unset or deleted. A dry run shows what the API server would
 ## Status and trust
 
 - **v0.1.0 is a pre-release**, for macOS and Linux. What is proven and how: [docs/tested.md](docs/tested.md).
-- **Tested** against a real kube-apiserver with the real kubectl (envtest), and on kind in CI with a real kubelet.
-- **Not tested:** it has never run on a managed cloud cluster (EKS, GKE, AKS) or with a cloud exec-credential plugin;
+- **Tested** against a real kube-apiserver with the real kubectl (envtest), `kubectl drain` with a blocking PDB
+  included, and on kind in CI with a real kubelet and controllers: a GC cascade matched the listed blast radius,
+  Service traffic stopped as said, an HPA clamp, an exec-credential plugin (simulated, mechanically), token Secrets,
+  `attach` and `logs -f`, an aggregated API (metrics-server).
+- **Not tested:** it has never run on a managed cloud cluster (EKS, GKE, AKS) or with a real cloud login plugin;
   the real-agent runs used one model; Helm hooks; Windows. More: [docs/status.md](docs/status.md).
 - **Releases:** v0.1.0 was built on the author's machine, not in CI, and is not signed. A rebuild from tag v0.1.0 with
-  go1.27.1 gave the same sha256 as the released binary. Releases built and signed in CI come with the next release.
+  go1.27.1 gave the same sha256 as the released binaries ([docs/verify.md](docs/verify.md), `make verify-release`).
+  Releases built and signed in CI come with the next release.
 
 ## Related
 

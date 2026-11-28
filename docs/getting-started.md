@@ -52,11 +52,11 @@ kube-belay serve --context <your context> --policy builtin
 It prints a banner like this one (from the `make try` run in [try.md](try.md), paths shortened):
 
 ```
-kube-belay 3ae06ac
-  cluster   envtest (https://127.0.0.1:65026/, Kubernetes v1.34.1)
-  proxy     https://127.0.0.1:65208  (session envtest-843309)
+kube-belay v0.1.0-30-g3db9929
+  cluster   envtest (https://127.0.0.1:58843/, Kubernetes v1.34.1)
+  proxy     https://127.0.0.1:59023  (session envtest-624686)
   rules     built-in defaults: reads pass; Secret reads, writes, exec and port-forward wait for you
-            nothing that changes the cluster passes without you
+            a write that changes something waits for you, unless your [r], [a] or Helm yes covers it
   wait      a held request waits 1m40s, then the agent is told to wait for you
   log       ~/.local/state/kube-belay/audit
   agent     export KUBECONFIG=~/.local/state/kube-belay/try/agent.kubeconfig
@@ -65,6 +65,11 @@ kube-belay 3ae06ac
 Run your agent in another terminal with that KUBECONFIG. Approve here. Ctrl-C stops kube-belay.
 ```
 
+The second `rules` line is printed only when the policy weakens nothing; a no-op and a dry run change nothing, and
+what `[r]`, `[a]` and a Helm release yes cover is in [how-it-works.md](how-it-works.md#what-passes-without-you).
+Reads that pass are counted, not printed one by one (`N read(s) passed since …`); `kube-belay serve --show-reads`
+prints each one. Every read is in the log either way.
+
 Terminal 2, the agent's: paste the `agent` line, then start the agent (`claude`, or any agent). Inside it,
 `kubectl config current-context` says `belay-<your context>`. `kube-belay agent-rules >> CLAUDE.md` (or `AGENTS.md`)
 gives the agent a short instruction file for kube-belay's answers; [agents.md](agents.md) has the details for Claude
@@ -72,7 +77,7 @@ Code, Cursor and Codex-style agents, and optional deny rules (a fence, not a wal
 test run refused to go around kube-belay when its user asked it to; without it, it went around.
 
 When you press Ctrl-C, `serve` prints a summary of the session (passed, asked, approved, rejected, timed out, changes
-seen that did not go through kube-belay). `make try` builds `bin/kube-belay`; to type `kube-belay …` elsewhere,
+seen that did not go through kube-belay). An approved `kubectl scale` is not counted there. `make try` builds `bin/kube-belay`; to type `kube-belay …` elsewhere,
 `export PATH="$PWD/bin:$PATH"` in the checkout or `go install ./cmd/kube-belay`.
 
 Which policy file `serve` uses, and how it tells you when one is weaker than the built-in defaults, is in
@@ -93,4 +98,5 @@ on the serve screen as `OBSERVE would ASK …` or `would DENY …` with its find
 warning on each write (`kube-belay (observe mode, nothing is protected): this would ask …`). When you stop it, `serve`
 prints how many writes there were, how many would have asked you or been denied, the top findings, and a suggested
 starting `belay.yaml`, also written to `~/.local/state/kube-belay/<context>/suggested-belay.yaml` for you to read
-before you use it.
+before you use it. The banner does not say that writes wait for you and gives no hold time in observe mode: one line
+says the rules only decide what the summary counts as "would have asked you".

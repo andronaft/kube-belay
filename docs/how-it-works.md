@@ -1,6 +1,6 @@
 # How kube-belay works
 
-The mechanics of v0.1, in the words the README used before it was cut. The design behind them is
+The mechanics in more detail than the README. The design behind them is
 [design.md](design.md); what is proven and how is [tested.md](tested.md); the review findings that shaped several of
 these rules are in [history.md](history.md).
 
@@ -25,7 +25,7 @@ agent ──kubectl / helm / client-go──▶ kube-belay on 127.0.0.1 (session
                                         │  1. read the object as it is now
                                         │  2. replay the exact request with dryRun=All ──▶ API server
                                         │  3. deletes: blast radius (owner refs, PVC → PV, pods, Services)
-                                        │  4. consequence rules KB101…KB153 → findings in plain words
+                                        │  4. consequence rules KB101…KB154 → findings in plain words
                                         │  5. belay.yaml → allow / ask / deny
                                         │  6. ask: the prompt in YOUR terminal, request held
                                         ▼
@@ -48,8 +48,11 @@ Interception is a local HTTPS reverse proxy, nothing else. It works for every cl
 
 ## Credentials
 
-Your kubeconfig context is loaded with client-go (`clientcmd`, `rest.TransportFor`), so client certificates, tokens
-and exec plugins behave as they do for kubectl. The agent's `Authorization` header is removed before anything goes
+Your kubeconfig context is loaded with client-go (`clientcmd`, `rest.TransportFor`), the code kubectl uses for client
+certificates, tokens and exec plugins. An exec plugin is proven mechanically, on envtest and kind, with a simulated
+plugin (a test binary that prints an ExecCredential with a short-lived token: it ran again after expiry, and a failing
+plugin gave the agent kube-belay's "could not reach the API server" text); real cloud plugins (`aws eks get-token`,
+`gke-gcloud-auth-plugin`, `kubelogin`) and interactive ones are not tested ([tested.md](tested.md), A10). The agent's `Authorization` header is removed before anything goes
 upstream; requests without the session token get 401 and never reach the cluster.
 
 ## Approval
@@ -72,6 +75,16 @@ Default 100 s, under Claude Code's 2-minute Bash timeout: the agent gets a 403 t
 person. Your later "yes" is kept for 15 minutes and lets the *exact same* request through once, if it still does the
 same. kube-belay never answers 429 or 503, because client-go retries those by itself (tested: one 429 became 11
 requests).
+
+An eviction that a PodDisruptionBudget does not allow right now (the API server's dry run answers 429) is answered
+with a 403 that names the budget, without asking you; `kubectl drain` then stops instead of retrying. A 429 without
+the budget's cause or message (throttling) is still KB152 "could not preview", and asked.
+
+## `kubectl drain`
+
+The cordon is an ordinary write to the node, and asked. Each eviction is shown as `EVICT pod/<name> (eviction)` and
+judged as a delete of that pod (KB104, KB105…), with which controller starts a new one. `[a]` and `[r]` are not
+offered for it. An eviction a budget refuses is answered as above.
 
 ## No prompt when nothing changes
 
@@ -144,7 +157,9 @@ For an hour after it refuses or holds a write, serve reads that object again now
 prints `… was deleted NOT through kube-belay` when it changed some other way. It sees only objects it refused or held
 a write on (50 at most: objects you or a rule refused are kept before ones that were only held, and when the list is
 full of refused ones serve says it is not watching the next). A later write through kube-belay first compares what
-its dry run read with what was seen before, so it does not hide an earlier change; after a write that changes nothing
+its dry run read with what was seen before, so it does not hide an earlier change; a write to a subresource
+(`/scale`, `/status`) is not compared, because its dry run reads the subresource, so a change made around kube-belay
+before an approved scale is not seen; after a write that changes nothing
 the baseline stays; a change made around kube-belay between a write that does change something and the next read is
 not seen. Kinds without a generation (ConfigMaps, Services, Nodes) count a change of content, not of status.
 
@@ -152,4 +167,4 @@ not seen. Kinds without a generation (ConfigMaps, Services, Nodes) count a chang
 
 When the agent raises more than 10 asks in a minute, the box says so and offers `[p]`: no to this one, and every
 request that would ask you is refused for 5 minutes, with a text that tells the agent to stop and talk to you.
-Refusals during a burst tell the agent how many times it asked.
+The agent is not told the count: on ordinary Helm work kube-belay's own prompts reach it within one command.

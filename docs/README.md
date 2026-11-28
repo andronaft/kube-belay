@@ -14,6 +14,7 @@ Start with the [README](../README.md). Then, by question:
 | What is it not, and how do I close the easy bypasses? | [bypasses.md](bypasses.md), [threat-model.md](threat-model.md) |
 | What is tested, and what is not? | [status.md](status.md), [tested.md](tested.md) |
 | A real `make try` run, unedited | [try.md](try.md) |
+| How do I check a downloaded release, or rebuild it bit for bit? | [verify.md](verify.md) |
 | The design | [design.md](design.md) |
 | What the review rounds changed | [history.md](history.md), [CHANGELOG.md](../CHANGELOG.md) |
 | Building and testing kube-belay | [development.md](development.md) |

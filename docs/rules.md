@@ -87,6 +87,11 @@ weakens nothing (a weaker one must be named), else its built-in defaults (`kube-
 | KB153 | the API server warned on the dry run | warn |
 | KB154 | a Helm release record is written with content its stored revision does not have (every record create), or cannot be read, or its name, labels and content disagree; lists the objects and hooks it tells Helm to manage and run. A status-only rewrite has none | high |
 
+`kubectl drain`: each eviction is shown as `EVICT pod/<name> (eviction)` and judged as a delete of that pod (KB104,
+KB105…), with which controller starts a new one. `[a]` and `[r]` are not offered for it. An eviction that a
+PodDisruptionBudget does not allow right now is answered with a 403 naming the budget, without asking
+([how-it-works.md](how-it-works.md#kubectl-drain)).
+
 Planned, not in this version: KB118 removed containers or ports, KB132 changes to
 webhooks, admission policies and NetworkPolicies, KB134 node changes. Not modelled at all: what operators, Helm hooks, webhooks with side effects or your
 application do after a change. The blast radius of a delete is worked out from the live cluster in phases with a

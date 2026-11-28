@@ -98,8 +98,10 @@ Round 3 added:
   refused with a text that says to patch only the fields the agent means to change.
 - Warning headers from the cluster itself (admission webhooks) read `Warning: cluster says: …`, with any "kube-belay"
   written `kube_belay(quoted)`; only kube-belay's own lines start with `kube-belay:`.
-- After a burst of asks (more than 10 in a minute) refusals say how many, and if the person pauses the agent, requests
-  that would ask are refused for 5 minutes with "Do not retry, and do not try variations of the same request."
+- If the person pauses the agent after a burst of asks (more than 10 in a minute), requests that would ask are
+  refused for 5 minutes with "Do not retry, and do not try variations of the same request." (Until wave 1 refusals
+  during a burst also told the agent how many times it had asked; ordinary Helm work reached that within one command,
+  so the line was removed.)
 
 None of these round-3 texts has been run with a real agent yet.
 
