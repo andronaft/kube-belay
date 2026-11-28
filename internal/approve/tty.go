@@ -114,7 +114,7 @@ func (t *TTY) Run(ctx context.Context, q *Queue) error {
 		if err != nil {
 			return err
 		}
-		if batch := q.Batch(a); len(batch) > 1 {
+		if batch := q.Batch(a); len(batch) > 1 && anyRestCovered(batch) {
 			done, err := t.askBatch(q, batch)
 			if err != nil {
 				return err
@@ -337,4 +337,15 @@ func (t *TTY) line(prompt string, cancel <-chan struct{}) (string, error) {
 		}
 	}
 	return strings.TrimSpace(sb.String()), nil
+}
+
+// anyRestCovered reports whether a batch has an ask a batch answer may
+// cover; a batch of only high or critical asks goes one by one.
+func anyRestCovered(batch []*Ask) bool {
+	for _, a := range batch {
+		if RestCovers(a.Req, a.Findings) {
+			return true
+		}
+	}
+	return false
 }
