@@ -349,3 +349,13 @@ func (s *Server) OutOfBand() []string {
 	defer s.oob.mu.Unlock()
 	return append([]string(nil), s.oob.found...)
 }
+
+// Watches reports whether the detector reads the object at path (a URL
+// path as in a Request), for tests that must not pass because nothing was
+// watched.
+func (s *Server) Watches(path string) bool {
+	s.oob.mu.Lock()
+	defer s.oob.mu.Unlock()
+	_, ok := s.oob.objs[path]
+	return ok
+}
