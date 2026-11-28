@@ -57,3 +57,14 @@ Today's setup: [getting-started.md](getting-started.md#a-demo-cluster-never-put-
   mapped to ASCII before "kube-belay" in cluster warnings is quoted.
 
 Today's texts: [agent-messages.md](agent-messages.md).
+
+## Wave 1: noise from a working hour
+
+- The banner said "nothing that changes the cluster passes without you"; no-op writes, the agent's own dry runs,
+  `[r]`, `[a]` and the Helm grant made that untrue. It now names those exceptions
+  ([getting-started.md](getting-started.md#with-your-own-cluster)).
+- After 10 asks in a minute every refusal told the agent how many times it had asked and to stop sending requests;
+  one routine `helm install` reached that. The agent is no longer told the count
+  ([how-it-works.md](how-it-works.md#many-asks-in-a-short-time)).
+- `kubectl drain`'s evictions were shown as "a new object is created", and an eviction a PodDisruptionBudget refused
+  was asked again every 5 s as "could not preview" ([how-it-works.md](how-it-works.md#kubectl-drain)).
