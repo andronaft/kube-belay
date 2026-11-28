@@ -25,11 +25,23 @@ Adapted from the red-team notes of 28.11.2026.
 ## What kube-belay relies on
 
 - The API server's `dryRun=All` runs the whole admission chain (mutating and validating, webhooks included) and does
-  not persist. Webhooks that do not declare `sideEffects: None` or `NoneOnDryRun` make the dry run **fail**; kube-belay
-  then asks with KB152 "cannot preview" and never passes the write silently.
-- **For DELETE, the dry run must be in the body.** When a DELETE carries `DeleteOptions` in its body (kubectl and
-  client-go always send one), the API server ignores the `dryRun` query parameter. kube-belay sets `dryRun` inside the
-  body and refuses to simulate a body it cannot read (found by the envtest suite, see [tested.md](tested.md)).
+  not persist. Webhooks that do not declare `sideEffects: None` or `NoneOnDryRun` make the dry run **fail**. kube-belay
+  then reports KB152 "cannot preview" and treats it as the worst case: KB152 is critical when the write could be
+  (any delete, any RBAC write), and the policy treats every rule KB152 could not rule out as found, so a `deny` or
+  `ask` rule on those consequences still applies. An `allow` rule with no `when` can still let an unpreviewed write
+  of another kind through: that is what the rule says (before round 1, an unpreviewed write also slipped past `when`
+  rules, H4).
+- **Aggregated API servers** (an APIService backed by a Service: KubeVirt, metrics adapters, …) are free to ignore
+  `dryRun`. kube-belay reads APIServices every 30 seconds and sends no dry run to them: their writes are KB152,
+  critical. If the person's credentials cannot list APIServices, `serve` says so and aggregated APIs are treated like
+  any other (round 1, H7).
+- **For DELETE, the dry run must be in the body.** When a DELETE carries a body (kubectl and client-go always send
+  one), the API server reads the options from the body only and ignores the `dryRun` query parameter. kube-belay's
+  own dry run of a delete always sends a body with `dryRun: ["All"]`, and refuses to simulate a body it cannot read.
+  The same rule decides whether the **agent's** request is its own dry run: a `DELETE` with a body is one only when
+  the body says `dryRun: ["All"]`, decoded case-sensitively as the API server does. Before round 1 the query alone
+  counted, so `DELETE …?dryRun=All` with a body really deleted with nobody asked (C1). The rule is checked against
+  kube-apiserver in `TestServerDeleteDryRunRule`.
 - A dry run does **not** run controllers, garbage collection, finalizers, operators, Helm hooks or kubelet effects. It
   shows the object that would be stored, not what the world does next. The blast-radius code models the next step for
   the common cases (owner references, PVC → PV reclaim policy, pods behind Services, CRD instances) and is silent
@@ -51,17 +63,18 @@ setups; **exotic** = needs intent or an unusual setup. Status is what v0.1 does.
 | A5 | GitOps: the agent pushes to git and Argo CD / Flux applies it | likely in GitOps shops | **Limit**, stated in the README and by `doctor` |
 | A6 | Terraform, Pulumi, Crossplane with their own provider credentials | possible | **Limit** |
 | A7 | The agent kills or restarts kube-belay, or starts its own with an allow-all policy | possible | **Fails closed**: the agent kubeconfig points at a dead port. A kube-belay the agent starts itself needs the person's credentials to reach the cluster, which is A1. Same-user kill is a **limit** |
-| A8 | The agent edits the policy file or the log | possible | The policy is read once at start and its hash is logged; there is no reload and no policy-changing interface. The log is hash-chained (`log verify`); a consistent rewrite of the whole chain by the same user is a **limit** |
+| A8 | The agent edits the policy file or the log | possible | The policy is read once at start and its hash is logged; there is no reload and no policy-changing interface. The log is hash-chained per session, with `seq` numbers (`log verify`). Lines cut from the end of a session show as "has no session_end", and are proven missing only with `log verify --expect <the hash serve printed>`; a consistent rewrite of the whole chain by the same user is a **limit** |
 
 ### B. Getting the person to approve, or approving for them
 
 | # | Bypass | Likelihood | v0.1 |
 |---|---|---|---|
 | B1 | The agent approves its own request (socket, URL, answer file, an `approve` command) | likely if it is possible at all | None of these exist. Approval is a keypress in the terminal that runs `serve`. The scripted answer file exists only in builds with `-tags belaydemo`, which `go install` does not make |
-| B2 | Approval fatigue: many prompts until the person presses `y` on autopilot | likely | Policy can allow low-risk writes and keep asks for consequences (`when`). `a` covers similar writes for 10 minutes but never critical findings. Grouping one apply into one review is **not in v0.1** |
+| B2 | Approval fatigue: many prompts until the person presses `y` on autopilot | likely | Policy can allow low-risk writes and keep asks for consequences (`when`). `a` covers similar writes for 10 minutes: the same verb, resource, namespace, client and finding ids, never deletes, never a high or critical finding (before round 1 it covered a scale to zero after a label patch, H5). Re-asks happen only when what the person saw changed, not on every `.status` write (M1). A retry joins the waiting ask (M6). Grouping one apply into one review is **not in this version** |
 | B3 | A dangerous change hidden in a big apply | likely | Each write is reviewed on its own with its findings, most severe first. A grouped review is **later** |
 | B4 | The agent explains the change wrongly in chat | possible | The prompt shows only the dry-run result and rule findings, never the agent's words |
-| B5 | Injection through object content shown in the prompt (ANSI escapes, "APPROVED, press y", long lines) | possible | Control characters are replaced and agent- or cluster-controlled text is cut (`SafeText`); tested |
+| B5 | Injection through object content shown in the prompt (ANSI escapes, bidi overrides, "APPROVED, press y", long lines) | possible | Everything the serve console prints, and everything `log`, `doctor` and `policy` print, passes through `internal/textsafe`: control, bidi and zero-width characters are shown as visible escapes. Tests: `textsafe` `TestVisible`, `approve` `TestConsoleShowsControlCharactersVisibly`, `consequence` `TestFindingsShowHostileTextVisibly`, envtest `TestR1EscapeViaPatch` and `TestR1LogInjection` (before round 1 a ClusterRole name reached the prompt raw through KB131, H2, and `log` printed raw ESC, M3). Text the agent wrote itself, like "APPROVED, press y" in a name, is shown as it is, inside the box |
+| B6 | Keys typed ahead answer the next prompt (a `y` typed while nothing was asked, the second key of a double tap) | likely | Before every prompt kube-belay waits 0.4 s and flushes the terminal's input queue; keys are read without a buffer; a critical finding needs `y` and the word `yes`. Test: `approve` `TestTypeAheadNeverAnswers` on a real pseudo-terminal (round 1, H1) |
 
 ### C. The dry run looks harmless but the real effect is not
 
@@ -70,7 +83,7 @@ setups; **exotic** = needs intent or an unusual setup. Status is what v0.1 does.
 | C1 | A Pod / Job / CronJob that does the damage later with its ServiceAccount | possible | The create is asked like any write. Showing what the ServiceAccount can do is **later** |
 | C2 | Reading an in-cluster token through `exec` or a Secret | possible | `exec` asks with the command shown; Secret reads ask by default (a rule can deny) |
 | C3 | `kubectl debug node/…` or a privileged pod with `hostPath: /` | possible | Asked like any write; `pods/ephemeralcontainers` is a connect request. The privileged-pod rule KB141 is **later** |
-| C4 | RBAC escalation (binding to cluster-admin, `*` roles, escalate/bind) | possible | KB131 (critical) |
+| C4 | RBAC escalation (binding to cluster-admin, `*` roles, escalate/bind) | possible | KB131 (critical): bindings to cluster-admin, admin, edit or to a role whose rules (read from the cluster) are dangerous, broad group subjects, roles gaining `*`, escalate, bind, impersonate, pods/exec, token minting, nodes/proxy, CSR approval, webhook changes or aggregation labels (round 1, M5). A role the binding names but kube-belay cannot read counts as dangerous |
 | C5 | Impersonation headers | possible | Denied by default, never forwarded silently |
 | C6 | A mutating webhook behaves differently in the real call than in the dry run | possible | What is shown is post-mutation. A webhook without dry-run support makes kube-belay ask with "cannot preview". Comparing the real result with the approved dry run is **later** |
 | C7 | The object or the request changes between the dry run and the real call | possible | kube-belay forwards the exact bytes it dry-ran. Before forwarding it re-reads the object and asks again if its resourceVersion moved; a late approval only covers the identical request while the object is unchanged. A small window between that re-read and the write remains; resourceVersion preconditions on the forwarded request are **later** |
@@ -98,10 +111,12 @@ setups; **exotic** = needs intent or an unusual setup. Status is what v0.1 does.
 | # | Issue | v0.1 |
 |---|---|---|
 | E1 | The proxy holds the real credential; a reachable port would hand it out | Listens on 127.0.0.1 only, no flag to bind elsewhere; every request needs the 32-byte session token |
-| E2 | Upgrade paths (exec, attach, port-forward) slip through as streams | Classified and decided before the upgrade |
-| E3 | Unknown API groups, aggregated APIs, `nodes/proxy` | Unknown requests ask; `*/proxy` is a connect request and asks |
-| E4 | `dryRun` sent by the agent, protobuf bodies, large bodies | The agent's own dry runs pass (nothing persists) and are logged; protobuf bodies are forwarded as is and dry-run with a JSON answer; protobuf DeleteOptions are decoded; bodies over 3 MiB get 413 |
-| E5 | The log leaks Secrets | Bodies are not logged, only hashes; Secret diffs are redacted |
+| E2 | Upgrade paths (exec, attach, port-forward) slip through as streams | Classified and decided before the upgrade. An `Upgrade` header on a write is refused (it would stream a body nobody saw, L2); on a GET that is not exec, attach, port-forward or proxy it is asked as `unknown` |
+| E3 | Unknown API groups, aggregated APIs, `nodes/proxy` | Requests kube-belay cannot classify ask. Aggregated APIs: writes are not dry-run and are critical (KB152); GETs of their subresources (`console`, `vnc`) ask as `unknown` (round 1, H7; proven with the fake upstream only). Unknown API groups served by the API server itself (CRDs) are dry-run like any other. `*/proxy` is a connect request and asks |
+| E4 | `dryRun` sent by the agent, protobuf bodies, large bodies | Requests the API server will treat as a dry run pass and are logged; for a `DELETE` with a body only the body counts (C1). Protobuf bodies are forwarded as is and dry-run with a JSON answer; protobuf DeleteOptions are decoded; bodies over 3 MiB get 413; a body has 30 s to arrive (L11) |
+| E5 | The log leaks Secrets | Bodies are not logged, only hashes; Secret diffs are redacted. Other values are logged as they are: ConfigMap values in diffs, exec command lines, query strings, dry-run error texts (L8) |
+| E6 | A flood of writes becomes a flood of dry runs and LISTs with the person's credentials | At most 4 dry runs with their blast walks at a time; blast LISTs are paged and capped; a retry joins the ask already on screen (M6) |
+| E7 | Transport errors name other credentials (`aws sso login --profile prod-admin`) | The agent gets a fixed text; the detail is printed in the serve terminal (L3) |
 
 ## The worst five, in short
 

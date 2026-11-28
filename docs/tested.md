@@ -10,6 +10,7 @@ passed on the stated setup; "not proven" means there is no run that shows it, wh
 | Unit | Table tests for classification, policy, each rule, the audit chain, the approval queue and grants, messages, the session kubeconfig, the CLI | anywhere | `make test` |
 | Fake upstream | `internal/proxy` tests: the real proxy handler in front of a small in-memory API server over TLS (dry run, merge patch, upgrades) | anywhere | `make test` |
 | envtest | `test/envtest`: a real kube-apiserver and etcd **v1.34.1** from setup-envtest, kube-belay in front of it in the same process, driven by the real **kubectl v1.34.1** binary and by client-go **v0.37.0**. No kubelet, scheduler, controller-manager or garbage collector | macOS arm64 (this machine), and Linux in CI | `make e2e-envtest` (also part of `go test ./...`) |
+| Pseudo-terminal unit test | `internal/approve` `TestTypeAheadNeverAnswers`: the real `approve.TTY` reading keys from a pseudo-terminal the test opens (darwin and linux), keys written into it before, during and after a prompt | anywhere with `/dev/ptmx` | `make test` |
 | Real binary on a pty | The `kube-belay serve` binary on a pseudo-terminal in front of `test/envcluster`, keys typed into the prompt, kubectl as the agent | macOS arm64, by hand on 28.11.2026; the driver script is not in the repository | — |
 | kind e2e | `test/e2e/run.sh` (passed in [run 46110072921](https://github.com/andronaft/kube-belay/actions/runs/46110072921)): kind, the demo namespace with a crashing postgres and a real PVC, the demo build with scripted answers, `demo/agent.sh` as the agent, then checks of the cluster and the log | GitHub Actions only: kind does not start on this Mac (Docker Desktop with a 2 GB VM and cgroup v1) | `make e2e-kind` |
 
@@ -42,8 +43,47 @@ passed on the stated setup; "not proven" means there is no run that shows it, wh
    namespace, PVC and objects still exist after rejection).
 2. **Scale to zero was not seen**: `Scale.spec.replicas` is left out of the JSON when it is 0. Fixed; envtest
    `TestScaleToZeroRejected`.
-3. **exec asked twice** because of kubectl's WebSocket-to-SPDY fallback with a different HTTP method. Fixed with a
-   30-second window for the identical retry; envtest `TestExecAndPortForwardAreAsked`.
+3. **exec asked twice** because of kubectl's WebSocket-to-SPDY fallback with a different HTTP method. A yes now
+   covers the identical retry for 30 seconds; envtest `TestExecAndPortForwardAreAsked`. A **no** is still asked twice
+   and its note does not reach the agent (found by the round-1 first-user review; not fixed in this pull request).
+
+## Round 1: the code review's findings and the tests that now cover them
+
+The review of 28.11.2026 found 2 critical, 7 high, 7 medium and 11 low problems in v0.1, with probes. Each probe that
+reproduced a problem is now a regression test asserting the fixed behaviour (`test/envtest/review_r1_test.go`, the
+`TestR1…` tests, and the unit tests named below). The reviewer's probes for C1, C2, H2, H3, H5, H6, M1, M2, M3 and L1
+were run against the unfixed code at the start of this round and failed there; the other tests were written together
+with their fixes and were not run against the old code.
+
+| Id | Problem | Test(s) |
+|---|---|---|
+| C1 | `DELETE …?dryRun=All` with a body really deleted, passed as the agent's own dry run | envtest `TestR1DeleteDryRunQueryWithBody`, `TestR1DeleteCollectionDryRunQueryWithBody`, `TestServerDeleteDryRunRule` (the API server's own rule, and that `deleteopts.ServerDryRun` predicts it); `deleteopts` `TestServerDryRun`; `classify` `TestDeleteDryRunFollowsTheServerRule`; fake upstream `TestDeleteWithDryRunQueryAndBodyIsHeld` |
+| C2 | a name needing escaping made the read fail and hid KB131 | `simulate` `TestBeforeReadEscapesNamesOnce` (space, `:`, unicode, ESC, bidi, zero-width, tab, newline, `?`, `#`; `/`, `%`, `.`, `..` not read back), `TestBeforeReadFailureKeepsTheDryRunAnswer`; `consequence` `TestReadFailureStillJudgesTheAnswer`; envtest `TestR1PreReadFailureHidesCritical` |
+| H1 | keys typed ahead answered the next prompt | `approve` `TestTypeAheadNeverAnswers` (pseudo-terminal) |
+| H2 | escape sequences from names reached the prompt | `textsafe` `TestVisible`, `TestWriterKeepsSplitRunes`; `approve` `TestConsoleShowsControlCharactersVisibly`; `consequence` `TestFindingsShowHostileTextVisibly`; envtest `TestR1EscapeViaPatch`, `TestR1EscapeInRoleName` |
+| H3 | KB102 vanished when the blast budget ran out | `blast` `TestSlowWalkKeepsTheTargetsFacts`, `TestUnreadableVolumeIsMaybe`, `TestClaimsKnown`; `consequence` `TestIncompleteBlast`; envtest `TestR1BlastBudgetHidesDataLoss` |
+| H4 | an unknown consequence matched no `when` rule | `consequence` `TestUnknownConsequenceIsTheWorstCase`; `policy` `TestPossibleFindingsCountForWhen` |
+| H5 | "yes to similar" covered a scale to zero | `approve` `TestSimilarScope`; envtest `TestR1SimilarGrantScope` |
+| H6 | the diff compared values cut at 80 characters | `consequence` `TestR1DiffHidesChangeAfter80Runes` |
+| H7 | aggregated APIs' dry runs trusted, console subresources passed as reads | fake upstream `TestAggregatedAPIs`; `classify` `TestUpgradeOutsideConnectIsUnknown`. No real aggregated API server was run |
+| M1 | a `.status` write re-asked after every yes | fake upstream `TestStatusChurnDoesNotAskAgain`; envtest `TestR1StatusChurnReask`, `TestChangedBetweenApprovalAndRetry` |
+| M2 | two `serve` processes broke the log chain; a cut end went unnoticed | `audit` `TestTwoWritersSameDir`, `TestTailTruncation`, `TestRunningSessionIsLocked` |
+| M3 | `log` printed raw ESC from a request path | envtest `TestR1LogInjection` |
+| M4 | `[d]` and the exec line were cut | `approve` `TestDetailsAreNotCut` |
+| M5 | KB131 missed escalations and flagged harmless roles | `consequence` `TestRBACJudgesRealPower` |
+| M6 | no back-pressure; retries opened new asks | `approve` `TestReattach`; fake upstream `TestRetryJoinsTheWaitingAsk`. The limit of 4 parallel dry runs has no test of its own |
+| M7 | the fake server and the envtest recorder shared C1's wrong assumption | both now follow `deleteopts.ServerDryRun`, which `TestServerDeleteDryRunRule` checks against kube-apiserver |
+| L1 | `kubectl delete --dry-run=server` was held | envtest `TestR1KubectlDeleteDryRunServer` |
+| L2 | an `Upgrade` header skipped body buffering | fake upstream `TestUpgradeOnAWriteIsRefused`; envtest `TestR1UpgradeHeaderPatch` |
+| L3 | transport errors could name other credentials | fake upstream `TestUpstreamErrorTextIsFixed` |
+| L4 | bidi and zero-width characters | `textsafe` `TestVisible` |
+| L5 | the DeleteOptions rewrite dropped unknown fields | `deleteopts` `TestDryRunBodyKeepsUnknownFields` |
+| L6 | the session lifetime was not enforced | `session` `TestKubeconfigModeAndExpiry` (the check itself; no 24-hour run) |
+| L7 | a leftover temp file could loosen the kubeconfig mode | `session` `TestKubeconfigModeAndExpiry` |
+| L8 | the log holds plain values | documented (threat model E5, design §7); no `values: false` option yet |
+| L9 | blast LISTs were not paged | paging is in `blast.list`; no test with more than one page |
+| L10 | detached asks looked live | shown in the box; no test of its own |
+| L11 | no body read timeout | 30 s deadline on body reads; no test of its own |
 
 ## Paths proven with envtest and the real kubectl
 
@@ -75,8 +115,10 @@ involved.
 ## Proven only with the fake upstream
 
 401 without the token and the real credential upstream (the session token never reaches the API server); 413 for
-bodies over 3 MiB; Warning header format; a client that disconnects while held; re-ask when the object changes while
-the person reads the prompt; an upgrade's byte splice.
+bodies over 3 MiB; Warning header format; a client that disconnects while held; re-ask when what the write does
+changes while the person reads the prompt, and no re-ask when only the resourceVersion moved; an upgrade's byte
+splice; a write with an `Upgrade` header refused; aggregated APIs (writes not dry-run, console reads asked); the fixed
+text for transport errors; a retry joining the waiting ask.
 
 ## The real binary on a terminal
 

@@ -21,7 +21,7 @@ installed in the cluster.
 
 | | |
 |---|---|
-| **Works** | `kube-belay serve` (proxy and approval prompt in the same terminal), `log`, `log verify`, `policy check`, `doctor`, `--version`. 19 consequence rules (KB101–KB153). Policy file with strict decoding. Hash-chained JSONL log. |
+| **Works** | `kube-belay serve` (proxy and approval prompt in the same terminal), `log`, `log verify`, `policy check`, `doctor`, `--version`. 20 consequence rules (KB101–KB153). Policy file with strict decoding. Hash-chained JSONL log. |
 | **Tested against a real API server** | With [envtest](https://book.kubebuilder.io/reference/envtest) (kube-apiserver and etcd v1.34.1) and the real `kubectl` v1.34.1 and client-go: get/list/watch streaming, client-side and server-side apply, patch (merge, JSON, strategic), replace, create, scale, delete, `delete -l`, deletecollection, namespace and CRD delete, Secret reads, impersonation, token requests, and the hold / approve / reject / timeout / late-approval / object-changed paths. Details in [docs/tested.md](docs/tested.md). |
 | **Tested on kind** | In CI ([run 46110072921](https://github.com/andronaft/kube-belay/actions/runs/46110072921), 28.11.2026), with a real kubelet and controllers: `exec` printed the container's output, `port-forward` carried an HTTP 200, a rejected PVC delete left the data volume in place, an approved pod delete was recreated by the StatefulSet controller, the Secret value never reached the agent, the log chain verified. `logs -f` opened and printed, but new lines during the follow were not checked. |
 | **Not tested** | attach, a cascade delete carried out by the real garbage collector, Helm (each write is asked on its own; there is no release-level review yet), cloud exec-credential plugins (`aws eks get-token`, `kubelogin`), Windows, real AI agents (only a scripted one). |
@@ -125,17 +125,19 @@ DELETE  persistentvolumeclaim/data-postgres-0 in shop
   Dry run on the API server: accepted (dryRun=All, nothing changed yet).
   What changes: the object is deleted.
   What follows (kube-belay's reading, not the API server's):
-    ✖ KB102 PersistentVolumeClaim data is destroyed: volume pv-shop-data (claim shop/data-postgres-0, 1Gi) has reclaim policy Delete, so the disk and its data are deleted with it; used by pod postgres-0
+    ✖ KB102 the data on PersistentVolumeClaim shop/data-postgres-0 is destroyed: volume pv-shop-data (1Gi) has reclaim policy Delete, so the disk and its data are deleted with it; used by pod postgres-0
     · KB108 has finalizers kubernetes.io/pvc-protection: it stays Terminating until they finish
   Rule: critical-findings-ask
   From: kubectl/v1.34.1 (darwin/arm64) kubernetes/93248f9 from 127.0.0.1:49832
-  Approve? [y] yes  [n] no  [m] no, with a note  [d] full diff
+  Approve? [y] then type yes  [n] no  [m] no, with a note  [d] details
 ```
 
-Keys: `y` yes, `n` no, `m` no with a note for the agent, `d` the full diff, and `a` yes to similar writes (same verb,
-resource, namespace and client) for 10 minutes, offered only when there is no critical finding. Text that comes from
-the agent or the cluster is stripped of control characters and shortened, so it cannot fake or hide parts of the
-prompt.
+Keys: `y` yes (with a critical finding, `y` and then the word `yes`), `n` no, `m` no with a note for the agent, `d`
+the details (the whole request body, every exec argument), and `a` yes to similar writes for 10 minutes: same verb,
+resource, namespace and client **and the same finding ids**, offered only for writes that are not deletes and have no
+finding at or above high; the prompt says what it covers. Keys typed before a prompt appears, or in the 0.4 s after,
+are thrown away. Text that comes from the agent or the cluster is shown with its control, bidi and zero-width
+characters as visible escapes (`\x1b`, `\u202e`), so it cannot fake or hide parts of the prompt.
 
 ## What the agent sees
 
@@ -222,9 +224,11 @@ is worked out from the live cluster within a 2-second budget; when the budget ru
 
 ## The log
 
-Every request, finding, verdict and decision goes to `~/.local/state/kube-belay/audit/<date>.jsonl` (mode `0600`), one
-JSON object per line, each line chained to the one before by a sha256 hash. Request bodies are not stored, only their
-hash; Secret values never appear.
+Every request, finding, verdict and decision goes to `~/.local/state/kube-belay/audit/<date>-<session>.jsonl` (mode
+`0600`), one JSON object per line, each line chained to the one before by a sha256 hash; every `serve` session has its
+own chain, so two sessions can share the directory. Request bodies are not stored, only their hash; Secret values
+never appear. Other values are stored as they are (ConfigMap values in diffs, the exec command line, dry-run error
+texts).
 
 ```bash
 kube-belay log --since 1h
@@ -232,9 +236,10 @@ kube-belay log --writes --json
 kube-belay log verify
 ```
 
-The chain shows edited, removed and reordered lines. It does not stop someone with write access to the files (the
-agent runs as your user) from rewriting all of it consistently; `serve` prints the last hash when it stops, so you can
-note it.
+The chain shows edited, removed and reordered lines, and `verify` says for each session whether it ended normally, is
+still running, or has lost its end. Lines cut from the very end of a session are found only against the last hash
+that `serve` prints when it stops: `kube-belay log verify --expect <hash>`. Nothing stops someone with write access to
+the files (the agent runs as your user) from rewriting all of it consistently.
 
 ## Closing the easy bypasses
 

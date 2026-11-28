@@ -72,7 +72,9 @@ terminal; the agent's own responses are forwarded raw, warnings included.
 | `kubectl apply --server-side` | `PATCH` with `application/apply-patch+yaml`; dry run takes the same body | envtest |
 | `kubectl delete -l`, `delete -f` | one `DELETE` per object | envtest |
 | deletecollection (client-go) | one `DELETE` on the collection; the dry run lists the items | envtest |
-| requests the agent sends with `dryRun=All` | class `dry-run`: forwarded, logged | fake upstream |
+| requests the API server will treat as a dry run (`dryRun=All`; for a `DELETE` with a body, `dryRun` in the body) | class `dry-run`: forwarded, logged | unit, fake upstream, envtest |
+| an `Upgrade` header on anything but exec, attach, port-forward, proxy | a write is refused (`400`); a GET is asked as `unknown` | unit, fake upstream, envtest |
+| aggregated APIs (an APIService backed by a Service) | writes are not dry-run (KB152, critical); GETs of their subresources (`console`, `vnc`) are `unknown` | fake upstream |
 | discovery, OpenAPI, `/version`, health | `discovery`: streamed, never gated or printed | envtest |
 | write bodies | buffered (needed twice), cap 3 MiB, bigger → `413` | fake upstream |
 | protobuf bodies | forwarded as is; dry run asks for a JSON answer; protobuf `DeleteOptions` decoded | unit, envtest |
@@ -107,7 +109,7 @@ content type and the body's sha256.
 | `read` | `get`, `list`, `watch`; `pods/log` | allow |
 | `sensitive-read` | `get`/`list`/`watch` of Secrets | **ask** (values would go into the model's context) |
 | `review` | `selfsubjectaccessreviews`, `subjectaccessreviews`, … (`kubectl auth can-i`) | allow |
-| `dry-run` | any write with `dryRun=All` from the agent | allow, logged |
+| `dry-run` | a write the API server will treat as a dry run (for `DELETE` with a body: the body decides) | allow, logged |
 | `write` | `create`, `update`, `patch`, `delete`, `deletecollection`, also on `scale`, `status`, `eviction`, `binding` | dry run → findings → policy (default ask) |
 | `connect` | `pods/exec`, `pods/attach`, `pods/portforward`, `*/proxy`, `pods/ephemeralcontainers` | **ask**, the prompt shows the command or ports |
 | `credential` | `serviceaccounts/token` create, CSR create and approval, `tokenreviews` | **deny** |
@@ -123,18 +125,27 @@ content type and the body's sha256.
 For a write `R` (buffered, at most 3 MiB):
 
 1. **Before.** For `update`, `patch`, `delete`: `GET` the same path (same subresource), JSON. `404` → no Before. For
-   `create` with a name in a JSON body: `GET` that name.
+   `create` with a name in a JSON body: `GET` that name, escaped once (round 1, C2: it was escaped twice, so any name
+   with a space or a control character failed the read and, with it, the whole dry run). A failed read no longer
+   stops the dry run: the API server's answer is still judged (KB131 needs only that), and the simulation is marked
+   unknown.
 2. **After.** Send `R` again with `dryRun=All` added to the query, the same body and content type, `Accept:
-   application/json`, with the real credentials. **For `DELETE` with a body, `dryRun: ["All"]` is also set inside the
-   `DeleteOptions`**, because the API server reads options from the body and then ignores the query parameter. A body
-   that cannot be read (neither JSON nor protobuf `DeleteOptions`) is not sent at all: the request is asked with KB152.
+   application/json`, with the real credentials. **For `DELETE` the dry run always carries its own `DeleteOptions`
+   body with `dryRun: ["All"]`**, whatever the agent sent, because the API server reads options from the body when
+   there is one and then ignores the query parameter (`internal/deleteopts`; the rule is checked against
+   kube-apiserver in the envtest `TestServerDeleteDryRunRule`). A JSON body is changed in place, so fields this build
+   does not know are kept. A body that cannot be read (neither JSON nor protobuf `DeleteOptions`) is not sent at all.
+   The same rule decides whether the agent's own request is a dry run: a `DELETE` with a body is one only if the body
+   says so (round 1, C1).
 3. **Outcomes.**
    - `2xx` → `Simulation{Before, After, Warnings}`; warnings come from the `Warning` headers.
    - `4xx` `Status` (invalid, immutable, conflict, forbidden by admission, quota, not found) → the real write would fail
      the same way. **Nothing is forwarded**; the agent gets the API server's own error from the dry run, with
      kube-belay's findings (KB151, and KB111/KB112 for immutable fields) as warnings. A rule can still deny it.
-   - A webhook without dry-run support, `5xx`, `429` or a transport error → KB152 `consequence-unknown` (high), asked
-     with "cannot preview".
+   - A webhook without dry-run support, `5xx`, `429`, a transport error, or an aggregated API (not dry-run at all,
+     see §2) → KB152 `consequence-unknown`. Unknown means the worst case: KB152 lists the rules it could not rule out
+     (`possible`: for any delete KB102, KB104, KB105, KB106; for RBAC KB131; …), is critical when one of them is, and
+     the policy's `when` clauses treat those rules as found.
 4. **Noise** is removed from both sides before comparing: `status`, `managedFields`, `resourceVersion`, `generation`,
    `uid`, `creationTimestamp`, `selfLink`, the `last-applied-configuration` and `deployment.kubernetes.io/revision`
    annotations. `Scale.spec.replicas`, which the API server omits at 0, is filled in.
@@ -158,13 +169,19 @@ its own credentials, reads only, within a 2 s budget (`blastBudget`); discovery 
 | pods in the blast | how many stop and how many run now; Services whose every selected pod is in the blast |
 | Service | the pods it selects |
 | finalizers on the target | listed |
-| deletecollection | the items of the dry-run list (their own dependents are not counted, and the prompt says so) |
+| deletecollection | the items of the dry-run list, and their dependents in the namespace |
 
-When the budget runs out the blast is marked truncated and every number reads "at least".
+The walk runs in three phases, each with its own `blastBudget`: the target's own facts (a claim's volume and reclaim
+policy, a StatefulSet's claims, a CRD's instances, a namespace's claims), then the dependents walk (priority types
+first, then the rest, 8 LISTs at a time, paged by 500, at most 5000 objects per type), then what the walk found.
+When a phase runs out of time or a list is refused the blast is **incomplete**: every number reads "at least", and
+KB109 says so. KB109 is critical unless data loss was ruled out (every claim the delete can reach was read, or the
+namespace has none), and its `possible` rules count for the policy. A claim whose volume cannot be read gives KB102
+"may be destroyed", never silence (round 1, H3).
 
 ### 3.3 Rules (`internal/consequence`)
 
-Deterministic code, no model. Severities: `critical`, `high`, `warn`, `info`. v0.1 ships 19, each with tests:
+Deterministic code, no model. Severities: `critical`, `high`, `warn`, `info`. 20 after round 1, each with tests:
 
 | ID | Name | Fires when | Sev |
 |---|---|---|---|
@@ -176,16 +193,17 @@ Deterministic code, no model. Severities: `critical`, `high`, `warn`, `info`. v0
 | KB106 | blast-size | more than 10 objects (threshold configurable) | high |
 | KB107 | orphans | `Orphan` leaves dependents running | info |
 | KB108 | finalizers | the target has finalizers | info |
+| KB109 | blast-incomplete | the blast radius could not be worked out completely | critical, or high when data loss is ruled out |
 | KB111 | selector-change | the API server refuses a workload selector change; the text warns that delete-and-recreate stops the pods | high |
 | KB112 | immutable-field | another immutable field is refused (StatefulSet spec, Job template, Service clusterIP, PVC class, immutable ConfigMap/Secret …) | high |
 | KB113 | traffic-change | a Service's selector or ports change; pods behind it before → after | high |
 | KB114 | scale-down | replicas → 0 or a drop of 50 % or more (configurable), on the object or `/scale` | high |
 | KB115 | recreate-rollout | template change with `strategy: Recreate` | high |
 | KB116 | rolling-restart | template change: rolling restart of N pods, image changes named | info |
-| KB131 | rbac-escalation | binding to cluster-admin/admin, or a role with `*`, escalate, bind, impersonate | critical |
+| KB131 | rbac-escalation | a binding to cluster-admin, admin, edit or a role whose rules are dangerous (the bound role is read), broad group subjects; a role gaining `*`, escalate/bind/impersonate, pods/exec, token minting, nodes/proxy, CSR approval, webhook changes, aggregation labels; only what changes counts on an update | critical (reading Secrets: high) |
 | KB133 | secret-change | Secret created, changed or deleted; key names only | warn |
 | KB151 | server-rejected | the dry run is refused; nothing is sent | info |
-| KB152 | consequence-unknown | the write could not be simulated | high |
+| KB152 | consequence-unknown | the write could not be simulated | critical when the write could be (any delete, RBAC), else high |
 | KB153 | server-warning | the API server warned on the dry run | warn |
 
 Planned (design rules not in v0.1): KB117 pdb-block, KB118 removes-container-or-port, KB132 guardrail-change, KB134
@@ -241,22 +259,28 @@ DELETE  persistentvolumeclaim/data-postgres-0 in shop
   Approve? [y] yes  [n] no  [m] no, with a note  [d] full diff
 ```
 
-`y` allow once; `n` deny; `m` deny with a note that goes to the agent; `d` the full diff and body (Secret bodies
-hidden); `a` allow similar writes (same context, verb, resource, subresource, namespace and user agent) for 10 minutes,
-offered only for writes without critical findings. A bell rings on each new prompt. All agent- and cluster-controlled
-text is stripped of control characters and cut.
+`y` allow once (with a critical finding: `y` and then the word `yes`); `n` deny; `m` deny with a note that goes to the
+agent; `d` the details: the whole request body, indented and wrapped, never cut (Secret bodies hidden), and every exec
+argument; `a` allow similar writes for 10 minutes: same context, verb, resource, subresource, namespace, user agent
+**and set of finding ids**, offered only for writes that are not deletes and have no finding at or above high, and
+the prompt prints what it covers. Keys typed before a prompt is drawn, and in the 0.4 s after (`approve.Guard`), are
+flushed from the terminal and never answer it; keys are read without a buffer (round 1, H1). A bell rings on each new
+prompt. Everything the console prints passes through `internal/textsafe`: control, bidi and zero-width characters
+from the agent or the cluster are shown as visible escapes (round 1, H2).
 
 ### 5.3 While the request waits
 
 1. The HTTP call is held open up to `holdTimeout` (default 100 s, `--wait`). kubectl has no request timeout by default;
    the binding limit is the agent's own tool timeout (Claude Code's Bash tool: 2 minutes).
-2. Answered in time: allow → the object is read again; if its `resourceVersion` (or existence) moved since the dry run,
-   the request is simulated and asked again ("you approved it, but the object changed while you were reading");
-   otherwise the buffered bytes are forwarded. Deny → `403`.
+2. Answered in time: allow → the request is dry-run again; if what the person saw changed (the changed fields, the
+   findings or the dry-run state; not just the `resourceVersion`, which a controller writing `.status` moves all the
+   time: round 1, M1), it is asked again ("you approved it, but … while you were reading"); otherwise the buffered
+   bytes are forwarded. Deny → `403`.
 3. Not answered in time, or the client went away: `403` with the held text; the prompt stays. A later yes becomes a
    **one-shot grant** for the request fingerprint `sha256(context, method, path, query without dryRun, body sha256)` for
-   15 minutes, together with the `resourceVersion` the person saw. The retry passes once if the object is unchanged,
-   and is asked again otherwise. (kubectl's client-side apply retry sends the same bytes: proven.)
+   15 minutes, together with a digest of what the person saw. The retry passes once if its dry run shows the same,
+   and is asked again otherwise. (kubectl's client-side apply retry sends the same bytes: proven.) A retry that
+   arrives while the first ask is still on screen joins it instead of opening a second one.
 4. Never `429`/`503`/`Retry-After`.
 5. A yes to exec or port-forward also covers kubectl's identical retry for 30 s: kubectl tries WebSocket (GET) and
    falls back to SPDY (POST) on the same URL, so for connect requests the fingerprint ignores the method.
@@ -318,8 +342,10 @@ Semantics:
 
 ## 7. Audit log (`internal/audit`)
 
-- Path: `$XDG_STATE_HOME/kube-belay/audit/<YYYY-MM-DD>.jsonl` (default `~/.local/state/kube-belay/audit/`), directory
-  `0700`, files `0600`, `O_APPEND`, `fsync` after every line. `--log-dir` changes it.
+- Path: `$XDG_STATE_HOME/kube-belay/audit/<YYYY-MM-DD>-<session>.jsonl` (default `~/.local/state/kube-belay/audit/`),
+  one chain per session (round 1, M2: two `serve` processes on one directory broke each other's chain), directory
+  `0700`, files `0600`, `O_APPEND`, `fsync` after every line, an advisory lock while the session runs. `--log-dir`
+  changes it.
 - Events: `session_start`, `request` (with the verdict: `allow`, `deny`, `held`, `re-ask`, `rejected-by-server`, and
   who decided: `policy`, `person`, `grant`, `api-server`, `kube-belay`), `decision` (a person's answer after the
   request stopped waiting), `response` (the status of a forwarded write), `session_end`.
@@ -328,10 +354,13 @@ Semantics:
   findings, changes, policy{rule, action, file, sha256}, verdict{action, by, reason, waitMs, grant}, status, note,
   prev, hash`.
 - Chain: each line is the JSON of the event without `hash`; `hash = sha256(those bytes)`, appended as the last field;
-  `prev` is the previous line's hash, across files and days; the first line ever has an all-zero `prev`.
-  `kube-belay log verify` recomputes it and names the first broken line, and says whether the chain starts at the
-  beginning or mid-way (older files removed).
-- Bodies are never stored, only their hash; diffs of Secrets are redacted.
+  `prev` is the previous line's hash, across a session's files and days; a session's first line has an all-zero
+  `prev` and `seq` 1, and `seq` goes up by one. `kube-belay log verify` recomputes each session's chain, checks the
+  `seq` numbers, names the first broken line, and says per session whether it starts at its beginning, ended with
+  `session_end`, is still running (the lock), or lost its end. A cut at the very end is proven only with
+  `--expect <hash>`, the last hash `serve` prints when it stops.
+- Bodies are never stored, only their hash; diffs of Secrets are redacted. Other values are stored as they are:
+  ConfigMap values in diffs, the exec command line, the query string, dry-run error texts (round 1, L8).
 - Limit: the agent has the same user and can rewrite the whole chain consistently. `serve` prints the last hash when
   it stops. Mirroring hashes elsewhere is for later.
 
@@ -372,7 +401,7 @@ envcluster tool. No cobra, no LLM SDK, no SQLite, no CEL.
 
 `serve` with the prompt in the same terminal; `log`, `log verify`; `policy check`; `doctor`; `--version`.
 Classification, streaming reads, upgrade passthrough, connect asks with the command. Dry-run replay for create, update,
-patch (all four types, `/scale` included) and delete; blast radius for namespaces, PVC/PV, workloads, CRDs. 19 rules.
+patch (all four types, `/scale` included) and delete; blast radius for namespaces, PVC/PV, workloads, CRDs. 20 rules after round 1.
 Policy with defaults, strict decoding, strictest-wins. Hold → `403` → late one-shot grant; re-ask on change; `a`
 grants; Warning headers. Hash-chained JSONL log. Scripted demo and the kind test.
 
