@@ -4,7 +4,7 @@ SETUP_ENVTEST ?= $(shell $(GO) env GOPATH)/bin/setup-envtest
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -X github.com/andronaft/kube-belay/internal/cli.Version=$(VERSION)
 
-.PHONY: build test e2e-envtest e2e-scenarios test-all vet envtest-assets e2e-kind demo envcluster try snapshot verify-release clean
+.PHONY: build test e2e-envtest e2e-scenarios test-all vet envtest-assets e2e-kind demo envcluster try snapshot verify-release check-links clean
 
 build: ## build bin/kube-belay
 	$(GO) build -trimpath -ldflags "$(LDFLAGS)" -o bin/kube-belay ./cmd/kube-belay
@@ -56,6 +56,9 @@ snapshot: ## a local goreleaser snapshot build in dist/ (nothing is published, n
 verify-release: ## check a published release and rebuild it bit for bit: make verify-release TAG=v0.2.0 (docs/verify.md)
 	@test -n "$(TAG)" || (echo "usage: make verify-release TAG=v0.2.0"; exit 2)
 	bash scripts/verify-release.sh $(TAG)
+
+check-links: ## every relative link and #anchor in the .md files resolves
+	python3 -I scripts/check-links.py
 
 clean:
 	rm -rf bin dist envtest.kubeconfig

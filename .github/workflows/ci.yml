@@ -23,6 +23,8 @@ jobs:
         run: make vet
       - name: build
         run: go build ./...
+      - name: links in the .md files
+        run: make check-links
       - name: envtest binaries (kube-apiserver, etcd, kubectl)
         run: echo "KUBEBUILDER_ASSETS=$(make -s envtest-assets)" >> "$GITHUB_ENV"
       - name: go test ./... (unit, fake API server, envtest)
