@@ -187,3 +187,16 @@ func TestR2WatchLikeTheAPIServer(t *testing.T) {
 		}
 	}
 }
+
+// Wave 1: an eviction (kubectl drain) is named as one, not as a create.
+func TestEvictionAction(t *testing.T) {
+	r := Classify(httptest.NewRequest("POST", "/api/v1/namespaces/shop/pods/web-1/eviction", nil), []byte("{}"))
+	if !r.IsEviction() || r.Action() != "evict" || r.Target() != "pod/web-1 (eviction) in shop" {
+		t.Fatalf("eviction: %v %q %q", r.IsEviction(), r.Action(), r.Target())
+	}
+	for _, p := range []string{"/api/v1/namespaces/shop/pods", "/api/v1/namespaces/shop/pods/web-1/binding", "/apis/x.example.com/v1/namespaces/shop/pods/web-1/eviction"} {
+		if r := Classify(httptest.NewRequest("POST", p, nil), []byte("{}")); r.IsEviction() || r.Action() != "create" {
+			t.Errorf("%s: %v %q", p, r.IsEviction(), r.Action())
+		}
+	}
+}

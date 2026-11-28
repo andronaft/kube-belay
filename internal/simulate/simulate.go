@@ -156,6 +156,14 @@ func (s *Simulator) Simulate(ctx context.Context, r *classify.Request) *Simulati
 	if st != nil && st.Message != "" {
 		msg = st.Message
 	}
+	if resp.StatusCode == http.StatusTooManyRequests && r.IsEviction() && DisruptionBudgetRefusal(st) {
+		// A PodDisruptionBudget does not allow this eviction now: a real,
+		// current refusal of the real write, not a dry run that could not
+		// run (it was KB152 "could not preview"). The proxy never passes
+		// the 429 on: client-go retries 429 by itself.
+		sim.Rejected = &Rejection{Code: resp.StatusCode, Status: st, Message: msg, Body: answer, ContentType: resp.Header.Get("Content-Type")}
+		return sim
+	}
 	if resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests || noDryRunSupport(msg) {
 		sim.Err = errors.New("the API server could not run the dry run: " + msg)
 		return sim
@@ -164,6 +172,24 @@ func (s *Simulator) Simulate(ctx context.Context, r *classify.Request) *Simulati
 	// said: the real write would be refused the same way.
 	sim.Rejected = &Rejection{Code: resp.StatusCode, Status: st, Message: msg, Body: answer, ContentType: resp.Header.Get("Content-Type")}
 	return sim
+}
+
+// DisruptionBudgetRefusal reports whether a 429 Status is the API
+// server's eviction refusal because of a PodDisruptionBudget (a cause of
+// type DisruptionBudget, or its fixed message), not a rate limit (API
+// Priority and Fairness answers 429 too, and that one is retried).
+func DisruptionBudgetRefusal(st *metav1.Status) bool {
+	if st == nil || st.Code != http.StatusTooManyRequests {
+		return false
+	}
+	if st.Details != nil {
+		for _, c := range st.Details.Causes {
+			if c.Type == "DisruptionBudget" {
+				return true
+			}
+		}
+	}
+	return strings.Contains(strings.ToLower(st.Message), "disruption budget")
 }
 
 // ParseDeleteOptions reads a DeleteOptions body (see deleteopts.Parse).
@@ -208,6 +234,10 @@ func (s *Simulator) beforePath(r *classify.Request) (string, bool) {
 	case "update", "patch", "delete":
 		return r.Path, true
 	case "create":
+		if r.IsEviction() {
+			// The pod it deletes.
+			return "/api/" + r.Version + "/namespaces/" + r.Namespace + "/pods/" + r.Name, true
+		}
 		if r.Subresource != "" || r.Name != "" {
 			return "", true
 		}

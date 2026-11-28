@@ -185,7 +185,11 @@ func worst(ids []string, min Severity) Severity {
 func PossibleFor(r *classify.Request) []string {
 	var ids []string
 	gr := r.GroupResource()
-	switch r.Verb {
+	verb := r.Verb
+	if r.IsEviction() {
+		verb = "delete" // an eviction deletes the pod
+	}
+	switch verb {
 	case "delete", "deletecollection":
 		if r.Resource == "namespaces" && r.Group == "" {
 			ids = append(ids, "KB101")
@@ -261,7 +265,8 @@ func Evaluate(in *Input, cfg Config) []Finding {
 		for _, w := range sim.Warnings {
 			c.add("KB153", "the API server warns: %s", safeText(textsafe.Defuse(w), 200))
 		}
-		if in.Req.Verb == "delete" || in.Req.Verb == "deletecollection" {
+		if in.Req.Verb == "delete" || in.Req.Verb == "deletecollection" || in.Req.IsEviction() {
+			// An eviction deletes the pod: the blast of that delete.
 			c.deletes()
 		} else {
 			c.updates()
