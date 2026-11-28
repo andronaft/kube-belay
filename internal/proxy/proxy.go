@@ -180,7 +180,7 @@ func (s *Server) flushReads() {
 	if n == 0 || s.Out == nil {
 		return
 	}
-	s.Out.Printf("%s  read   %d read(s) passed since %s, not shown one by one (serve --show-reads shows each; the log has them all)", s.clock(), n, since.Format("15:04:05"))
+	s.Out.Printf("%s  read   %d read(s) passed since %s (--show-reads shows each)", s.clock(), n, since.Format("15:04:05"))
 }
 
 // SetHold changes how long a request waits for a person.
