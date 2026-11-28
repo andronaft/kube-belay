@@ -154,6 +154,10 @@ func TestServerSideApply(t *testing.T) {
 	if kobj.Str(a.Sim.After, "data", "mode") != "fast" || a.Sim.Before != nil {
 		t.Fatalf("dry run of SSA create: %v", a.Sim.After)
 	}
+	// Wave 1: it was labelled PATCH above "a new object is created".
+	if box := renderAsk(a); !strings.Contains(box, "CREATE (SERVER-SIDE APPLY)  configmap/app-config in ssa") || !strings.Contains(box, "create (server-side apply) configmap/app-config in ssa. Approve?") {
+		t.Errorf("SSA create prompt:\n%s", box)
+	}
 	e.answer(a, policy.Allow, "")
 	if r := wait(t, ch); r.err != nil || !strings.Contains(r.stdout, "serverside-applied") {
 		t.Fatalf("ssa: %s", r)
@@ -161,6 +165,9 @@ func TestServerSideApply(t *testing.T) {
 	// Change it: an SSA patch on an existing object shows the change.
 	ch = e.kubectlAsync(strings.Replace(doc, "mode: fast", "mode: safe", 1), "apply", "--server-side", "-f", "-")
 	a = e.next(t)
+	if a.Req.Action() != "patch" {
+		t.Errorf("an SSA patch of an existing object is named %q", a.Req.Action())
+	}
 	if len(a.Changes) != 1 || a.Changes[0].Path != "data.mode" {
 		t.Fatalf("ssa changes %+v", a.Changes)
 	}
