@@ -2,23 +2,52 @@
 
 ## Unreleased
 
-Fixes for noise a simulated working hour found; nothing here lets more through: nothing passes without a
-prompt that did not before. Each fix has a regression test ([docs/tested.md](docs/tested.md), "Wave 1").
+Wave 1: fixes for noise a simulated working hour found, a release pipeline in CI, said-vs-did scenarios on kind, and a
+short README. None of the fixes lets a write through without a prompt that was asked before. Each fix has a regression
+test ([docs/tested.md](docs/tested.md), "Wave 1 fix pack").
+
+### Fixes
 
 - An approved `kubectl scale` is no longer reported as "changed NOT through kube-belay" (nor in the session summary).
+  A write to a subresource is not compared with the object's baseline, so a change made around kube-belay just before
+  an approved scale is not seen either.
 - `kubectl drain`: evictions are named `evict` and explained as the delete of that pod (KB104 and the rest of the
-  delete blast; which controller starts a new pod). An eviction a PodDisruptionBudget does not allow is answered with
-  a 403 that names the budget, without asking; it was "could not preview" (KB152). kube-belay still never answers 429.
+  delete blast; which controller starts a new pod); `[a]` and `[r]` are not offered. An eviction a
+  PodDisruptionBudget does not allow is answered with a 403 that names the budget, without asking, and drain stops;
+  it was "could not preview" (KB152) and asked again every 5 s. kube-belay still never answers 429.
 - A server-side apply that creates an object is named `create (server-side apply)`, not `PATCH`.
 - `serve` counts reads instead of printing one line per read; `--show-reads` prints them. The log has every read.
-- `--observe`: the banner no longer says "nothing that changes the cluster passes without you" or gives a hold time.
-- After many asks in a minute the agent is no longer told to stop sending requests; the person still sees the count
-  and `[p]`.
+- The `serve` banner no longer says "nothing that changes the cluster passes without you", which no-op writes, the
+  agent's own dry runs, `[r]`, `[a]` and the Helm release grant made untrue. It says "a write that changes something
+  waits for you, unless your [r], [a] or Helm yes covers it". With `--observe` it says neither that nor a hold time.
+- After many asks in a minute the agent is no longer told how many times it asked or to stop sending requests; the
+  person still sees the count and `[p]`.
 - Tests: `test/envtest` removes its temporary folder (it held the test API server's admin kubeconfig).
 
+### Releases
+
 - Releases are built in GitHub Actions on a tag (`.github/workflows/release.yml`): `checksums.txt` signed with cosign
-  keyless, build provenance, an SBOM per archive, `govulncheck` before publishing. How to check a download:
-  [docs/verify.md](docs/verify.md), or `make verify-release TAG=…`. golang.org/x/net 0.60.0 (five HTTP/2 advisories).
+  keyless, build provenance, an SBOM per archive, `govulncheck` and a bit-for-bit rebuild check before publishing; a
+  snapshot build on every pull request and `govulncheck` weekly. How to check a download:
+  [docs/verify.md](docs/verify.md), or `make verify-release TAG=…`.
+- golang.org/x/net 0.57.0 → 0.60.0: govulncheck found five HTTP/2 advisories in called code.
+
+### Tests on kind
+
+- `test/e2e/scenarios`: ten scenarios that compare what kube-belay said in the prompt with what the cluster then did,
+  on a 3-node kind cluster with metrics-server, after the demo in the same CI job: GC cascade, drain with
+  PodDisruptionBudgets, Service traffic, an exec credential plugin, StatefulSet volumes, an HPA, a finalizer, an
+  aggregated API, token Secrets, exec/attach/port-forward/`logs -f`. The gaps they found (a StatefulSet scale-down
+  that deletes a volume under "no known risk", a StatefulSet delete that lets a Terminating PVC go unnamed, custom
+  resource deletes, finalizer removal) are asserted as today's behaviour, and listed in
+  [docs/tested.md](docs/tested.md#kind-scenarios-said-vs-did). `make e2e-scenarios` runs the halves that need no
+  controllers on envtest.
+
+### Documentation
+
+- The README is cut to a page; the detail moved, unchanged and then brought up to date, into
+  [docs/](docs/README.md): getting started, how it works, prompts, agent messages, rules, status, history and more.
+- `make check-links` checks every relative link and anchor in the `.md` files (also in CI).
 
 ## v0.1.0 (2026-11-28)
 
