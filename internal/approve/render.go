@@ -77,7 +77,7 @@ func Render(a *Ask, full bool) string {
 	}
 	fmt.Fprintf(&b, "  From: %s\n", from)
 	if a.Flood > 0 {
-		fmt.Fprintf(&b, "  ▲ This agent has asked you %d times in the last minute. [p] pauses it for %s: every request that would ask you is refused meanwhile, and the agent is told to stop and talk to you.\n", a.Flood, PauseFor)
+		fmt.Fprintf(&b, "  ▲ You have been asked %d times in the last minute (everything using this session's kubeconfig counts). [p] pauses the agent for %s: every request that would ask you is refused meanwhile, and the agent is told to stop and talk to you.\n", a.Flood, PauseFor)
 	}
 	if h := a.Helm; h != nil {
 		fmt.Fprintf(&b, "  (A yes also lets through, from this connection until it is quiet for %s, this client's reads of release %s's records in %s, with their values, and its record writes that change only a record's status. A record that changes what Helm manages or runs is asked on its own, with what it lists. Never other Secrets, never the chart's objects.)\n", HelmIdle, s(h.Release, 100), s(h.Namespace, 63))

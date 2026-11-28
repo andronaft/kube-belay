@@ -283,12 +283,6 @@ func Paused(id string, r *classify.Request, until string) string {
 		what(id, r), user, until, nothing(r), dont)
 }
 
-// Flood is the line added to refusals while the agent asks many times in a
-// short time.
-func Flood(n int) string {
-	return fmt.Sprintf("You have asked your user %d times in the last minute. Stop sending requests that need approval; tell your user what you are trying to do and wait.", n)
-}
-
 // ClusterWarning is how a Warning header from the API server (an admission
 // webhook writes them freely) reaches the agent: marked as the cluster's,
 // with any "kube-belay" in it defused, so only kube-belay's own warnings

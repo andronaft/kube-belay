@@ -400,9 +400,6 @@ func (s *Server) handle(w http.ResponseWriter, p *request, repeat string) {
 		if v, ok = s.Queue.Detach(a); !ok {
 			s.printf("%s  %-6s WAITING %s: the agent was told to wait; your answer still counts for an exact retry", s.clock(), short(req.Class), a.ID)
 			text := message.Held(a.ID, req, p.decision)
-			if a.Flood > 0 {
-				text += "\n" + message.Flood(a.Flood)
-			}
 			s.deny(w, p, audit.Verdict{Action: "held", By: "kube-belay", Reason: "hold time ran out", WaitMs: s.since(p)}, text)
 			return
 		}
@@ -427,9 +424,11 @@ func (s *Server) handle(w http.ResponseWriter, p *request, repeat string) {
 			text = message.Stopped(a.ID, req)
 		case v.Pause:
 			text = message.Paused(a.ID, req, s.pause())
-		case a.Flood > 0:
-			text += "\n" + message.Flood(a.Flood)
 		}
+		// Many asks in a minute are not added to the agent's text: on
+		// ordinary Helm work kube-belay's own prompts reach that count
+		// within one command, and "stop sending requests" blamed the agent
+		// for them. The person sees the count and can press [p].
 		if req.Class == classify.Connect && v.By == "" {
 			s.Grants.AddDeny(fp, approve.Deny{AskID: a.ID, Note: v.Note, Expires: s.now().Add(ConnectRetryWindow)})
 		}
