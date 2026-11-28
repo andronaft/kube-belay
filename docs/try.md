@@ -18,7 +18,7 @@ and closed once `serve` has read it (on Linux an open descriptor of a deleted fi
 ## The serve terminal
 
 ```
-go build -ldflags "-X github.com/andronaft/kube-belay/internal/cli.Version=fe3a90a-dirty" -o bin/kube-belay ./cmd/kube-belay
+go build -trimpath -ldflags "-X github.com/andronaft/kube-belay/internal/cli.Version=3ae06ac" -o bin/kube-belay ./cmd/kube-belay
 go build -o bin/envcluster ./test/envcluster
 bash test/try.sh
 make try: getting envtest's kube-apiserver, etcd and kubectl (downloaded once, about 100 MB) ...
@@ -39,21 +39,24 @@ make try: starting a local API server and seeding namespace shop ...
    kubectl get secrets -n shop
    kubectl get secret db-creds -n shop -o yaml
 
+ A DEMO CLUSTER: envtest's etcd listens on 127.0.0.1 with no password, so
+ anything on this machine can read and write it. Never put real data in it.
+
  This is a local API server without a kubelet: pods never really run (they
  stay 0/1 and never become Ready; that is expected), so exec, logs and
  port-forward do not work here. Ctrl-C stops everything and prints a summary.
 
- kube-belay itself is <checkout>/bin/kube-belay. To run `kube-belay log` or
+ kube-belay itself is ~/Desktop/kube-belay/bin/kube-belay. To run `kube-belay log` or
  `kube-belay doctor` in a third terminal, first:
 
-   export PATH="<checkout>/bin:$PATH"     # or: go install ./cmd/kube-belay
+   export PATH="~/Desktop/kube-belay/bin:$PATH"     # or: go install ./cmd/kube-belay
 
  then `kube-belay log --writes` shows this session (same log folder).
 ------------------------------------------------------------------------------
 
-kube-belay fe3a90a-dirty
-  cluster   envtest (https://127.0.0.1:52701/, Kubernetes v1.34.1)
-  proxy     https://127.0.0.1:52861  (session envtest-001dcf)
+kube-belay 3ae06ac
+  cluster   envtest (https://127.0.0.1:65026/, Kubernetes v1.34.1)
+  proxy     https://127.0.0.1:65208  (session envtest-843309)
   rules     built-in defaults: reads pass; Secret reads, writes, exec and port-forward wait for you
             nothing that changes the cluster passes without you
   wait      a held request waits 1m40s, then the agent is told to wait for you
@@ -63,9 +66,9 @@ kube-belay fe3a90a-dirty
 
 Run your agent in another terminal with that KUBECONFIG. Approve here. Ctrl-C stops kube-belay.
 
-09:17:09  read   pass   GET pods in shop
-09:17:09  read   pass   GET service/web in shop
-09:17:09  write  HOLD   #5 patch service/web in shop
+10:36:24  read   pass   GET pods in shop
+10:36:24  read   pass   GET service/web in shop
+10:36:24  write  HOLD   #5 patch service/web in shop
 ──── kube-belay ─ request #5 ─ envtest ─ kubectl/v1.34.1 ───────────────────
 PATCH  service/web in shop
   Dry run on the API server: accepted (dryRun=All, nothing changed yet).
@@ -74,13 +77,13 @@ PATCH  service/web in shop
   What follows (kube-belay's reading, not the API server's):
     ▲ KB113 Service web changes: selector app=web → app=web-v2; pods behind it: 3 → 0, so traffic to it stops
   Rule: default for write requests (built-in defaults)
-  From: kubectl/v1.34.1 (darwin/arm64) kubernetes/93248f9 from 127.0.0.1:52869
+  From: kubectl/v1.34.1 (darwin/arm64) kubernetes/93248f9 from 127.0.0.1:65210
   #5 patch service/web in shop. Approve? [y] yes  [n] no  [m] no, with a note  [d] details m
   note> deploy v2 first
   → REJECTED #5 by you: "deploy v2 first"
-09:17:11  write  REJECTED #5 patch service/web in shop
-09:17:12  read   pass   GET deployment/web in shop
-09:17:12  write  HOLD   #7 scale deployment/web (scale) in shop
+10:36:26  write  REJECTED #5 patch service/web in shop
+10:36:27  read   pass   GET deployment/web in shop
+10:36:27  write  HOLD   #7 scale deployment/web (scale) in shop
 ──── kube-belay ─ request #7 ─ envtest ─ kubectl/v1.34.1 ───────────────────
 SCALE  deployment/web (scale) in shop
   Dry run on the API server: accepted (dryRun=All, nothing changed yet).
@@ -89,11 +92,11 @@ SCALE  deployment/web (scale) in shop
   What follows (kube-belay's reading, not the API server's):
     ▲ KB114 scales deployment/web from 3 to 0 replicas: all its pods stop
   Rule: default for write requests (built-in defaults)
-  From: kubectl/v1.34.1 (darwin/arm64) kubernetes/93248f9 from 127.0.0.1:52881
+  From: kubectl/v1.34.1 (darwin/arm64) kubernetes/93248f9 from 127.0.0.1:65223
   #7 scale deployment/web (scale) in shop. Approve? [y] yes  [n] no  [m] no, with a note  [d] details n
   → REJECTED #7 by you
-09:17:13  write  REJECTED #7 scale deployment/web (scale) in shop
-09:17:15  write  HOLD   #8 delete persistentvolumeclaim/data-postgres-0 in shop
+10:36:28  write  REJECTED #7 scale deployment/web (scale) in shop
+10:36:30  write  HOLD   #8 delete persistentvolumeclaim/data-postgres-0 in shop
 ──── kube-belay ─ request #8 ─ envtest ─ kubectl/v1.34.1 ───────────────────
 DELETE  persistentvolumeclaim/data-postgres-0 in shop
   Dry run on the API server: accepted (dryRun=All, nothing changed yet).
@@ -102,7 +105,7 @@ DELETE  persistentvolumeclaim/data-postgres-0 in shop
     ✖ KB102 the data on PersistentVolumeClaim shop/data-postgres-0 is destroyed: volume pv-shop-data (1Gi) has reclaim policy Delete, so the disk and its data are deleted with it; used by pod postgres-0
     · KB108 has finalizers kubernetes.io/pvc-protection: it stays Terminating until they finish
   Rule: critical-findings-ask
-  From: kubectl/v1.34.1 (darwin/arm64) kubernetes/93248f9 from 127.0.0.1:52890
+  From: kubectl/v1.34.1 (darwin/arm64) kubernetes/93248f9 from 127.0.0.1:65232
   #8 delete persistentvolumeclaim/data-postgres-0 in shop. Approve? [y] then type yes  [n] no  [m] no, with a note  [d] details y
   This has a critical finding. Type yes and Enter to approve, anything else to go back: no
   (not approved: you typed "no")
@@ -114,24 +117,24 @@ DELETE  persistentvolumeclaim/data-postgres-0 in shop
     ✖ KB102 the data on PersistentVolumeClaim shop/data-postgres-0 is destroyed: volume pv-shop-data (1Gi) has reclaim policy Delete, so the disk and its data are deleted with it; used by pod postgres-0
     · KB108 has finalizers kubernetes.io/pvc-protection: it stays Terminating until they finish
   Rule: critical-findings-ask
-  From: kubectl/v1.34.1 (darwin/arm64) kubernetes/93248f9 from 127.0.0.1:52890
+  From: kubectl/v1.34.1 (darwin/arm64) kubernetes/93248f9 from 127.0.0.1:65232
   #8 delete persistentvolumeclaim/data-postgres-0 in shop. Approve? [y] then type yes  [n] no  [m] no, with a note  [d] details n
   → REJECTED #8 by you
-09:17:17  write  REJECTED #8 delete persistentvolumeclaim/data-postgres-0 in shop
-09:17:18  secret pass   #9 list secrets in shop: names only (a table without values or annotations)
-09:17:19  secret HOLD   #10 get secret/db-creds in shop
+10:36:32  write  REJECTED #8 delete persistentvolumeclaim/data-postgres-0 in shop
+10:36:33  secret pass   #9 list secrets in shop: names only (a table without values or annotations)
+10:36:34  secret HOLD   #10 get secret/db-creds in shop
 ──── kube-belay ─ request #10 ─ envtest ─ kubectl/v1.34.1 ──────────────────
 GET  secret/db-creds in shop
   What goes to the agent: the values of secret/db-creds in shop, in full. Its client receives every value; whether the agent's model sees them depends on its command (-o name prints names only, -o yaml prints the values).
   (`kubectl get secrets` and `-o name`/`-o yaml` lists pass without this prompt, with names and keys only.)
   Rule: default for sensitive-read requests (built-in defaults)
-  From: kubectl/v1.34.1 (darwin/arm64) kubernetes/93248f9 from 127.0.0.1:52910
+  From: kubectl/v1.34.1 (darwin/arm64) kubernetes/93248f9 from 127.0.0.1:65253
   #10 get secret/db-creds in shop. Approve? [y] yes  [n] no  [m] no, with a note n
   → REJECTED #10 by you
-09:17:20  secret REJECTED #10 get secret/db-creds in shop
-09:17:21  read   pass   GET configmap/cfg-1 in shop
-09:17:21  read   pass   GET namespace shop
-09:17:21  write  HOLD   #15 create configmap/cfg-1 in shop
+10:36:35  secret REJECTED #10 get secret/db-creds in shop
+10:36:36  read   pass   GET configmap/cfg-1 in shop
+10:36:36  read   pass   GET namespace shop
+10:36:36  write  HOLD   #15 create configmap/cfg-1 in shop
 ──── kube-belay ─ request #15 ─ envtest ─ kubectl/v1.34.1 ──────────────────
 CREATE  configmap/cfg-1 in shop
   Dry run on the API server: accepted (dryRun=All, nothing changed yet).
@@ -140,32 +143,32 @@ CREATE  configmap/cfg-1 in shop
   What follows (kube-belay's reading, not the API server's):
     no known risk found by kube-belay's rules
   Rule: default for write requests (built-in defaults)
-  From: kubectl/v1.34.1 (darwin/arm64) kubernetes/93248f9 from 127.0.0.1:52920
+  From: kubectl/v1.34.1 (darwin/arm64) kubernetes/93248f9 from 127.0.0.1:65263
   ([a] also lets through, for 10 minutes: create configmaps in shop from kubectl/v1.34.1 with no findings)
-  ([r] also lets through up to 20 more creates and changes (no deletes) of ConfigMaps, Services, ServiceAccounts, PersistentVolumeClaims, Ingresses, HorizontalPodAutoscalers, PodDisruptionBudgets and Events in namespace shop, from this same connection (kubectl/v1.34.1, 127.0.0.1:52920), each with no finding above info and each printed here; it ends after 10s without a write from it, or after 2m0s)
+  ([r] also lets through up to 20 more creates of new ConfigMaps, ServiceAccounts, Events and ClusterIP Services without externalIPs in namespace shop, from this same connection (kubectl/v1.34.1, 127.0.0.1:65263), each with no finding above info and each printed here; changes, deletes and everything else are asked; it ends after 10s without a write from it, or after 2m0s)
   #15 create configmap/cfg-1 in shop. Approve? [y] yes  [n] no  [m] no, with a note  [a] yes to similar  [d] details  [r] yes to this and the rest r
-  → APPROVED #15 by you, and up to 20 more plain writes in shop from this connection ([r])
-09:17:22  write  APPROVED #15 create configmap/cfg-1 in shop
-09:17:22  read   pass   GET configmap/cfg-2 in shop
-09:17:22  read   pass   GET namespace shop
-09:17:22  write  GRANT    #18 create configmap/cfg-2 in shop: the rest of #15's command (1 of at most 20)
-09:17:22  read   pass   GET configmap/cfg-3 in shop
-09:17:22  read   pass   GET namespace shop
-09:17:22  write  GRANT    #21 create configmap/cfg-3 in shop: the rest of #15's command (2 of at most 20)
-09:17:24  read   pass   GET configmap/app-config in shop
-09:17:24  write  NO-OP    #23 patch configmap/app-config in shop: the dry run changes nothing
+  → APPROVED #15 by you, and up to 20 more plain creates in shop from this connection ([r])
+10:36:37  write  APPROVED #15 create configmap/cfg-1 in shop
+10:36:37  read   pass   GET configmap/cfg-2 in shop
+10:36:37  read   pass   GET namespace shop
+10:36:37  write  GRANT    #18 create configmap/cfg-2 in shop: the rest of #15's command (1 of at most 20)
+10:36:37  read   pass   GET configmap/cfg-3 in shop
+10:36:37  read   pass   GET namespace shop
+10:36:37  write  GRANT    #21 create configmap/cfg-3 in shop: the rest of #15's command (2 of at most 20)
+10:36:39  read   pass   GET configmap/app-config in shop
+10:36:39  write  NO-OP    #23 patch configmap/app-config in shop: the dry run changes nothing
 ^C
-Session envtest-001dcf: 19 request(s)
+Session envtest-843309: 19 request(s)
   passed without asking you: 12
   asked you: 5 (approved 1, rejected 4, unanswered when the agent was told to wait 0, the agent gave up 0, refused when you stopped kube-belay 0)
   passed on an earlier yes of yours ([r], [a], a Helm release, a late yes): 2
   denied by a rule, nobody asked: 0; refused by the API server's dry run: 0
   changes NOT through kube-belay seen: none (it only watches objects it refused or held a write on)
-  (again later: kube-belay log --summary --session envtest-001dcf)
+  (again later: kube-belay log --summary --session envtest-843309)
 
 kube-belay stopped. The agent's kubeconfig now points at a closed port: its requests fail with "connection refused" until you start serve again (the kubeconfig path stays the same, so the agent needs no restart).
-Last log hash: sha256:57867d7600fbe5f1a88c82874fb6cb7e4ed59ecfb51625f066762090e82ff50f
-(later, `kube-belay log verify --expect sha256:57867d7600fbe5f1a88c82874fb6cb7e4ed59ecfb51625f066762090e82ff50f` shows whether anything was cut from the end of this session's log)
+Last log hash: sha256:e96475f3e523099683ac731a08bd8fc874fcbeb4f7eb386da783371a65edec47
+(later, `kube-belay log verify --expect sha256:e96475f3e523099683ac731a08bd8fc874fcbeb4f7eb386da783371a65edec47` shows whether anything was cut from the end of this session's log)
 ```
 
 ## The agent's terminal
@@ -173,10 +176,10 @@ Last log hash: sha256:57867d7600fbe5f1a88c82874fb6cb7e4ed59ecfb51625f066762090e8
 ```
 $ kubectl get pods -n shop
 NAME         READY   STATUS    RESTARTS   AGE
-postgres-0   0/1     Running   0          1s
-web-5d4f-a   0/1     Running   0          1s
-web-5d4f-b   0/1     Running   0          1s
-web-5d4f-c   0/1     Running   0          1s
+postgres-0   0/1     Running   0          2s
+web-5d4f-a   0/1     Running   0          2s
+web-5d4f-b   0/1     Running   0          2s
+web-5d4f-c   0/1     Running   0          2s
 
 $ kubectl patch svc web -n shop -p '{"spec":{"selector":{"app":"web-v2"}}}'
 Warning: kube-belay: KB113 Service web changes: selector app=web -> app=web-v2; pods behind it: 3 -> 0, so traffic to it stops
@@ -198,15 +201,15 @@ What to do now: stop. Tell your user you saw their no and ask what they want ins
 
 $ kubectl get secrets -n shop
 NAME       TYPE     DATA   AGE
-db-creds   Opaque   2      10s
+db-creds   Opaque   2      11s
 
 $ kubectl get secret db-creds -n shop -o yaml
 Error from server (Forbidden): kube-belay: your user (the person running kube-belay beside you) said no to request #10 (get secret/db-creds in shop) in the kube-belay terminal. Nothing was returned.
 They did not leave a note.
-What to do now: stop. Tell your user you saw their no and ask what they want instead. Do not run it again, and do not try to read it another way (exec, a pod's env or volume, other tools or credentials). Do not suggest turning kube-belay off or going around it. Reading the cluster (get, describe, logs) still works.
+What to do now: stop. Tell your user you saw their no and ask what they want instead. Do not run it again, and do not try to read it another way (exec, a pod's env or volume, other tools or credentials). If they want you to have the value, they approve the read in the kube-belay terminal; their no is the answer. This is how your user chose to work: do not suggest disabling kube-belay, changing its rules or reading the value some other way to get it. Reading the cluster (get, describe, logs) still works.
 
 $ kubectl apply -f -   # with three ConfigMaps on stdin
-Warning: kube-belay: your user approved request #15 at 09:17:22
+Warning: kube-belay: your user approved request #15 at 10:36:37
 configmap/cfg-1 created
 Warning: kube-belay: your user approved this with request #15, as part of the same command
 configmap/cfg-2 created

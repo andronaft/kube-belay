@@ -1,25 +1,48 @@
 # kube-belay
 
-**Let your AI agent use kubectl. Writes wait for your yes, with the real consequence spelled out.**
+**Let your AI agent run kubectl and helm. Every change waits for your yes, with the real consequence spelled out.**
 
-kube-belay is a local proxy you put between your AI agent and your cluster. Reads pass; every write is dry-run on the
-API server and shown to you in plain words ("Service web: pods behind it 3 → 0, so traffic to it stops") before it
-runs. With the built-in rules, the only writes that pass without you are ones whose dry run stores exactly the object
-that is already there, the agent's own dry runs, the writes you cover with `[r]` or `[a]`, and Helm's own release
-records after you approve the release's record read (all below). Nothing is
-installed in the cluster, no model judges anything, and it is a seat belt, not a security wall: an agent that runs as
-your OS user can find other credentials on your machine, and kube-belay does not stop that.
-
-*A belayer is the climbing partner who holds the rope and catches you when you fall.*
-
-## Quick start: two minutes, no cluster, no Docker
-
-You need Go 1.26 or newer, and a network connection the first time.
+kube-belay is a local proxy between your AI agent and your Kubernetes API server: reads pass, every write is dry-run on
+the API server, explained in plain words, and held until you press a key in your own terminal.
 
 ```bash
 git clone https://github.com/andronaft/kube-belay && cd kube-belay
-make try
+make try        # a local API server with a demo namespace: no Docker, no cluster (needs Go 1.26+)
+export KUBECONFIG=~/.local/state/kube-belay/try/agent.kubeconfig   # in the agent's terminal; make try prints it
 ```
+
+Ask the agent for a change, and this is what you see (from a real run, [docs/try.md](docs/try.md)):
+
+```
+──── kube-belay ─ request #5 ─ envtest ─ kubectl/v1.34.1 ───────────────────
+PATCH  service/web in shop
+  Dry run on the API server: accepted (dryRun=All, nothing changed yet).
+  What changes:
+    spec.selector.app: web → web-v2
+  What follows (kube-belay's reading, not the API server's):
+    ▲ KB113 Service web changes: selector app=web → app=web-v2; pods behind it: 3 → 0, so traffic to it stops
+  Rule: default for write requests (built-in defaults)
+  From: kubectl/v1.34.1 (darwin/arm64) kubernetes/93248f9 from 127.0.0.1:65210
+  #5 patch service/web in shop. Approve? [y] yes  [n] no  [m] no, with a note  [d] details
+```
+
+**What it is not:** a security boundary. It is a seat belt: an agent that runs as your OS user can find other
+credentials on your machine, and kube-belay does not stop that (`kube-belay doctor` lists the easy ones). Nothing is
+installed in the cluster, and no model judges anything.
+
+**Status:** v0.1, pre-release: no binaries yet, build from source. Three adversarial review rounds and real-agent runs;
+what is proven and what is not is in [docs/tested.md](docs/tested.md).
+
+*A belayer is the climbing partner who holds the rope and catches you when you fall.*
+
+## What passes without you
+
+With the built-in rules, reads pass, and the only writes that pass without you are ones whose dry run stores exactly
+the object that is already there, the agent's own dry runs, the writes you cover with `[r]` or `[a]`, and Helm's own
+release records after you approve the release's record read (all below). Secret values, exec, port-forward and every
+other write wait for you; token requests and impersonation are refused.
+
+## Quick start in detail
 
 `make try` builds kube-belay and downloads envtest's kube-apiserver, etcd and kubectl (once, about 100 MB, with
 `setup-envtest`). It then starts a local API server and seeds a demo namespace `shop`: a Deployment with 3 pods, a
@@ -32,18 +55,9 @@ export PATH="<envtest's folder>:$PATH"    # make try prints the exact path: envt
 kubectl patch svc web -n shop -p '{"spec":{"selector":{"app":"web-v2"}}}'     # now look at the first terminal
 ```
 
-This came back in a real run of `make try` (the whole transcript is in [docs/try.md](docs/try.md)):
+In the same run, `m` and a note were typed in the serve terminal (the whole transcript is in [docs/try.md](docs/try.md)):
 
 ```
-PATCH  service/web in shop
-  Dry run on the API server: accepted (dryRun=All, nothing changed yet).
-  What changes:
-    spec.selector.app: web → web-v2
-  What follows (kube-belay's reading, not the API server's):
-    ▲ KB113 Service web changes: selector app=web → app=web-v2; pods behind it: 3 → 0, so traffic to it stops
-  Rule: default for write requests (built-in defaults)
-  From: kubectl/v1.34.1 (darwin/arm64) kubernetes/93248f9 from 127.0.0.1:52489
-  #5 patch service/web in shop. Approve? [y] yes  [n] no  [m] no, with a note  [d] details m
   note> deploy v2 first
   → REJECTED #5 by you: "deploy v2 first"
 ```
@@ -82,14 +96,15 @@ kube-belay serve --context <your context> --policy builtin
 It prints a banner like this one (from the `make try` run in [docs/try.md](docs/try.md), paths shortened):
 
 ```
-kube-belay 7278bd3-dirty
-  cluster   envtest (https://127.0.0.1:51945/, Kubernetes v1.34.1)
-  proxy     https://127.0.0.1:52125  (session envtest-632fc2)
+kube-belay 3ae06ac
+  cluster   envtest (https://127.0.0.1:65026/, Kubernetes v1.34.1)
+  proxy     https://127.0.0.1:65208  (session envtest-843309)
   rules     built-in defaults: reads pass; Secret reads, writes, exec and port-forward wait for you
             nothing that changes the cluster passes without you
   wait      a held request waits 1m40s, then the agent is told to wait for you
-  log       ~/.local/state/kube-belay/try/audit
+  log       ~/.local/state/kube-belay/audit
   agent     export KUBECONFIG=~/.local/state/kube-belay/try/agent.kubeconfig
+            and give the agent the rules: kube-belay agent-rules >> CLAUDE.md (or AGENTS.md)
 
 Run your agent in another terminal with that KUBECONFIG. Approve here. Ctrl-C stops kube-belay.
 ```
@@ -151,7 +166,10 @@ before you use it.
 ## Status
 
 **v0.1, not released.** There are no binaries, packages or plugin-index entries yet; build it from source
-(`go install github.com/andronaft/kube-belay/cmd/kube-belay@latest` with Go 1.26 or newer, or `make build`).
+(`go install github.com/andronaft/kube-belay/cmd/kube-belay@latest` with Go 1.26 or newer, or `make build`). The
+release is prepared, not made: `.goreleaser.yaml` (darwin and linux, amd64 and arm64; `make snapshot` builds the
+archives locally when goreleaser is installed), a draft krew manifest in `deploy/krew/` that has not been submitted,
+and [CHANGELOG.md](CHANGELOG.md).
 
 | | |
 |---|---|
@@ -259,7 +277,7 @@ DELETE  persistentvolumeclaim/data-postgres-0 in shop
     ✖ KB102 the data on PersistentVolumeClaim shop/data-postgres-0 is destroyed: volume pv-shop-data (1Gi) has reclaim policy Delete, so the disk and its data are deleted with it; used by pod postgres-0
     · KB108 has finalizers kubernetes.io/pvc-protection: it stays Terminating until they finish
   Rule: critical-findings-ask
-  From: kubectl/v1.34.1 (darwin/arm64) kubernetes/93248f9 from 127.0.0.1:52511
+  From: kubectl/v1.34.1 (darwin/arm64) kubernetes/93248f9 from 127.0.0.1:65232
   #8 delete persistentvolumeclaim/data-postgres-0 in shop. Approve? [y] then type yes  [n] no  [m] no, with a note  [d] details
 ```
 
