@@ -151,6 +151,9 @@ type Decision struct {
 	Message string `json:"message,omitempty"` // the rule's message for the agent
 	Line    int    `json:"line,omitempty"`
 	Source  string `json:"-"`
+	// Unsure is set when the deciding rule's `when` matched only because
+	// kube-belay could not rule the consequence out (KB109, KB152).
+	Unsure bool `json:"unsure,omitempty"`
 }
 
 // Facts are the consequence inputs a `when` clause can test.
@@ -165,11 +168,15 @@ func (p *Policy) Decide(t Target, r *classify.Request, f Facts) Decision {
 	var best *Decision
 	for i := range p.Rules {
 		rule := &p.Rules[i]
-		if !rule.Match.matches(t, r) || !rule.When.matches(f) {
+		if !rule.Match.matches(t, r) {
 			continue
 		}
-		if best == nil || rule.Action.rank() > best.Action.rank() {
-			best = &Decision{Action: rule.Action, Rule: rule.Name, Message: rule.Message, Line: rule.Line, Source: p.Source}
+		ok, unsure := rule.When.matches(f)
+		if !ok {
+			continue
+		}
+		if best == nil || rule.Action.rank() > best.Action.rank() || rule.Action == best.Action && best.Unsure && !unsure {
+			best = &Decision{Action: rule.Action, Rule: rule.Name, Message: rule.Message, Line: rule.Line, Source: p.Source, Unsure: unsure}
 		}
 	}
 	if best != nil {
@@ -233,36 +240,74 @@ func anyMatch(patterns []string, values ...string) bool {
 	return false
 }
 
-func (w *When) matches(f Facts) bool {
+// matches tests the consequence clauses. A finding that stands for rules
+// kube-belay could not rule out (KB109, KB152: Finding.Possible) counts as
+// each of those rules, at their catalogue severity: a rule that denies
+// data loss still applies when data loss could not be ruled out (H3 and H4
+// of the round-1 review). unsure reports that the match needed one.
+func (w *When) matches(f Facts) (ok, unsure bool) {
 	if w == nil {
-		return true
+		return true, false
 	}
 	if !f.Simulated {
-		return false
+		return false, false
 	}
-	if w.SeverityAtLeast != "" && consequence.MaxSeverity(f.Findings).Rank() < consequence.Severity(w.SeverityAtLeast).Rank() {
-		return false
+	possible := map[string]bool{}
+	var possibleSev consequence.Severity
+	for _, fd := range f.Findings {
+		for _, id := range fd.Possible {
+			possible[id] = true
+			if r, ok := consequence.Lookup(id); ok && r.Severity.Rank() > possibleSev.Rank() {
+				possibleSev = r.Severity
+			}
+		}
+	}
+	if w.SeverityAtLeast != "" {
+		need := consequence.Severity(w.SeverityAtLeast).Rank()
+		switch {
+		case consequence.MaxSeverity(f.Findings).Rank() >= need:
+		case possibleSev.Rank() >= need:
+			unsure = true
+		default:
+			return false, false
+		}
 	}
 	if len(w.Findings) > 0 {
-		hit := false
-		for _, fd := range f.Findings {
-			for _, id := range w.Findings {
+		hit, maybe := false, false
+		for _, id := range w.Findings {
+			for _, fd := range f.Findings {
 				if fd.ID == id {
 					hit = true
 				}
 			}
+			if possible[id] {
+				maybe = true
+			}
 		}
-		if !hit {
-			return false
+		switch {
+		case hit:
+		case maybe:
+			unsure = true
+		default:
+			return false, false
 		}
 	}
+	// Counts: a blast radius that is incomplete may be bigger than it says,
+	// and a delete that could not be simulated has no count at all.
+	countUnknown := possible["KB106"] || f.Blast != nil && f.Blast.Incomplete
 	if w.Deletes != nil && (f.Blast == nil || f.Blast.Total <= w.Deletes.MoreThan) {
-		return false
+		if !countUnknown {
+			return false, false
+		}
+		unsure = true
 	}
 	if w.Pods != nil && (f.Blast == nil || f.Blast.Pods <= w.Pods.MoreThan) {
-		return false
+		if !countUnknown && !possible["KB104"] {
+			return false, false
+		}
+		unsure = true
 	}
-	return true
+	return true, unsure
 }
 
 // Glob matches s against a pattern where * stands for any text.

@@ -268,7 +268,7 @@ func TestDeleteNamespaceWithData(t *testing.T) {
 	r := rq("DELETE", "/api/v1/namespaces/shop", "")
 	fs := Evaluate(&Input{Req: r, Sim: &simulate.Simulation{Before: ns, After: ns}, Blast: b}, Config{})
 	must(t, fs, "KB101", "deletes namespace shop and everything in it: 23 objects", "Pod 9")
-	must(t, fs, "KB102", "volume pvc-91c", "claim shop/pg-data, 20Gi", "reclaim policy Delete", "used by pod pg-0")
+	must(t, fs, "KB102", "the data on PersistentVolumeClaim shop/pg-data is destroyed", "volume pvc-91c (20Gi)", "reclaim policy Delete", "used by pod pg-0")
 	if n := strings.Count(ids(fs), "KB102"); n != 1 {
 		t.Errorf("KB102 must fire only for the bound Delete volume, got %d", n)
 	}
@@ -309,7 +309,7 @@ subjects: [{kind: ServiceAccount, name: agent, namespace: default}]
 `)
 	r := rq("POST", "/apis/rbac.authorization.k8s.io/v1/clusterrolebindings", "{}")
 	fs := Evaluate(&Input{Req: r, Sim: &simulate.Simulation{After: crb}}, Config{})
-	must(t, fs, "KB131", "grants ServiceAccount agent cluster-admin in the whole cluster")
+	must(t, fs, "KB131", "grants ServiceAccount agent ClusterRole cluster-admin (full control of everything) in the whole cluster")
 	role := obj(t, `apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata: {name: everything, namespace: shop}
@@ -318,7 +318,7 @@ rules:
   - {apiGroups: ["*"], resources: ["*"], verbs: ["*"]}
 `)
 	fs = Evaluate(&Input{Req: rq("POST", "/apis/rbac.authorization.k8s.io/v1/namespaces/shop/roles", "{}"), Sim: &simulate.Simulation{After: role}}, Config{})
-	must(t, fs, "KB131", "role everything grants broad powers", "verbs * on *")
+	must(t, fs, "KB131", "role everything grants every verb on every resource")
 	view := obj(t, "apiVersion: rbac.authorization.k8s.io/v1\nkind: RoleBinding\nmetadata: {name: v, namespace: shop}\nroleRef: {kind: ClusterRole, name: view}\nsubjects: [{kind: User, name: a}]\n")
 	fs = Evaluate(&Input{Req: rq("POST", "/apis/rbac.authorization.k8s.io/v1/namespaces/shop/rolebindings", "{}"), Sim: &simulate.Simulation{After: view}}, Config{})
 	none(t, fs, "KB131")
@@ -349,19 +349,19 @@ func TestSecretChangeNeverShowsValues(t *testing.T) {
 func TestEveryRuleIsTested(t *testing.T) {
 	// Each shipped rule appears in at least one must(...) above; this list is
 	// checked by hand against the tests and keeps the catalogue honest.
-	tested := "KB101 KB102 KB103 KB104 KB105 KB106 KB107 KB108 KB111 KB112 KB113 KB114 KB115 KB116 KB131 KB133 KB151 KB152 KB153"
+	tested := "KB101 KB102 KB103 KB104 KB105 KB106 KB107 KB108 KB109 KB111 KB112 KB113 KB114 KB115 KB116 KB131 KB133 KB151 KB152 KB153"
 	for _, r := range Rules {
 		if !strings.Contains(tested, r.ID) {
 			t.Errorf("rule %s has no test", r.ID)
 		}
 	}
-	if len(Rules) != 19 {
-		t.Errorf("v0.1 ships 19 rules, have %d", len(Rules))
+	if len(Rules) != 20 {
+		t.Errorf("this version ships 20 rules, have %d", len(Rules))
 	}
 }
 
 func TestSafeText(t *testing.T) {
-	if got := SafeText("a\x1b[31mb\nc", 100); strings.ContainsAny(got, "\x1b\n") {
+	if got := SafeText("a\x1b[31mb\nc", 100); strings.ContainsAny(got, "\x1b\n") || got != `a\x1b[31mb\nc` {
 		t.Fatal(got)
 	}
 	if got := SafeText(strings.Repeat("x", 10), 4); got != "xxxx…" {

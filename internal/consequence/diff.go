@@ -9,12 +9,14 @@ package consequence
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"sort"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	"github.com/andronaft/kube-belay/internal/kobj"
+	"github.com/andronaft/kube-belay/internal/textsafe"
 )
 
 // Change is one changed leaf between the live object and the dry-run answer.
@@ -67,21 +69,73 @@ func Diff(before, after map[string]any) []Change {
 	return out
 }
 
-func render(v any) string {
+// MaxValue is how many characters of a value the prompt shows before it
+// is cut; the comparison always uses the whole value.
+const MaxValue = 80
+
+func raw(v any) string {
 	switch x := v.(type) {
 	case nil:
 		return "<none>"
 	case string:
-		return safeText(x, 80)
+		return x
 	case float64, bool:
 		return kobj.Str(map[string]any{"v": x}, "v")
 	}
 	b, _ := json.Marshal(v)
-	return safeText(string(b), 80)
+	return string(b)
 }
 
+func render(v any) string { return cutValue(raw(v), 0) }
+
+// cutValue shows a value from rune `from` on, at most MaxValue runes, with
+// its control characters made visible and what was left out counted.
+func cutValue(s string, from int) string {
+	r := []rune(s)
+	if from > len(r) {
+		from = len(r)
+	}
+	pre := ""
+	if from > 0 {
+		pre = fmt.Sprintf("…(from char %d) ", from+1)
+	}
+	rest := r[from:]
+	if len(rest) <= MaxValue {
+		return pre + textsafe.Visible(string(rest))
+	}
+	return pre + textsafe.Visible(string(rest[:MaxValue])) + fmt.Sprintf("… (+%d chars)", len(rest)-MaxValue)
+}
+
+// pair renders two different values so the difference is visible: when
+// both are long and share a long prefix, both are shown from a little
+// before the first character that differs.
+func pair(old, cur any) (string, string) {
+	o, c := raw(old), raw(cur)
+	ro, rc := []rune(o), []rune(c)
+	if old == nil || cur == nil || len(ro) <= MaxValue && len(rc) <= MaxValue {
+		return render(old), render(cur)
+	}
+	i := 0
+	for i < len(ro) && i < len(rc) && ro[i] == rc[i] {
+		i++
+	}
+	from := 0
+	if i > MaxValue-20 {
+		from = i - 20
+	}
+	return cutValue(o, from), cutValue(c, from)
+}
+
+func change(path string, old, cur any) Change {
+	o, c := pair(old, cur)
+	return Change{path, o, c}
+}
+
+// sameScalar compares the whole values, never their display: two strings
+// that agree in their first 80 characters, or differ only in a control
+// character, are different (H6 of the round-1 review).
 func sameScalar(a, b any) bool {
-	if render(a) == render(b) {
+	if reflect.DeepEqual(a, b) {
 		return true
 	}
 	as, aok := a.(string)
@@ -139,7 +193,7 @@ func walk(cur, old any, path string, out *[]Change) {
 	case map[string]any:
 		o, ok := old.(map[string]any)
 		if !ok {
-			*out = append(*out, Change{path, render(old), render(cur)})
+			*out = append(*out, change(path, old, cur))
 			return
 		}
 		keys := map[string]bool{}
@@ -155,7 +209,7 @@ func walk(cur, old any, path string, out *[]Change) {
 	case []any:
 		o, ok := old.([]any)
 		if !ok {
-			*out = append(*out, Change{path, render(old), render(cur)})
+			*out = append(*out, change(path, old, cur))
 			return
 		}
 		if namedList(c) && namedList(o) {
@@ -173,7 +227,7 @@ func walk(cur, old any, path string, out *[]Change) {
 			return
 		}
 		if len(c) != len(o) {
-			*out = append(*out, Change{path, render(old), render(cur)})
+			*out = append(*out, change(path, old, cur))
 			return
 		}
 		for i := range c {
@@ -183,7 +237,7 @@ func walk(cur, old any, path string, out *[]Change) {
 		*out = append(*out, Change{path, render(old), "<removed>"})
 	default:
 		if !sameScalar(cur, old) {
-			*out = append(*out, Change{path, render(old), render(cur)})
+			*out = append(*out, change(path, old, cur))
 		}
 	}
 }
@@ -284,25 +338,10 @@ func imageChanges(before, after map[string]any) []string {
 	return out
 }
 
-// safeText removes control characters (ANSI escapes, newlines) from text
-// that comes from the agent or the cluster, and cuts it to n runes.
-func safeText(s string, n int) string {
-	var b strings.Builder
-	count := 0
-	for _, r := range s {
-		if count == n {
-			b.WriteString("…")
-			break
-		}
-		if r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) {
-			b.WriteRune('␣')
-		} else {
-			b.WriteRune(r)
-		}
-		count++
-	}
-	return b.String()
-}
+// safeText shows control, bidi and zero-width characters of text that
+// comes from the agent or the cluster as visible escapes, and cuts it to n
+// runes (see textsafe).
+func safeText(s string, n int) string { return textsafe.Cut(s, n) }
 
 // SafeText is safeText for other packages.
 func SafeText(s string, n int) string { return safeText(s, n) }

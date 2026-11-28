@@ -12,6 +12,7 @@ import (
 	"github.com/andronaft/kube-belay/internal/classify"
 	"github.com/andronaft/kube-belay/internal/kobj"
 	"github.com/andronaft/kube-belay/internal/simulate"
+	"github.com/andronaft/kube-belay/internal/textsafe"
 )
 
 // Severity of a finding.
@@ -45,6 +46,11 @@ type Finding struct {
 	Rule     string   `json:"rule"`
 	Severity Severity `json:"sev"`
 	Message  string   `json:"msg"`
+	// Possible lists the rules kube-belay could not rule out because it
+	// could not see the whole effect (KB152 consequence-unknown, KB109
+	// blast-incomplete). The policy treats them as found: a `when` rule on
+	// KB102 still applies when data loss could not be ruled out.
+	Possible []string `json:"possible,omitempty"`
 }
 
 // RuleInfo describes a rule.
@@ -65,16 +71,17 @@ var Rules = []RuleInfo{
 	{"KB106", "blast-size", High, "A delete removes more objects than the threshold (default 10)."},
 	{"KB107", "orphans", Info, "propagationPolicy Orphan leaves dependents running without an owner."},
 	{"KB108", "finalizers", Info, "The object has finalizers and may stay Terminating."},
+	{"KB109", "blast-incomplete", Critical, "kube-belay could not see everything a delete takes with it (time budget, a refused list). Critical when data loss cannot be ruled out, high otherwise; the rules it could not check count as found for the policy."},
 	{"KB111", "selector-change", High, "A workload's spec.selector cannot change; the API server refuses it. Deleting and recreating the workload to get around it stops its pods."},
 	{"KB112", "immutable-field", High, "An immutable field is changed (StatefulSet volumeClaimTemplates, Job template, Service clusterIP, PVC class, immutable ConfigMap/Secret …); the API server refuses it."},
 	{"KB113", "traffic-change", High, "A Service's selector or ports change: traffic moves, and the finding counts the pods behind it before and after."},
 	{"KB114", "scale-down", High, "Replicas go to 0, or drop by half or more, on the object or through /scale."},
 	{"KB115", "recreate-rollout", High, "The pod template changes on a Deployment with strategy Recreate: all pods stop before new ones start."},
 	{"KB116", "rolling-restart", Info, "The pod template changes: a rolling restart of the workload's pods (image changes are named)."},
-	{"KB131", "rbac-escalation", Critical, "A RoleBinding or ClusterRoleBinding grants cluster-admin or admin, or a Role or ClusterRole grants * or escalate, bind, impersonate."},
+	{"KB131", "rbac-escalation", Critical, "A binding grants a powerful role (cluster-admin, admin, edit, or any role whose rules are dangerous) or binds a broad group (system:authenticated, system:serviceaccounts, system:unauthenticated); or a Role or ClusterRole gains dangerous rules (*, escalate, bind, impersonate, pods/exec, serviceaccounts/token, nodes/proxy, CSR approval, webhook configurations, nonResourceURLs *) or an aggregate-to-admin/edit/view label. Reading Secrets is reported as high."},
 	{"KB133", "secret-change", Warn, "A Secret is created, changed or deleted; keys are named, values are never shown."},
 	{"KB151", "server-rejected", Info, "The API server refuses the write in a dry run; the real write would fail the same way, so nothing is sent."},
-	{"KB152", "consequence-unknown", High, "kube-belay could not simulate the write (a webhook without dry-run support, a timeout, a server error)."},
+	{"KB152", "consequence-unknown", Critical, "kube-belay could not simulate the write (a webhook without dry-run support, a timeout, a server error, an aggregated API whose dry run is not trusted). Critical when the write could have a critical consequence (any delete, RBAC), high otherwise; the rules it could not check count as found for the policy."},
 	{"KB153", "server-warning", Warn, "The API server returned a warning on the dry run (Pod Security, deprecated API, a policy in warn mode)."},
 }
 
@@ -125,6 +132,11 @@ type Input struct {
 	Sim     *simulate.Simulation
 	Blast   *blast.Blast   // deletes only
 	Service *blast.Service // Service updates only: pods behind it before and after
+	// BoundRole is the Role or ClusterRole a binding refers to, read from
+	// the cluster (nil when it does not exist or could not be read).
+	BoundRole map[string]any
+	// BoundRoleErr is set when the bound role could not be read.
+	BoundRoleErr error
 }
 
 type checker struct {
@@ -134,11 +146,64 @@ type checker struct {
 }
 
 func (c *checker) add(id, format string, args ...any) {
-	if c.cfg.disabled(id) {
+	r, _ := Lookup(id)
+	c.addSev(id, r.Severity, nil, format, args...)
+}
+
+// addSev adds a finding with its own severity (and the rules it stands
+// for, for KB109 and KB152).
+func (c *checker) addSev(id string, sev Severity, possible []string, format string, args ...any) {
+	if c.cfg.disabled(id) && id != "KB152" && id != "KB109" {
 		return
 	}
 	r, _ := Lookup(id)
-	c.out = append(c.out, Finding{ID: id, Rule: r.Name, Severity: r.Severity, Message: fmt.Sprintf(format, args...)})
+	// Every message is made visible as a whole: names, keys and paths in
+	// it come from the cluster or the agent (H2 of the round-1 review).
+	c.out = append(c.out, Finding{ID: id, Rule: r.Name, Severity: sev, Message: textsafe.Visible(fmt.Sprintf(format, args...)), Possible: possible})
+}
+
+// worst is the highest catalogue severity among ids, at least min.
+func worst(ids []string, min Severity) Severity {
+	s := min
+	for _, id := range ids {
+		if r, ok := Lookup(id); ok && r.Severity.Rank() > s.Rank() {
+			s = r.Severity
+		}
+	}
+	return s
+}
+
+// PossibleFor is every rule that could fire for a write of this kind. When
+// kube-belay cannot simulate a write, these are the consequences it cannot
+// rule out.
+func PossibleFor(r *classify.Request) []string {
+	var ids []string
+	gr := r.GroupResource()
+	switch r.Verb {
+	case "delete", "deletecollection":
+		if r.Resource == "namespaces" && r.Group == "" {
+			ids = append(ids, "KB101")
+		}
+		if gr == "apiextensions.k8s.io/customresourcedefinitions" {
+			ids = append(ids, "KB103")
+		}
+		// Any delete can cascade, through owner references, to a claim.
+		ids = append(ids, "KB102", "KB104", "KB105", "KB106")
+	default:
+		if r.Group == "rbac.authorization.k8s.io" {
+			ids = append(ids, "KB131")
+		}
+		if gr == "services" {
+			ids = append(ids, "KB113")
+		}
+		if workloads[r.Resource] || r.Subresource == "scale" {
+			ids = append(ids, "KB114", "KB115", "KB116")
+		}
+	}
+	if gr == "secrets" {
+		ids = append(ids, "KB133")
+	}
+	return ids
 }
 
 // Evaluate runs every rule. Findings come back most severe first.
@@ -150,7 +215,21 @@ func Evaluate(in *Input, cfg Config) []Finding {
 	}
 	switch {
 	case sim.Err != nil:
-		c.add("KB152", "kube-belay could not preview this change: %s", safeText(sim.Err.Error(), 200))
+		possible := PossibleFor(in.Req)
+		what := ""
+		if sim.Untrusted {
+			c.addSev("KB152", Critical, possible, "kube-belay could not preview this change: %s; nothing is known about what it does", safeText(sim.Err.Error(), 200))
+			break
+		}
+		if worst(possible, High) == Critical {
+			what = "; treated as critical, because a write like this can be (" + strings.Join(possible, ", ") + ")"
+		}
+		c.addSev("KB152", worst(possible, High), possible, "kube-belay could not preview this change: %s%s", safeText(sim.Err.Error(), 200), what)
+		if sim.After != nil && in.Req.Verb != "delete" && in.Req.Verb != "deletecollection" {
+			// The dry run answered even though the read before it failed:
+			// judge what the API server would store.
+			c.rbac()
+		}
 	case sim.Rejected != nil:
 		c.rejected()
 	default:
@@ -196,22 +275,26 @@ func (c *checker) deletes() {
 		c.add("KB101", "deletes namespace %s and everything in it: %s%d objects (%s)", safeText(r.Name, 63), atLeast, b.Total-1, b.KindSummaryWithout("Namespace", 6))
 	}
 	for _, p := range b.PVCs {
+		if p.MaybeLost() {
+			c.add("KB102", "the data on PersistentVolumeClaim %s/%s may be destroyed: kube-belay %s, so it cannot tell whether its reclaim policy is Delete", safeText(p.Namespace, 63), safeText(p.Name, 253), safeText(p.Why, 200))
+			continue
+		}
 		if !p.DataLost() {
 			continue
 		}
 		size := ""
 		if p.Size != "" {
-			size = ", " + p.Size
+			size = " (" + p.Size + ")"
 		}
-		claim := "claim " + p.Namespace + "/" + p.Name
+		claim := "PersistentVolumeClaim " + p.Namespace + "/" + p.Name
 		if p.Name == "" {
-			claim = "no claim"
+			claim = "PersistentVolume " + p.Volume + " (no claim)"
 		}
 		used := ""
 		if len(p.UsedBy) > 0 {
 			used = "; used by pod " + strings.Join(p.UsedBy, ", ")
 		}
-		c.add("KB102", "PersistentVolumeClaim data is destroyed: volume %s (%s%s) has reclaim policy Delete, so the disk and its data are deleted with it%s", p.Volume, claim, size, used)
+		c.add("KB102", "the data on %s is destroyed: volume %s%s has reclaim policy Delete, so the disk and its data are deleted with it%s", safeText(claim, 200), safeText(p.Volume, 253), size, safeText(used, 200))
 	}
 	if b.CRDKind != "" && b.CRDCount > 0 {
 		c.add("KB103", "deletes CustomResourceDefinition %s and with it all %s%d %s objects in every namespace", safeText(r.Name, 100), atLeast, b.CRDCount, b.CRDKind)
@@ -238,6 +321,21 @@ func (c *checker) deletes() {
 	}
 	if len(b.Finalizers) > 0 {
 		c.add("KB108", "has finalizers %s: it stays Terminating until they finish", safeText(strings.Join(b.Finalizers, ", "), 200))
+	}
+	if b.Incomplete {
+		possible := []string{"KB104", "KB105", "KB106"}
+		if !b.ClaimsKnown {
+			possible = append([]string{"KB102"}, possible...)
+		}
+		why := "the time budget ran out"
+		if len(b.Notes) > 0 && !b.Truncated {
+			why = safeText(b.Notes[0], 160)
+		}
+		data := "data loss was ruled out (every claim it could reach was read)"
+		if !b.ClaimsKnown {
+			data = "it may also destroy data on a PersistentVolumeClaim"
+		}
+		c.addSev("KB109", worst(possible, High), possible, "kube-belay could not see everything this delete takes with it (%s): the numbers are a minimum, and %s", why, data)
 	}
 }
 
@@ -380,44 +478,185 @@ func selector(o map[string]any) string {
 
 // ---- security --------------------------------------------------------------
 
-var powerfulRoles = map[string]bool{"cluster-admin": true, "admin": true}
+// powerfulRoles are built-in ClusterRoles that are dangerous to hand out.
+var powerfulRoles = map[string]string{
+	"cluster-admin": "full control of everything",
+	"admin":         "full control of a namespace, Secrets and RBAC included",
+	"edit":          "changes to most objects, reading Secrets and running pods as any service account",
+}
+
+// broadGroups are subjects that mean "everyone" of some sort.
+var broadGroups = map[string]string{
+	"system:authenticated":   "every signed-in user and service account",
+	"system:serviceaccounts": "every service account in the cluster",
+	"system:unauthenticated": "anyone, without signing in",
+}
+
+var aggregationLabels = []string{
+	"rbac.authorization.k8s.io/aggregate-to-admin",
+	"rbac.authorization.k8s.io/aggregate-to-edit",
+	"rbac.authorization.k8s.io/aggregate-to-view",
+}
+
+type danger struct {
+	what string
+	sev  Severity
+}
+
+// dangers judges the rules of a Role or ClusterRole against a small table
+// of permissions that amount to more power than they say.
+func dangers(role map[string]any) []danger {
+	var out []danger
+	for _, rule := range kobj.Slice(role, "rules") {
+		verbs := stringsOf(kobj.Slice(rule, "verbs"))
+		res := stringsOf(kobj.Slice(rule, "resources"))
+		urls := stringsOf(kobj.Slice(rule, "nonResourceURLs"))
+		verb := func(vs ...string) bool {
+			for _, v := range vs {
+				if contains(verbs, v) || contains(verbs, "*") {
+					return true
+				}
+			}
+			return false
+		}
+		on := func(rs ...string) bool {
+			for _, r := range rs {
+				if contains(res, r) || contains(res, "*") {
+					return true
+				}
+			}
+			return false
+		}
+		switch {
+		case contains(verbs, "*") && contains(res, "*"):
+			out = append(out, danger{"every verb on every resource", Critical})
+			continue
+		case contains(verbs, "*") && len(res) > 0:
+			out = append(out, danger{"every verb on " + strings.Join(res, ","), High})
+		}
+		for _, v := range []string{"escalate", "bind", "impersonate"} {
+			if contains(verbs, v) {
+				out = append(out, danger{"verb " + v, Critical})
+			}
+		}
+		if verb("create") && on("pods/exec", "pods/attach") {
+			out = append(out, danger{"running commands in pods (pods/exec)", Critical})
+		}
+		if verb("create") && on("serviceaccounts/token") {
+			out = append(out, danger{"minting service account tokens", Critical})
+		}
+		if verb("get", "create") && on("nodes/proxy") {
+			out = append(out, danger{"the kubelet API (nodes/proxy)", Critical})
+		}
+		if verb("update", "patch") && on("certificatesigningrequests/approval") {
+			out = append(out, danger{"approving certificates", Critical})
+		}
+		if verb("create", "update", "patch", "delete") && on("mutatingwebhookconfigurations", "validatingwebhookconfigurations", "validatingadmissionpolicies", "validatingadmissionpolicybindings") {
+			out = append(out, danger{"changing admission webhooks and policies", Critical})
+		}
+		if verb("get", "list", "watch") && on("secrets") && !contains(res, "*") {
+			out = append(out, danger{"reading Secrets", High})
+		}
+		if contains(urls, "*") {
+			out = append(out, danger{"every non-resource URL", High})
+		}
+	}
+	return out
+}
+
+func dangerSummary(ds []danger) (string, Severity) {
+	var parts []string
+	var sev Severity
+	seen := map[string]bool{}
+	for _, d := range ds {
+		if !seen[d.what] {
+			seen[d.what] = true
+			parts = append(parts, d.what)
+		}
+		if d.sev.Rank() > sev.Rank() {
+			sev = d.sev
+		}
+	}
+	return strings.Join(parts, "; "), sev
+}
 
 func (c *checker) rbac() {
 	r := c.in.Req
 	if r.Group != "rbac.authorization.k8s.io" || r.Verb == "delete" || r.Verb == "deletecollection" {
 		return
 	}
-	obj := c.in.Sim.After
+	obj, before := c.in.Sim.After, c.in.Sim.Before
+	if obj == nil {
+		return
+	}
 	switch r.Resource {
 	case "rolebindings", "clusterrolebindings":
-		role := kobj.Str(obj, "roleRef", "name")
-		if !powerfulRoles[role] {
-			return
+		if before != nil && !changed(before, obj, "roleRef") && !changed(before, obj, "subjects") {
+			return // only metadata changed: it grants what it granted
 		}
+		role := kobj.Str(obj, "roleRef", "name")
+		roleKind := kobj.Str(obj, "roleRef", "kind")
 		var subj []string
+		broad := ""
 		for _, s := range kobj.Slice(obj, "subjects") {
-			subj = append(subj, safeText(kobj.Str(s, "kind")+" "+kobj.Str(s, "name"), 80))
+			name := kobj.Str(s, "name")
+			subj = append(subj, kobj.Str(s, "kind")+" "+name)
+			if w, ok := broadGroups[name]; ok && kobj.Str(s, "kind") == "Group" {
+				broad = w
+			} else if kobj.Str(s, "kind") == "Group" && strings.HasPrefix(name, "system:serviceaccounts:") && broad == "" {
+				broad = "every service account in namespace " + strings.TrimPrefix(name, "system:serviceaccounts:")
+			}
 		}
 		where := "the whole cluster"
 		if r.Resource == "rolebindings" {
 			where = "namespace " + kobj.Namespace(obj)
 		}
-		c.add("KB131", "grants %s %s in %s", orNone(strings.Join(subj, ", ")), role, where)
+		why, sev := "", Severity("")
+		if w, ok := powerfulRoles[role]; ok && roleKind == "ClusterRole" {
+			why, sev = w, Critical
+		} else if c.in.BoundRole != nil {
+			why, sev = dangerSummary(dangers(c.in.BoundRole))
+		} else if c.in.BoundRoleErr != nil {
+			why, sev = "kube-belay could not read the role to judge it ("+c.in.BoundRoleErr.Error()+")", Critical
+		}
+		if broad != "" {
+			if sev == "" {
+				why, sev = "whatever the role allows", High
+			} else {
+				sev = Critical
+			}
+			why += "; the subjects include " + broad
+		}
+		if sev == "" {
+			return
+		}
+		c.addSev("KB131", sev, nil, "grants %s %s %s (%s) in %s", safeText(orNone(strings.Join(subj, ", ")), 200), safeText(roleKind, 20), safeText(role, 100), safeText(why, 300), where)
 	case "roles", "clusterroles":
-		var grants []string
-		for _, rule := range kobj.Slice(obj, "rules") {
-			verbs := stringsOf(kobj.Slice(rule, "verbs"))
-			res := stringsOf(kobj.Slice(rule, "resources"))
-			groups := stringsOf(kobj.Slice(rule, "apiGroups"))
-			risky := contains(verbs, "*") || contains(res, "*") || contains(groups, "*") ||
-				contains(verbs, "escalate") || contains(verbs, "bind") || contains(verbs, "impersonate")
-			if risky {
-				grants = append(grants, fmt.Sprintf("verbs %s on %s", strings.Join(verbs, ","), strings.Join(res, ",")))
+		after := dangers(obj)
+		if before != nil {
+			// On an update only what is new counts.
+			old := map[string]bool{}
+			for _, d := range dangers(before) {
+				old[d.what] = true
+			}
+			var fresh []danger
+			for _, d := range after {
+				if !old[d.what] {
+					fresh = append(fresh, d)
+				}
+			}
+			after = fresh
+		}
+		for _, l := range aggregationLabels {
+			if kobj.Str(obj, "metadata", "labels", l) == "true" && (before == nil || kobj.Str(before, "metadata", "labels", l) != "true") {
+				after = append(after, danger{"label " + l + ": its rules are added to everyone who holds " + strings.TrimPrefix(l, "rbac.authorization.k8s.io/aggregate-to-"), Critical})
 			}
 		}
-		if len(grants) > 0 {
-			c.add("KB131", "%s %s grants broad powers: %s", classify.Singular(r.Resource), kobj.Name(obj), safeText(strings.Join(grants, "; "), 200))
+		if len(after) == 0 {
+			return
 		}
+		why, sev := dangerSummary(after)
+		c.addSev("KB131", sev, nil, "%s %s grants %s", classify.Singular(r.Resource), safeText(kobj.Name(obj), 100), safeText(why, 300))
 	}
 }
 

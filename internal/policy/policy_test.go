@@ -209,3 +209,45 @@ func TestExampleFile(t *testing.T) {
 		t.Fatal("example has no rules")
 	}
 }
+
+// H3 and H4: a finding that stands for rules kube-belay could not rule out
+// makes `when` rules on those rules apply; the decision says it was unsure.
+func TestPossibleFindingsCountForWhen(t *testing.T) {
+	p, err := Parse([]byte(`defaults: {write: allow}
+rules:
+  - name: critical-findings-ask
+    when: {severityAtLeast: critical}
+    action: ask
+  - name: no-data-loss
+    when: {findings: [KB102]}
+    action: deny
+  - name: huge-deletes-deny
+    when: {deletes: {moreThan: 50}}
+    action: deny
+`), "belay.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	del := req("DELETE", "/api/v1/namespaces/a/configmaps/c")
+	unknown := consequence.Finding{ID: "KB152", Severity: consequence.Critical, Possible: []string{"KB102", "KB104", "KB105", "KB106"}}
+	d := p.Decide(dev, del, Facts{Simulated: true, Findings: []consequence.Finding{unknown}})
+	if d.Action != Deny || !d.Unsure {
+		t.Fatalf("unknown delete: %+v", d)
+	}
+	rbac := req("POST", "/apis/rbac.authorization.k8s.io/v1/clusterrolebindings")
+	d = p.Decide(dev, rbac, Facts{Simulated: true, Findings: []consequence.Finding{{ID: "KB152", Severity: consequence.Critical, Possible: []string{"KB131"}}}})
+	if d.Action != Ask || d.Rule != "critical-findings-ask" {
+		t.Fatalf("unknown rbac write: %+v", d)
+	}
+	// An incomplete blast whose claims are known: no data-loss deny, but
+	// the count is unknown, so the big-delete rule applies.
+	inc := consequence.Finding{ID: "KB109", Severity: consequence.High, Possible: []string{"KB104", "KB105", "KB106"}}
+	d = p.Decide(dev, del, Facts{Simulated: true, Findings: []consequence.Finding{inc}, Blast: &blast.Blast{Total: 3, Incomplete: true}})
+	if d.Action != Deny || d.Rule != "huge-deletes-deny" || !d.Unsure {
+		t.Fatalf("incomplete blast: %+v", d)
+	}
+	// A plain write without findings is allowed.
+	if d := p.Decide(dev, req("PATCH", "/api/v1/namespaces/a/configmaps/c"), Facts{Simulated: true}); d.Action != Allow {
+		t.Fatalf("plain write: %+v", d)
+	}
+}
