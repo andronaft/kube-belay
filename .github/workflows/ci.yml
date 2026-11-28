@@ -55,4 +55,7 @@ jobs:
       - name: run test/e2e/run.sh
         run: bash test/e2e/run.sh
       - name: run test/e2e/scenarios.sh (said vs did, same cluster)
+        env:
+          # checks for product fixes that have landed: enforced, not only logged
+          BELAY_E2E_FIXED: eviction-wording,eviction-pdb-429
         run: bash test/e2e/scenarios.sh
