@@ -1,0 +1,101 @@
+# What is tested, and how
+
+Written for v0.1 on 28.11.2026. Every claim below names the test that backs it. "Proven" means a test ran and
+passed on the stated setup; "not proven" means there is no run that shows it, whatever the code is designed to do.
+
+## Test setups
+
+| Setup | What it is | Where it runs | Command |
+|---|---|---|---|
+| Unit | Table tests for classification, policy, each rule, the audit chain, the approval queue and grants, messages, the session kubeconfig, the CLI | anywhere | `make test` |
+| Fake upstream | `internal/proxy` tests: the real proxy handler in front of a small in-memory API server over TLS (dry run, merge patch, upgrades) | anywhere | `make test` |
+| envtest | `test/envtest`: a real kube-apiserver and etcd **v1.34.1** from setup-envtest, kube-belay in front of it in the same process, driven by the real **kubectl v1.34.1** binary and by client-go **v0.37.0**. No kubelet, scheduler, controller-manager or garbage collector | macOS arm64 (this machine), and Linux in CI | `make e2e-envtest` (also part of `go test ./...`) |
+| Real binary on a pty | The `kube-belay serve` binary on a pseudo-terminal in front of `test/envcluster`, keys typed into the prompt, kubectl as the agent | macOS arm64, by hand on 28.11.2026; the driver script is not in the repository | — |
+| kind e2e | `test/e2e/run.sh`: kind, the demo namespace with a crashing postgres and a real PVC, the demo build with scripted answers, `demo/agent.sh` as the agent, then checks of the cluster and the log | GitHub Actions only: kind does not start on this Mac (Docker Desktop with a 2 GB VM and cgroup v1) | `make e2e-kind` |
+
+## Assumption register (design section 11)
+
+| ID | Assumption | Result | How |
+|---|---|---|---|
+| T1 | kubectl's default `--request-timeout` is 0, so kubectl waits while a request is held | **Proven for kubectl 1.34.1**: held requests waited 2 s and 20 s and kubectl did not give up | envtest `TestClientSideApply`, every held flow |
+| A1 | exec, attach and port-forward upgrades pass through | **In part.** Proven: the upgrade request is classified before the upgrade, asked with the command or ports, and the approved request goes upstream on the HTTP/1.1 upgrade transport (envtest `TestExecAndPortForwardAreAsked`: the API server answered `pod p does not have a host assigned`); a 101 response and bytes in both directions are spliced (fake upstream `TestUpgradeIsAskedThenSpliced`). kubectl 1.34 tries WebSocket (GET) and falls back to SPDY (POST) on the same URL: seen in envtest, and one yes now covers that retry for 30 s. **Not proven here**: a working shell or tunnel to a real container. The kind job checks `exec deploy/web -- nginx -v` and an HTTP 200 through `port-forward`; see "CI" below for its result | |
+| A2 | watch and `logs -f` stream | **watch proven**: a client-go watch through kube-belay received the event 1.8 ms after the create; `kubectl get -w` printed a new object. **`logs -f` not proven here** (no kubelet); the kind job runs `kubectl logs -f` | envtest `TestReadsAndWatchStream` |
+| A3 | Replaying PATCH (merge, JSON, strategic, apply) and PUT/POST/DELETE with `dryRun=All` returns the object as it would be stored | **Proven for PATCH, PUT and POST**, and nothing was persisted. **For DELETE the assumption was wrong**, see "Bugs the tests found" | envtest `TestDryRunReplayAllWriteKinds`, `TestServerSideApply` |
+| A4 | A client-side `kubectl apply` retry sends a byte-identical PATCH, so a late approval matches it | **Proven** for kubectl 1.34.1: the retry's body had the same sha256, passed on the one-shot grant, and only one write reached the server | envtest `TestClientSideApply` |
+| A5 | kubectl sends `propagationPolicy` in the DELETE body; `delete -l` sends one DELETE per object | **Proven**: body `{"propagationPolicy":"Background"}`; `delete configmaps -l tier=cache` sent 3 single DELETEs, each held on its own | envtest `TestDeleteDeploymentBlastRadius`, `TestDeleteBySelectorIsOneRequestPerObject` |
+| A6 | A dry-run deletecollection returns the list of items it would delete | **Proven**: a `ConfigMapList` with 3 items | envtest `TestDeleteCollectionDryRun` |
+| A7 | client-go retries 429 with `Retry-After` by itself, so a held request must not be answered with 429 | **Proven**: one 429 became 11 requests; a 403 stayed 1 request | `internal/proxy` `TestClientGoRetries429ButNot403` |
+| A8 | kubectl prints `Warning` response headers | **Proven**: `Warning: kube-belay: KB116 …` on an allowed write, and the findings above the error on a refused one | envtest `TestAllowedWriteShowsFindingsInKubectl`, `TestImmutableSelectorRefusedByDryRun` |
+| A9 | Helm 4's release Secret holds the whole manifest | Not tested. v0.1 does not decode it: Helm writes are asked one by one | — |
+| A10 | Exec credential plugins work inside the proxy process | Not tested (no EKS or OIDC cluster). It uses the same client-go code path as kubectl | — |
+| A11 | `k8s.io/apiserver`'s URL parser adds under 5 MB | Moot: kube-belay has its own parser (see the design's deviations) | — |
+| A12 | Claude Code's Bash tool times out after 2 minutes | Not tested here; the 100 s default comes from that assumption. Cursor and Codex not checked | — |
+
+## Bugs the tests found (fixed)
+
+1. **The dry run of a delete really deleted.** kubectl and client-go send `DeleteOptions` in the DELETE body, and the
+   API server then reads the options from the body and ignores the `dryRun=All` query parameter. The first envtest run
+   showed objects gone after a *rejected* delete. kube-belay now puts `dryRun: ["All"]` inside the body (JSON or
+   protobuf, which the typed client-go clients send) and refuses to simulate a delete body it cannot read, which then
+   asks with KB152 instead of guessing. Tests: `internal/simulate` `TestDeleteDryRunNeverRelyOnQueryAlone`,
+   `TestDryRunDeleteBodyJSONAndProtobuf`; envtest `TestDeleteCollectionDryRun`, `TestNamespaceDeleteWithData` (the
+   namespace, PVC and objects still exist after rejection).
+2. **Scale to zero was not seen**: `Scale.spec.replicas` is left out of the JSON when it is 0. Fixed; envtest
+   `TestScaleToZeroRejected`.
+3. **exec asked twice** because of kubectl's WebSocket-to-SPDY fallback with a different HTTP method. Fixed with a
+   30-second window for the identical retry; envtest `TestExecAndPortForwardAreAsked`.
+
+## Paths proven with envtest and the real kubectl
+
+| Flow | Test | What is checked |
+|---|---|---|
+| Reads pass, watch streams | `TestReadsAndWatchStream` | no prompt; event latency |
+| Client-side apply create and update, timeout, late yes, retry | `TestClientSideApply` | strategic-merge PATCH shown as `data.max_connections: 1OO → 100`; the persisted body is the approved body; held text in kubectl |
+| Server-side apply, create and change, reject | `TestServerSideApply` | `application/apply-patch+yaml`; dry run answer; object unchanged after reject |
+| `kubectl scale --replicas=0`, reject with a note | `TestScaleToZeroRejected` | KB114; note printed; replicas unchanged |
+| Allowed write with findings | `TestAllowedWriteShowsFindingsInKubectl` | KB116 printed by kubectl |
+| Immutable selector | `TestImmutableSelectorRefusedByDryRun` | not asked, not forwarded; API server's error plus KB111 |
+| Delete Deployment with ReplicaSet, pods and a Service | `TestDeleteDeploymentBlastRadius` | blast radius 5 objects, 3 pods; KB104, KB105 |
+| `delete -l` | `TestDeleteBySelectorIsOneRequestPerObject` | 3 asks, 3 writes |
+| deletecollection from client-go | `TestDeleteCollectionDryRun` | blast 3 items; reject leaves all 3 |
+| PVC and namespace delete with a bound PV (reclaim Delete) and a pod using it; deny by rule | `TestNamespaceDeleteWithData` | KB102 names the volume and pod; KB101 counts objects; KB104; deny text |
+| CRD delete | `TestCRDDelete` | KB103 counts 2 instances |
+| Service selector change | `TestServiceSelectorChange` | KB113 "pods behind it: 3 → 0" |
+| PATCH merge/JSON/strategic, PUT, POST dry runs | `TestDryRunReplayAllWriteKinds` | dry-run object; nothing persisted |
+| Object changed between late yes and retry | `TestChangedBetweenApprovalAndRetry` | asked again |
+| Secret read, `--as`, `create token`, `auth can-i` | `TestSecretsImpersonationTokens` | asked; denied; denied; passes |
+| exec and port-forward | `TestExecAndPortForwardAreAsked` | asked with command or ports; exec reaches the API server |
+| Log | `TestZZLogChain` | the hash chain of the whole run verifies |
+
+envtest has no controllers, so the tests create what controllers would (a ReplicaSet owned by the Deployment, pods
+owned by the ReplicaSet, a PV bound by `spec.volumeName`) by hand. The blast radius code reads those objects the same
+way it would read them on a real cluster, but a real garbage collector, PV controller and endpoint controller were not
+involved.
+
+## Proven only with the fake upstream
+
+401 without the token and the real credential upstream (the session token never reaches the API server); 413 for
+bodies over 3 MiB; Warning header format; a client that disconnects while held; re-ask when the object changes while
+the person reads the prompt; an upgrade's byte splice.
+
+## The real binary on a terminal
+
+On 28.11.2026 the `kube-belay serve` binary ran on a pseudo-terminal in front of `test/envcluster`, with kubectl
+1.34.1 as the agent: `y` approved a patch (kubectl printed `Warning: kube-belay: approved by a person at …`), `m`
+and a note rejected a delete (kubectl printed the note), an unanswered label patch got the held 403 after `--wait 8s`,
+the late `y` let the identical retry through, and Ctrl-C printed the last log hash. This was a manual check; its
+driver script is not part of the repository.
+
+## Not proven anywhere yet
+
+- Helm installs and upgrades through kube-belay.
+- Exec credential plugins (`aws eks get-token`, `gke-gcloud-auth-plugin`, `kubelogin`).
+- A real AI agent's reaction to the messages (only a scripted agent was used).
+- kubectl versions other than 1.34.1; API servers other than 1.34.1 (and the kind node image in CI).
+- Linux desktop and Windows terminals for the prompt (only macOS by hand; Windows is out of scope for v0.1).
+
+## CI
+
+`.github/workflows/ci.yml` has two jobs: `unit + envtest` (vet, gofmt, build, `go test -race ./...` with envtest
+binaries) and `e2e on kind` (`test/e2e/run.sh`). Their result for the v0.1 pull request is reported in that pull
+request; this file does not claim a green run that was not seen.
