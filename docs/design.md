@@ -52,7 +52,7 @@ The proxy loads the kubeconfig with `clientcmd.NewNonInteractiveDeferredLoadingC
 `--kubeconfig`, `$KUBECONFIG`, `--context`) and builds the upstream transport with `rest.TransportFor`, so every
 credential type client-go supports works: client certificates, static and file tokens, exec plugins
 (`aws eks get-token`, `gke-gcloud-auth-plugin`, `kubelogin`), proxy URL and TLS server name. Exec plugins run inside
-the `serve` process, in the person's terminal. (Exec plugins are not tested yet; see tested.md A10.)
+the `serve` process, in the person's terminal. (An exec plugin is proven mechanically on envtest and kind with a simulated plugin; the real cloud plugins are not tested: tested.md A10.)
 
 Upgrade requests use a second transport built from `rest.TLSConfigFor` with ALPN `http/1.1` only, wrapped with
 `rest.HTTPWrappersForConfig` for authentication: an upgrade cannot run over HTTP/2.
