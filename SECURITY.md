@@ -21,6 +21,17 @@ Do not open a public issue for a vulnerability. Include the kube-belay version o
 
 There is no bug bounty. This is a one-person open-source project; expect an answer within a week.
 
+## How releases are built and signed
+
+From v0.2.0 on, releases are built only by `.github/workflows/release.yml`, in GitHub Actions, when the maintainer
+pushes a tag `v*` that points at a commit on `main`. The workflow runs the unit tests and `govulncheck` (it stops on a
+vulnerability in called code), builds with a pinned Go toolchain and goreleaser, signs `checksums.txt` with cosign
+keyless (GitHub OIDC: no keys or secrets exist), records build provenance for every archive, attaches an SBOM per
+archive, checks its own signature, provenance and a bit-for-bit rebuild, and only then publishes the release. All
+actions are pinned by commit. [docs/verify.md](docs/verify.md) has the commands to check a download.
+
+v0.1.0 was built on the author's laptop and is not signed; it does rebuild bit for bit from its tag with go1.27.1.
+
 ## Supported versions
 
-Only the latest commit on `main` until there is a release.
+Only the latest release and the latest commit on `main`.

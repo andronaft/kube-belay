@@ -16,6 +16,10 @@ prompt that did not before. Each fix has a regression test ([docs/tested.md](doc
   and `[p]`.
 - Tests: `test/envtest` removes its temporary folder (it held the test API server's admin kubeconfig).
 
+- Releases are built in GitHub Actions on a tag (`.github/workflows/release.yml`): `checksums.txt` signed with cosign
+  keyless, build provenance, an SBOM per archive, `govulncheck` before publishing. How to check a download:
+  [docs/verify.md](docs/verify.md), or `make verify-release TAG=…`. golang.org/x/net 0.60.0 (five HTTP/2 advisories).
+
 ## v0.1.0 (2026-11-28)
 
 The first pre-release. Archives for darwin and linux (amd64, arm64) and `checksums.txt` are attached to the GitHub
