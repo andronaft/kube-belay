@@ -247,6 +247,14 @@ pseudo-terminal by `test/drive-try.py` (in the repository): see [try.md](try.md)
 - kubectl versions other than 1.34.1; API servers other than 1.34.1 (and the kind node image in CI).
 - Linux desktop and Windows terminals for the prompt (only macOS by hand; Windows is out of scope for v0.1).
 
+## Release prep (not a release)
+
+On 28.11.2026, with goreleaser v2.20.0 installed into a temporary folder for the check only: `goreleaser check`
+validated `.goreleaser.yaml`, and `make snapshot` built the four archives (darwin and linux, amd64 and arm64) and
+`checksums.txt` in `dist/`; the darwin/arm64 binary printed `kube-belay 0.0.1-snapshot+3ae06ac`. Nothing was
+uploaded: `release` is disabled in the file. The krew manifest in `deploy/krew/` is a draft with placeholder sha256
+values and has not been validated by krew or submitted. CI does not run goreleaser.
+
 ## CI
 
 `.github/workflows/ci.yml` has two jobs: `unit + envtest` (vet, gofmt, build, `go test -race ./...` with envtest

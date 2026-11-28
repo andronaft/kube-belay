@@ -1,0 +1,12 @@
+kube-belay
+Copyright 2026 the kube-belay authors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+It includes code adapted from k8s-guardian
+(https://github.com/andronaft/k8s-guardian), Apache License 2.0, by the same
+author: internal/diff/diff.go at commit bb0a0d3 (walk, namedList, byName,
+join, render, redact, the Service port comparison and the image comparison
+from rollout), rewritten in internal/consequence/diff.go, and a test case
+of internal/diff/diff_test.go ported in internal/consequence/rules_test.go.
+Each of those files names its source in a header comment.

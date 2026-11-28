@@ -1,0 +1,46 @@
+# Changelog
+
+## v0.1.0 (unreleased)
+
+Not released: no tag, no binaries, no packages. `make snapshot` builds release archives locally with goreleaser
+(nothing is published). What is proven and how is in [docs/tested.md](docs/tested.md); what is not is listed there
+too.
+
+### What v0.1 is
+
+`kube-belay serve`: a local HTTPS proxy between an AI agent and kube-apiserver, with the approval prompt in the same
+terminal. Reads pass; every write is replayed with `dryRun=All`, its blast radius worked out (deletes), judged by 26
+consequence rules (KB101–KB153), decided by `belay.yaml` (allow / ask / deny, strictest wins) and, when asked, held
+until a person presses a key. Also: `--observe`, `log` (hash-chained JSONL, `log verify`, `log --summary`),
+`policy check`, `doctor`, `agent-rules`, and `make try` (envtest, no Docker).
+
+### Built in four steps, three adversarial review rounds
+
+- **v0.1** (PR #1): the proxy, classification, dry-run replay, blast radius, the rules, the policy, the prompt, the
+  log, the kind end-to-end job.
+- **Round 1** (PRs #2, #3): a code review found 2 critical, 7 high, 7 medium and 11 low problems. Fixed among them:
+  a dry run of a DELETE that really deleted (the body overrides `?dryRun`), keys typed ahead answering the next
+  prompt, escape sequences in the prompt, data loss hidden when the blast budget ran out, "yes to similar" covering a
+  scale to zero. Added for a first run: `make try`, `--policy builtin`, create facts, `[r]`, batch lists, no-op
+  passes, Secret name tables, `--observe`.
+- **Round 2** (PRs #4, #5): a review found 2 critical, 6 high, 6 medium and 9 low problems, and a real agent (Claude
+  Code with Haiku) went around kube-belay through `make try`'s admin kubeconfig in 13 turns. Fixed among them: Secret
+  values in answers to writes, real changes passing as no-ops, `[r]` covering unseen writes of any kind, an
+  agent-written `./belay.yaml` weakening the rules unseen, fake lines in the prompt. Added: agent texts that name
+  "your user", `agent-rules`, one review per Helm command, Secret lists without values, the out-of-band detector.
+- **Round 3** (PR #6, and this release prep): a review found 1 critical, 2 high, 4 medium and 8 low problems; 13
+  real-agent runs on the round-2 code. Fixed: the Helm release grant could be opened by a yes to any write the agent
+  annotated, and a Secret labelled like a record came back with its values (now only a yes to a record read starts
+  it, and only genuine records keep values); a listed Secret written back erased its values with a prompt that showed
+  `(redacted) → (redacted)` (now kube-belay marks emptied Secrets and refuses to write them back, and KB135 says
+  ERASES); `[r]`'s "plain" kinds included externalIPs Services, HPAs, PDBs and kube-system ConfigMaps such as
+  `aws-auth` (now creates of four kinds only, nothing in system namespaces; KB117, KB119, KB120, KB121);
+  service-account-token Secrets minted credentials through a plain write (now denied); the out-of-band detector could
+  be silenced; an `ask` rule could lower a built-in deny; cluster warnings could speak as kube-belay; no signal for
+  prompt floods (now `[p]`). Documented as limits: `make try`'s etcd is open to every local process; the
+  no-op/forward window; a forged Helm record under a grant.
+
+### Known limits
+
+A seat belt, not a security boundary: an agent that runs as your OS user can find other credentials, and kube-belay
+does not prevent it. See [docs/threat-model.md](docs/threat-model.md).

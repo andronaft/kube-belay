@@ -1,0 +1,48 @@
+# Release prep for kube-belay, NOT a release: nothing has been published
+# with this file. `make snapshot` runs it in snapshot mode (local build in
+# dist/, nothing uploaded). Publishing is switched off below; turning it on
+# is a decision for a release, not for this file.
+version: 2
+
+project_name: kube-belay
+
+before:
+  hooks:
+    - go mod verify
+
+builds:
+  - id: kube-belay
+    main: ./cmd/kube-belay
+    binary: kube-belay
+    env:
+      - CGO_ENABLED=0
+    goos: [darwin, linux]
+    goarch: [amd64, arm64]
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X github.com/andronaft/kube-belay/internal/cli.Version={{ .Version }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+archives:
+  - id: kube-belay
+    formats: [tar.gz]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - LICENSE
+      - NOTICE
+      - README.md
+      - CHANGELOG.md
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+snapshot:
+  version_template: "{{ incpatch .Version }}-snapshot+{{ .ShortCommit }}"
+
+changelog:
+  disable: true # CHANGELOG.md is written by hand
+
+release:
+  disable: true # prep only: no GitHub release is made from this file
