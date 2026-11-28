@@ -86,7 +86,7 @@ func TestLogAndVerify(t *testing.T) {
 	if code, out, _ = run("log", "--dir", dir, "--writes"); !strings.Contains(out, "1 requests") {
 		t.Fatal(out)
 	}
-	if code, out, _ = run("log", "verify", "--dir", dir); code != 0 || !strings.Contains(out, "OK: 4 lines") || !strings.Contains(out, "from the first line") {
+	if code, out, _ = run("log", "verify", "--dir", dir); code != 0 || !strings.Contains(out, "OK: 4 lines") || !strings.Contains(out, "complete from its first line") {
 		t.Fatal(out)
 	}
 	files, _ := audit.Files(dir)

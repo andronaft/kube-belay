@@ -32,12 +32,14 @@ func TestChainVerifies(t *testing.T) {
 	dir := t.TempDir()
 	day1 := time.Date(2026, 11, 27, 23, 59, 0, 0, time.UTC)
 	w := write(t, dir, 3, day1)
+	// The same session continues its chain on the next day, in a new file.
+	w.now = func() time.Time { return day1.Add(2 * time.Minute) }
+	for i := 0; i < 2; i++ {
+		w.Log(Event{Event: "request", Req: "#2"})
+	}
 	w.Close()
-	// A second writer continues the chain on the next day, in a new file.
-	w2 := write(t, dir, 2, day1.Add(2*time.Minute))
-	w2.Close()
 	files, _ := Files(dir)
-	if len(files) != 2 {
+	if len(files) != 2 || !strings.HasSuffix(files[0], "2026-11-27-s1.jsonl") || !strings.HasSuffix(files[1], "2026-11-28-s1.jsonl") {
 		t.Fatalf("files: %v", files)
 	}
 	n, anchor, p, err := Verify(files)
@@ -99,8 +101,11 @@ func TestTamperingIsFound(t *testing.T) {
 func TestRemovedOldFileIsReported(t *testing.T) {
 	dir := t.TempDir()
 	day := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
-	write(t, dir, 2, day).Close()
-	write(t, dir, 2, day.Add(24*time.Hour)).Close()
+	w := write(t, dir, 2, day)
+	w.now = func() time.Time { return day.Add(24 * time.Hour) }
+	w.Log(Event{Event: "request"})
+	w.Log(Event{Event: "request"})
+	w.Close()
 	files, _ := Files(dir)
 	os.Remove(files[0])
 	files, _ = Files(dir)
@@ -110,10 +115,13 @@ func TestRemovedOldFileIsReported(t *testing.T) {
 	}
 }
 
-func TestOpenRefusesBrokenLastLine(t *testing.T) {
+func TestOpenRefusesASessionThatHasALog(t *testing.T) {
 	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "2026-11-28.jsonl"), []byte("{\"v\":1}\n"), 0o600)
+	os.WriteFile(filepath.Join(dir, "2026-11-28-s.jsonl"), []byte("{\"v\":1}\n"), 0o600)
 	if _, err := Open(dir, "s"); err == nil {
-		t.Fatal("expected an error for a last line without a hash")
+		t.Fatal("expected an error for a session that already has a log")
+	}
+	if _, err := Open(dir, "../x"); err == nil {
+		t.Fatal("a session id with a path in it")
 	}
 }

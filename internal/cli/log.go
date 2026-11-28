@@ -13,6 +13,7 @@ import (
 
 	"github.com/andronaft/kube-belay/internal/audit"
 	"github.com/andronaft/kube-belay/internal/session"
+	"github.com/andronaft/kube-belay/internal/textsafe"
 )
 
 // Log runs `kube-belay log` and `kube-belay log verify`.
@@ -100,7 +101,7 @@ func Log(args []string, stdout, stderr io.Writer) int {
 		counts[f.Class+" "+v]++
 		ts, _ := time.Parse("2006-01-02T15:04:05.000Z", f.TS)
 		req := strings.TrimSpace(f.Verb + " " + f.Target)
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", ts.Local().Format("15:04:05"), f.Session, f.Req, f.Class, v, cut(req, 60), decidedBy(l, f))
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", ts.Local().Format("15:04:05"), textsafe.Cut(f.Session, 40), textsafe.Cut(f.Req, 12), textsafe.Cut(f.Class, 16), v, textsafe.Cut(req, 60), textsafe.Cut(decidedBy(l, f), 60))
 	}
 	tw.Flush()
 	var parts []string
@@ -165,14 +166,6 @@ func decidedBy(l, f audit.Event) string {
 	return v.By
 }
 
-func cut(s string, n int) string {
-	r := []rune(s)
-	if len(r) <= n {
-		return s
-	}
-	return string(r[:n-1]) + "…"
-}
-
 func logDir(d string) string {
 	if d != "" {
 		return d
@@ -184,6 +177,7 @@ func logVerify(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("log verify", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	dir := fs.String("dir", "", "log directory (default: ~/.local/state/kube-belay/audit)")
+	expect := fs.String("expect", "", "the \"Last log hash\" serve printed when it stopped: proves nothing was cut after it")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -200,20 +194,46 @@ func logVerify(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, "no log files found")
 		return 0
 	}
-	n, anchor, problem, err := audit.Verify(files)
+	rep, err := audit.VerifyFiles(files)
 	if err != nil {
 		fmt.Fprintln(stderr, "kube-belay:", err)
 		return 1
 	}
-	if problem != nil {
-		fmt.Fprintf(stdout, "BROKEN: %s (checked %d lines)\n", problem, n)
-		return 1
+	code := 0
+	for _, s := range rep.Sessions {
+		id := s.ID
+		if id == "" {
+			id = "(v0.1 shared chain)"
+		}
+		state := "ended normally"
+		switch {
+		case s.Problem != nil:
+			state = "BROKEN: " + s.Problem.Error()
+			code = 1
+		case s.Running:
+			state = "still running"
+		case !s.Ended:
+			state = "has no session_end: kube-belay crashed, or its last lines were cut off"
+		}
+		start := "complete from its first line"
+		if !s.FromStart {
+			start = "starts mid-chain (its first lines or files are missing)"
+		}
+		fmt.Fprintf(stdout, "%-28s %4d lines, %s, %s\n", id, s.Lines, start, state)
 	}
-	start := "from the first line ever written"
-	if anchor != audit.Genesis {
-		start = "starting mid-chain (older files are missing or were removed)"
+	if *expect != "" {
+		if s, found, last := rep.Find(*expect); found && last {
+			fmt.Fprintf(stdout, "OK: %s is the last line of session %s: nothing was cut after it.\n", *expect, s.ID)
+		} else {
+			fmt.Fprintf(stdout, "BROKEN: no session ends with %s: lines were cut from the end, or the log was rewritten.\n", *expect)
+			code = 1
+		}
 	}
-	fmt.Fprintf(stdout, "OK: %d lines in %d file(s), hash chain intact %s.\n", n, len(files), start)
-	fmt.Fprintln(stdout, "Note: the chain shows edits, but someone with write access to the files can rewrite all of it consistently.")
-	return 0
+	if code == 0 {
+		fmt.Fprintf(stdout, "OK: %d lines in %d file(s), %d session(s), every hash chain intact.\n", rep.Lines, len(files), len(rep.Sessions))
+	} else if p := rep.Problem(); p != nil {
+		fmt.Fprintf(stdout, "BROKEN: %s (checked %d lines)\n", p, rep.Lines)
+	}
+	fmt.Fprintln(stdout, "Note: a chain shows edited and removed lines, but not lines cut from its end, unless you pass --expect with the hash serve printed. Someone with write access to the files can still rewrite all of it consistently.")
+	return code
 }

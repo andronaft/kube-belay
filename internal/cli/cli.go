@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/andronaft/kube-belay/internal/textsafe"
 )
 
 // Version is set at build time with -ldflags "-X github.com/andronaft/kube-belay/internal/cli.Version=…".
@@ -35,6 +37,16 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		fmt.Fprint(stderr, usage)
 		return 2
+	}
+	// Everything but serve prints text from the log, the policy file or
+	// the environment; it goes through a sanitising writer so control
+	// characters in it cannot drive the terminal (M3 of the round-1
+	// review). serve sanitises in its console, which also draws the prompt.
+	if args[0] != "serve" {
+		so, se := textsafe.NewWriter(stdout), textsafe.NewWriter(stderr)
+		defer so.Flush()
+		defer se.Flush()
+		stdout, stderr = so, se
 	}
 	switch args[0] {
 	case "--version", "-v", "version":

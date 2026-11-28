@@ -171,8 +171,8 @@ func Serve(args []string, stdout, stderr io.Writer) int {
 		tty.Close()
 	}
 	_ = hs.Close()
-	_ = logw.Log(audit.Event{Event: "session_end", Context: up.Context})
-	fmt.Fprintf(stdout, "\nkube-belay stopped. The agent's kubeconfig now points at a closed port.\nLast log hash: %s\n", logw.LastHash())
+	_ = logw.Log(audit.Event{Event: "session_end", Context: up.Context, Note: fmt.Sprintf("%d lines before this one", logw.Lines())})
+	fmt.Fprintf(stdout, "\nkube-belay stopped. The agent's kubeconfig now points at a closed port.\nLast log hash: %s\n(later, `kube-belay log verify --expect %s` shows whether anything was cut from the end of this session's log)\n", logw.LastHash(), logw.LastHash())
 	return code
 }
 
