@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -22,6 +23,7 @@ import (
 	"k8s.io/client-go/dynamic"
 
 	"github.com/andronaft/kube-belay/internal/classify"
+	"github.com/andronaft/kube-belay/internal/deleteopts"
 	"github.com/andronaft/kube-belay/internal/kobj"
 	"github.com/andronaft/kube-belay/internal/simulate"
 )
@@ -49,10 +51,18 @@ type PVC struct {
 	StorageClass string   `json:"storageClass,omitempty"`
 	Size         string   `json:"size,omitempty"`
 	UsedBy       []string `json:"usedBy,omitempty"` // pods that mount it
+	// ReclaimUnknown is set when the claim is bound but its volume could
+	// not be read: the data may or may not be deleted with it.
+	ReclaimUnknown bool   `json:"reclaimUnknown,omitempty"`
+	Why            string `json:"why,omitempty"` // why the reclaim policy is unknown
 }
 
 // DataLost reports whether the volume is deleted with the claim.
 func (p PVC) DataLost() bool { return p.Volume != "" && p.Reclaim == "Delete" }
+
+// MaybeLost reports whether the volume may be deleted with the claim:
+// bound, and its reclaim policy could not be read.
+func (p PVC) MaybeLost() bool { return p.Volume != "" && p.ReclaimUnknown }
 
 // Service is a Service that loses pods behind it.
 type Service struct {
@@ -78,18 +88,37 @@ type Blast struct {
 	CRDCount   int            `json:"crdInstances,omitempty"`
 	Truncated  bool           `json:"truncated,omitempty"` // budget ran out: numbers are "at least"
 	Notes      []string       `json:"notes,omitempty"`     // what could not be counted
+	// Incomplete is set when the walk could not see everything it looked
+	// for (budget ran out, or a list was refused): objects, pods or claims
+	// may be missing from the numbers.
+	Incomplete bool `json:"incomplete,omitempty"`
+	// ClaimsKnown is set when every PersistentVolumeClaim the delete can
+	// reach was listed, so KB102 is decided, not guessed. With Incomplete
+	// and !ClaimsKnown, data loss cannot be ruled out.
+	ClaimsKnown bool `json:"claimsKnown,omitempty"`
 }
 
 // Calculator reads the cluster with the human's credentials.
 type Calculator struct {
 	Dynamic   dynamic.Interface
 	Discovery discovery.DiscoveryInterface
-	Budget    time.Duration // default 2s
+	Budget    time.Duration // default 2s; SetBudget changes it while requests run
 
+	budgetNS atomic.Int64
 	mu       sync.Mutex
 	cached   []resource
 	cachedAt time.Time
 }
+
+// Parallel is how many LISTs the dependents walk runs at once.
+const Parallel = 8
+
+// PageSize and MaxItems bound each LIST: paged, and cut (and marked
+// incomplete) after MaxItems objects of one type.
+const (
+	PageSize = 500
+	MaxItems = 5000
+)
 
 type resource struct {
 	gvr        schema.GroupVersionResource
@@ -109,19 +138,41 @@ var (
 var skipped = map[string]bool{"events": true, "events.k8s.io/events": true}
 
 // ForDelete computes the blast radius of a delete or deletecollection.
+//
+// It runs in three phases, each with its own time budget, so a slow walk
+// over every resource type cannot starve the facts that matter most (H3 of
+// the round-1 review: the walk used up the one shared budget, the PV read
+// came after it and failed, and KB102 silently disappeared):
+//
+//  1. the target's own facts: a claim's volume and reclaim policy, a
+//     StatefulSet's claims, a CRD's instances;
+//  2. the dependents walk over the namespace (owner references), with
+//     priority types first and up to Parallel LISTs at a time;
+//  3. what the walk found: claims reached by cascade, pods, Services.
 func (c *Calculator) ForDelete(ctx context.Context, r *classify.Request, sim *simulate.Simulation) *Blast {
-	budget := c.Budget
-	if budget <= 0 {
-		budget = 2 * time.Second
-	}
-	ctx, cancel := context.WithTimeout(ctx, budget)
-	defer cancel()
+	budget := c.budget()
 	b := &Blast{ByKind: map[string]int{}}
-	w := &walker{c: c, b: b, ctx: ctx, seen: map[string]bool{}}
+	w := &walker{c: c, b: b, seen: map[string]bool{}, claims: map[string]PVC{}, listedPVCs: map[string]bool{}}
+	phase := func(f func()) {
+		pctx, cancel := context.WithTimeout(ctx, budget)
+		w.ctx = pctx
+		f()
+		cancel()
+	}
 
 	if r.Verb == "deletecollection" {
-		w.collection(sim.After)
-		w.finish()
+		items := w.collection(sim.After)
+		phase(func() {
+			for _, o := range items {
+				if kobj.Kind(o) == "PersistentVolumeClaim" {
+					w.resolveClaim(o)
+				}
+			}
+		})
+		if r.Namespace != "" && len(items) > 0 && propagation(r.Body) != "Orphan" {
+			phase(func() { w.dependents(r.Namespace, items) })
+		}
+		phase(w.finish)
 		return b
 	}
 	target := sim.Before
@@ -131,24 +182,53 @@ func (c *Calculator) ForDelete(ctx context.Context, r *classify.Request, sim *si
 	b.Target = refOf(target)
 	b.Finalizers = stringList(kobj.Slice(target, "metadata", "finalizers"))
 	w.add(target)
-	switch {
-	case r.Resource == "namespaces" && r.Group == "" && r.Subresource == "":
-		w.namespace(r.Name)
-	case r.Resource == "customresourcedefinitions":
-		w.crd(target)
-	default:
-		if r.Namespace != "" {
+	isNS := r.Resource == "namespaces" && r.Group == "" && r.Subresource == ""
+	phase(func() {
+		switch {
+		case kobj.Kind(target) == "PersistentVolumeClaim":
+			w.resolveClaim(target)
+		case kobj.Kind(target) == "StatefulSet":
+			w.statefulSetClaims(target)
+		case r.Resource == "customresourcedefinitions":
+			w.crd(target)
+		case isNS:
+			// The claims of a namespace are listed first, on their own.
+			w.namespaceClaims(r.Name)
+		}
+	})
+	phase(func() {
+		switch {
+		case isNS:
+			w.namespace(r.Name)
+		case r.Namespace != "":
 			if propagation(r.Body) == "Orphan" {
 				w.orphans(target)
 			} else {
-				w.dependents(target)
-			}
-			if kobj.Kind(target) == "StatefulSet" {
-				w.statefulSetClaims(target)
+				w.dependents(kobj.Namespace(target), []map[string]any{target})
 			}
 		}
+	})
+	phase(w.finish)
+	if r.Namespace == "" && !isNS && r.Resource != "customresourcedefinitions" && kobj.Kind(target) != "PersistentVolume" {
+		// Cluster-scoped objects can own namespaced ones, and v0.1 does not
+		// walk every namespace for them. Data loss can still be ruled out:
+		// a cascade only reaches a claim that has an owner.
+		b.Notes = append(b.Notes, "dependents of a cluster-scoped object are not counted")
+		phase(func() {
+			claims, ok := w.list(pvcGVR, "")
+			owned := false
+			for _, c := range claims {
+				if len(kobj.Slice(c, "metadata", "ownerReferences")) > 0 {
+					owned = true
+				}
+			}
+			if !ok || owned {
+				b.ClaimsKnown = false
+				b.Incomplete = true
+				b.Notes = append(b.Notes, "some PersistentVolumeClaims have owners, so a cascade from this object could reach one")
+			}
+		})
 	}
-	w.finish()
 	return b
 }
 
@@ -177,7 +257,13 @@ func (c *Calculator) ForService(ctx context.Context, before, after map[string]an
 	return &Service{Namespace: ns, Name: kobj.Name(after), Before: count(before), After: count(after)}
 }
 
+// SetBudget changes the time budget of each phase (safe while requests run).
+func (c *Calculator) SetBudget(d time.Duration) { c.budgetNS.Store(int64(d)) }
+
 func (c *Calculator) budget() time.Duration {
+	if d := time.Duration(c.budgetNS.Load()); d > 0 {
+		return d
+	}
 	if c.Budget <= 0 {
 		return 2 * time.Second
 	}
@@ -185,11 +271,14 @@ func (c *Calculator) budget() time.Duration {
 }
 
 type walker struct {
-	c    *Calculator
-	b    *Blast
-	ctx  context.Context
-	seen map[string]bool
-	objs []map[string]any
+	c          *Calculator
+	b          *Blast
+	ctx        context.Context
+	seen       map[string]bool
+	objs       []map[string]any
+	claims     map[string]PVC  // resolved claims by namespace/name
+	listedPVCs map[string]bool // namespaces whose claims were listed completely
+	pvcCount   map[string]int
 }
 
 func key(o map[string]any) string {
@@ -213,11 +302,49 @@ func (w *walker) add(o map[string]any) bool {
 }
 
 func (w *walker) note(format string, args ...any) {
+	w.b.Incomplete = true
 	if errors.Is(w.ctx.Err(), context.DeadlineExceeded) {
 		w.b.Truncated = true
 		return
 	}
 	w.b.Notes = append(w.b.Notes, fmt.Sprintf(format, args...))
+}
+
+// list reads every object of one type in a namespace ("" for all), paged.
+// complete is false when the list failed, ran out of time or hit MaxItems.
+func (w *walker) list(gvr schema.GroupVersionResource, ns string) (items []map[string]any, complete bool) {
+	opts := metav1.ListOptions{Limit: PageSize}
+	for {
+		if w.ctx.Err() != nil {
+			w.b.Truncated, w.b.Incomplete = true, true
+			return items, false
+		}
+		var ri dynamic.ResourceInterface = w.c.Dynamic.Resource(gvr)
+		if ns != "" {
+			ri = w.c.Dynamic.Resource(gvr).Namespace(ns)
+		}
+		l, err := ri.List(w.ctx, opts)
+		if err != nil {
+			where := ns
+			if where == "" {
+				where = "the cluster"
+			}
+			w.note("could not list %s in %s", gvr.Resource, where)
+			return items, false
+		}
+		for _, it := range l.Items {
+			items = append(items, it.Object)
+		}
+		if len(items) >= MaxItems {
+			w.b.Truncated, w.b.Incomplete = true, true
+			w.b.Notes = append(w.b.Notes, fmt.Sprintf("more than %d %s: stopped counting", MaxItems, gvr.Resource))
+			return items, false
+		}
+		if l.GetContinue() == "" {
+			return items, true
+		}
+		opts.Continue = l.GetContinue()
+	}
 }
 
 func (w *walker) resources() []resource {
@@ -257,31 +384,90 @@ func (w *walker) resources() []resource {
 	return out
 }
 
-// inNamespace lists every listable object in a namespace.
+// priority types are listed first: the ones that carry data, pods or
+// traffic, and the usual owners of pods.
+var priority = map[string]int{"persistentvolumeclaims": 1, "pods": 2, "statefulsets": 3, "replicasets": 4, "deployments": 5,
+	"daemonsets": 6, "jobs": 7, "cronjobs": 8, "services": 9}
+
+// inNamespace lists every listable object in a namespace, priority types
+// first, up to Parallel LISTs at a time.
 func (w *walker) inNamespace(ns string) []map[string]any {
+	var res []resource
+	for _, r := range w.resources() {
+		if r.namespaced {
+			res = append(res, r)
+		}
+	}
+	sort.SliceStable(res, func(i, j int) bool {
+		pi, pj := priority[res[i].gvr.Resource], priority[res[j].gvr.Resource]
+		if pi == 0 {
+			pi = 100
+		}
+		if pj == 0 {
+			pj = 100
+		}
+		return pi < pj
+	})
+	type result struct {
+		res      resource
+		items    []map[string]any
+		complete bool
+	}
+	results := make([]result, len(res))
+	var mu sync.Mutex
+	sem := make(chan struct{}, Parallel)
+	var wg sync.WaitGroup
+	for i, r := range res {
+		if priority[r.gvr.Resource] > 0 {
+			// Priority types one after another, before the rest starts.
+			items, ok := w.listLocked(&mu, r.gvr, ns)
+			results[i] = result{r, items, ok}
+			continue
+		}
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(i int, r resource) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			items, ok := w.listLocked(&mu, r.gvr, ns)
+			results[i] = result{r, items, ok}
+		}(i, r)
+	}
+	wg.Wait()
 	var all []map[string]any
-	for _, res := range w.resources() {
-		if !res.namespaced {
-			continue
+	for _, r := range results {
+		if r.res.gvr.Resource == "persistentvolumeclaims" && r.res.gvr.Group == "" && r.complete {
+			w.listedPVCs[ns] = true
+			if w.pvcCount == nil {
+				w.pvcCount = map[string]int{}
+			}
+			w.pvcCount[ns] = len(r.items)
 		}
-		if w.ctx.Err() != nil {
-			w.b.Truncated = true
-			break
-		}
-		list, err := w.c.Dynamic.Resource(res.gvr).Namespace(ns).List(w.ctx, metav1.ListOptions{})
-		if err != nil {
-			w.note("could not list %s in %s", res.gvr.Resource, ns)
-			continue
-		}
-		for _, it := range list.Items {
-			o := it.Object
+		for _, o := range r.items {
 			if kobj.Kind(o) == "" {
-				o["kind"] = res.kind
+				o["kind"] = r.res.kind
 			}
 			all = append(all, o)
 		}
 	}
 	return all
+}
+
+// listLocked is list with the walker's shared fields guarded.
+func (w *walker) listLocked(mu *sync.Mutex, gvr schema.GroupVersionResource, ns string) ([]map[string]any, bool) {
+	// list only touches w.b through note and the flags; guard them.
+	sub := &walker{c: w.c, b: &Blast{}, ctx: w.ctx}
+	items, ok := sub.list(gvr, ns)
+	mu.Lock()
+	defer mu.Unlock()
+	if sub.b.Truncated {
+		w.b.Truncated = true
+	}
+	if sub.b.Incomplete {
+		w.b.Incomplete = true
+	}
+	w.b.Notes = append(w.b.Notes, sub.b.Notes...)
+	return items, ok
 }
 
 func (w *walker) namespace(ns string) {
@@ -290,8 +476,26 @@ func (w *walker) namespace(ns string) {
 	}
 }
 
-func (w *walker) dependents(target map[string]any) {
-	all := w.inNamespace(kobj.Namespace(target))
+// namespaceClaims resolves every claim of a namespace before the walk.
+func (w *walker) namespaceClaims(ns string) {
+	items, ok := w.list(pvcGVR, ns)
+	for _, o := range items {
+		o["kind"] = "PersistentVolumeClaim"
+		w.resolveClaim(o)
+	}
+	if ok {
+		w.listedPVCs[ns] = true
+		if w.pvcCount == nil {
+			w.pvcCount = map[string]int{}
+		}
+		w.pvcCount[ns] = len(items)
+	}
+}
+
+// dependents adds everything that owner references tie to the roots,
+// transitively.
+func (w *walker) dependents(ns string, roots []map[string]any) {
+	all := w.inNamespace(ns)
 	children := map[string][]map[string]any{}
 	for _, o := range all {
 		for _, ow := range kobj.Slice(o, "metadata", "ownerReferences") {
@@ -300,7 +504,10 @@ func (w *walker) dependents(target map[string]any) {
 			}
 		}
 	}
-	queue := []string{kobj.UID(target)}
+	var queue []string
+	for _, r := range roots {
+		queue = append(queue, kobj.UID(r))
+	}
 	for len(queue) > 0 {
 		uid := queue[0]
 		queue = queue[1:]
@@ -314,6 +521,7 @@ func (w *walker) dependents(target map[string]any) {
 
 func (w *walker) orphans(target map[string]any) {
 	uid := kobj.UID(target)
+	w.b.ClaimsKnown = true // nothing is deleted with it but the target
 	for _, o := range w.inNamespace(kobj.Namespace(target)) {
 		for _, ow := range kobj.Slice(o, "metadata", "ownerReferences") {
 			if kobj.Str(ow, "uid") == uid {
@@ -330,19 +538,15 @@ func (w *walker) statefulSetClaims(sts map[string]any) {
 		return
 	}
 	ns, name := kobj.Namespace(sts), kobj.Name(sts)
-	list, err := w.c.Dynamic.Resource(pvcGVR).Namespace(ns).List(w.ctx, metav1.ListOptions{})
-	if err != nil {
-		w.note("could not list PVCs in %s", ns)
-		return
-	}
+	list, _ := w.list(pvcGVR, ns)
 	for _, vct := range kobj.Slice(sts, "spec", "volumeClaimTemplates") {
 		prefix := kobj.Name(vct) + "-" + name + "-"
-		for _, it := range list.Items {
-			rest, ok := strings.CutPrefix(it.GetName(), prefix)
+		for _, o := range list {
+			rest, ok := strings.CutPrefix(kobj.Name(o), prefix)
 			if ok && rest != "" && strings.Trim(rest, "0123456789") == "" {
-				o := it.Object
 				o["kind"] = "PersistentVolumeClaim"
 				w.add(o)
+				w.resolveClaim(o)
 			}
 		}
 	}
@@ -362,30 +566,28 @@ func (w *walker) crd(crd map[string]any) {
 		w.note("could not read the CRD's group and versions")
 		return
 	}
-	list, err := w.c.Dynamic.Resource(schema.GroupVersionResource{Group: group, Version: version, Resource: plural}).List(w.ctx, metav1.ListOptions{})
-	if err != nil {
-		w.note("could not list %s.%s", plural, group)
-		return
-	}
-	w.b.CRDCount = len(list.Items)
-	for _, it := range list.Items {
-		w.add(it.Object)
+	list, _ := w.list(schema.GroupVersionResource{Group: group, Version: version, Resource: plural}, "")
+	w.b.CRDCount = len(list)
+	for _, o := range list {
+		w.add(o)
 	}
 }
 
-func (w *walker) collection(list map[string]any) {
+func (w *walker) collection(list map[string]any) []map[string]any {
+	var items []map[string]any
 	for _, it := range kobj.Slice(list, "items") {
 		if o, ok := it.(map[string]any); ok {
 			if kobj.Kind(o) == "" {
 				o["kind"] = strings.TrimSuffix(kobj.Kind(list), "List")
 			}
 			w.add(o)
+			items = append(items, o)
 		}
 	}
 	if len(w.objs) > 0 {
 		w.b.Target = Ref{Kind: kobj.Kind(w.objs[0]) + " (collection)", Namespace: kobj.Namespace(w.objs[0])}
 	}
-	w.b.Notes = append(w.b.Notes, "dependents of each deleted object are not counted for a collection delete")
+	return items
 }
 
 // finish counts pods, PVC data and Services from the objects found.
@@ -393,7 +595,6 @@ func (w *walker) finish() {
 	b := w.b
 	b.Total = len(b.Objects)
 	podsByNS := map[string][]map[string]any{}
-	var claims []map[string]any
 	for _, o := range w.objs {
 		switch kobj.Kind(o) {
 		case "Pod":
@@ -405,7 +606,7 @@ func (w *walker) finish() {
 			}
 			podsByNS[kobj.Namespace(o)] = append(podsByNS[kobj.Namespace(o)], o)
 		case "PersistentVolumeClaim":
-			claims = append(claims, o)
+			w.resolveClaim(o)
 		case "PersistentVolume":
 			b.PVCs = append(b.PVCs, PVC{Name: kobj.Str(o, "spec", "claimRef", "name"), Namespace: kobj.Str(o, "spec", "claimRef", "namespace"),
 				Volume: kobj.Name(o), Reclaim: reclaimOf(o), StorageClass: kobj.Str(o, "spec", "storageClassName"),
@@ -416,16 +617,43 @@ func (w *walker) finish() {
 			}
 		}
 	}
-	for _, pvc := range claims {
-		b.PVCs = append(b.PVCs, w.claim(pvc))
+	for _, o := range w.objs {
+		if kobj.Kind(o) == "PersistentVolumeClaim" {
+			b.PVCs = append(b.PVCs, w.claims[kobj.Namespace(o)+"/"+kobj.Name(o)])
+		}
 	}
 	for ns, pods := range podsByNS {
 		w.servicesLosing(ns, pods)
 	}
 	sort.Slice(b.PVCs, func(i, j int) bool { return b.PVCs[i].Namespace+b.PVCs[i].Name < b.PVCs[j].Namespace+b.PVCs[j].Name })
 	if w.ctx.Err() != nil {
-		b.Truncated = true
+		b.Truncated, b.Incomplete = true, true
 	}
+	// Claims are known when nothing was missed, or when the claims of the
+	// namespace were listed completely and there are none (a cascade can
+	// only reach a claim that exists), or when the delete is of a
+	// namespace whose claims were all listed and resolved.
+	ns := b.Target.Namespace
+	if b.Target.Kind == "Namespace" {
+		ns = b.Target.Name
+	}
+	switch {
+	case !b.Incomplete:
+		b.ClaimsKnown = true
+	case w.listedPVCs[ns] && w.pvcCount[ns] == 0:
+		b.ClaimsKnown = true
+	case b.Target.Kind == "Namespace" && w.listedPVCs[ns]:
+		b.ClaimsKnown = true
+	}
+}
+
+// resolveClaim reads what deleting a claim does to its volume, once.
+func (w *walker) resolveClaim(o map[string]any) {
+	k := kobj.Namespace(o) + "/" + kobj.Name(o)
+	if _, done := w.claims[k]; done {
+		return
+	}
+	w.claims[k] = w.claim(o)
 }
 
 func (w *walker) claim(o map[string]any) PVC {
@@ -439,7 +667,9 @@ func (w *walker) claim(o map[string]any) PVC {
 				p.Size = s
 			}
 		} else {
-			w.note("could not read PersistentVolume %s", p.Volume)
+			p.ReclaimUnknown = true
+			p.Why = "could not read PersistentVolume " + p.Volume
+			w.b.Incomplete = true
 		}
 	} else if p.StorageClass != "" {
 		if sc, err := w.c.Dynamic.Resource(scGVR).Get(w.ctx, p.StorageClass, metav1.GetOptions{}); err == nil {
@@ -449,13 +679,11 @@ func (w *walker) claim(o map[string]any) PVC {
 			}
 		}
 	}
-	pods, err := w.c.Dynamic.Resource(podGVR).Namespace(p.Namespace).List(w.ctx, metav1.ListOptions{})
-	if err == nil {
-		for _, pod := range pods.Items {
-			for _, v := range kobj.Slice(pod.Object, "spec", "volumes") {
-				if kobj.Str(v, "persistentVolumeClaim", "claimName") == p.Name {
-					p.UsedBy = append(p.UsedBy, pod.GetName())
-				}
+	pods, _ := w.list(podGVR, p.Namespace)
+	for _, pod := range pods {
+		for _, v := range kobj.Slice(pod, "spec", "volumes") {
+			if kobj.Str(v, "persistentVolumeClaim", "claimName") == p.Name {
+				p.UsedBy = append(p.UsedBy, kobj.Name(pod))
 			}
 		}
 	}
@@ -474,34 +702,32 @@ func (w *walker) servicesLosing(ns string, deleted []map[string]any) {
 	if w.b.Target.Kind == "Namespace" {
 		return // the Services go too; counted as objects
 	}
-	svcs, err := w.c.Dynamic.Resource(svcGVR).Namespace(ns).List(w.ctx, metav1.ListOptions{})
-	if err != nil {
-		w.note("could not list Services in %s", ns)
+	svcs, ok := w.list(svcGVR, ns)
+	if !ok {
 		return
 	}
-	pods, err := w.c.Dynamic.Resource(podGVR).Namespace(ns).List(w.ctx, metav1.ListOptions{})
-	if err != nil {
-		w.note("could not list pods in %s", ns)
+	pods, ok := w.list(podGVR, ns)
+	if !ok {
 		return
 	}
 	gone := map[string]bool{}
 	for _, p := range deleted {
 		gone[key(p)] = true
 	}
-	for _, s := range svcs.Items {
-		sel := kobj.StringMap(s.Object, "spec", "selector")
+	for _, s := range svcs {
+		sel := kobj.StringMap(s, "spec", "selector")
 		before, after := 0, 0
-		for _, p := range pods.Items {
-			if !alive(p.Object) || !kobj.Matches(sel, p.GetLabels()) {
+		for _, p := range pods {
+			if !alive(p) || !kobj.Matches(sel, kobj.StringMap(p, "metadata", "labels")) {
 				continue
 			}
 			before++
-			if !gone[key(p.Object)] {
+			if !gone[key(p)] {
 				after++
 			}
 		}
 		if before > 0 && after == 0 {
-			w.b.Services = append(w.b.Services, Service{Namespace: ns, Name: s.GetName(), Before: before, After: 0})
+			w.b.Services = append(w.b.Services, Service{Namespace: ns, Name: kobj.Name(s), Before: before, After: 0})
 		}
 	}
 }
@@ -509,14 +735,10 @@ func (w *walker) servicesLosing(ns string, deleted []map[string]any) {
 func (w *walker) serviceDeleted(svc map[string]any) {
 	ns := kobj.Namespace(svc)
 	sel := kobj.StringMap(svc, "spec", "selector")
-	pods, err := w.c.Dynamic.Resource(podGVR).Namespace(ns).List(w.ctx, metav1.ListOptions{})
-	if err != nil {
-		w.note("could not list pods in %s", ns)
-		return
-	}
+	pods, _ := w.list(podGVR, ns)
 	n := 0
-	for _, p := range pods.Items {
-		if alive(p.Object) && kobj.Matches(sel, p.GetLabels()) {
+	for _, p := range pods {
+		if alive(p) && kobj.Matches(sel, kobj.StringMap(p, "metadata", "labels")) {
 			n++
 		}
 	}
@@ -553,22 +775,8 @@ func stringList(in []any) []string {
 	return out
 }
 
-// propagation reads propagationPolicy from the DeleteOptions body. Without
-// one (or one we cannot read) the API server's default for most kinds
-// applies: Background.
-func propagation(body []byte) string {
-	o, err := simulate.ParseDeleteOptions(body)
-	if err != nil {
-		return "Background"
-	}
-	if o.PropagationPolicy != nil && *o.PropagationPolicy != "" {
-		return string(*o.PropagationPolicy)
-	}
-	if o.OrphanDependents != nil && *o.OrphanDependents {
-		return "Orphan"
-	}
-	return "Background"
-}
+// propagation reads propagationPolicy from the DeleteOptions body.
+func propagation(body []byte) string { return deleteopts.PropagationPolicy(body) }
 
 // Propagation is exported for the rules and the prompt.
 func Propagation(body []byte) string { return propagation(body) }
