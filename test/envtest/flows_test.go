@@ -563,11 +563,13 @@ func TestChangedBetweenApprovalAndRetry(t *testing.T) {
 	a := e.next(t)
 	wait(t, ch)
 	e.answer(a, policy.Allow, "") // late yes
-	e.setup(t, "", "label", "configmap/c", "-n", ns, "touched=yes")
+	// Someone else changes the very field the patch changes: what the
+	// person approved (k: v0 → agent) is not what would happen now.
+	e.setup(t, "", "patch", "configmap/c", "-n", ns, "--type=merge", "-p", `{"data":{"k":"someone"}}`)
 	e.srv.SetHold(20 * time.Second)
 	ch = e.kubectlAsync("", args...)
 	a2 := e.next(t)
-	if !strings.Contains(a2.Repeat, "the object changed") {
+	if !strings.Contains(a2.Repeat, "what it does is not what they saw any more") {
 		t.Fatalf("repeat %q", a2.Repeat)
 	}
 	e.answer(a2, policy.Allow, "")
