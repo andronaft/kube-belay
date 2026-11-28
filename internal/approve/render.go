@@ -1,11 +1,14 @@
 package approve
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"strings"
 
 	"github.com/andronaft/kube-belay/internal/classify"
 	"github.com/andronaft/kube-belay/internal/consequence"
+	"github.com/andronaft/kube-belay/internal/textsafe"
 )
 
 var marks = map[consequence.Severity]string{
@@ -29,7 +32,10 @@ func Render(a *Ask, full bool) string {
 	b.WriteString(title + "\n")
 	fmt.Fprintf(&b, "%s  %s\n", strings.ToUpper(r.Action()), s(r.Target(), 120))
 	if a.Repeat != "" {
-		fmt.Fprintf(&b, "  Asked again: %s\n", a.Repeat)
+		fmt.Fprintf(&b, "  Asked again: %s\n", s(a.Repeat, 300))
+	}
+	if a.Detached() {
+		fmt.Fprintf(&b, "  The agent stopped waiting at %s. A yes now lets the identical request through once, within 15 minutes, if it still does the same.\n", a.DetachedAt.Format("15:04:05"))
 	}
 	switch r.Class {
 	case classify.Write:
@@ -37,7 +43,7 @@ func Render(a *Ask, full bool) string {
 	case classify.SensitiveRead:
 		fmt.Fprintf(&b, "  What follows: the values of %s go to the agent (and into its model's context).\n", s(r.Target(), 120))
 	case classify.Connect:
-		connectBody(&b, a)
+		connectBody(&b, a, full)
 	default:
 		fmt.Fprintf(&b, "  A %s request: %s %s\n", r.Class, r.Method, s(r.Path, 160))
 	}
@@ -59,19 +65,50 @@ func Render(a *Ask, full bool) string {
 // Keys is the key line for an ask.
 func Keys(a *Ask) string {
 	k := "[y] yes  [n] no  [m] no, with a note"
+	if NeedsTypedYes(a) {
+		k = "[y] then type yes  [n] no  [m] no, with a note"
+	}
 	if SimilarAllowed(a) {
-		k += "  [a] yes to similar for 10 min"
+		k += "  [a] yes to similar"
 	}
-	if a.Req.Class == classify.Write {
-		k += "  [d] full diff"
+	if a.Req.Class == classify.Write || a.Req.Class == classify.Connect {
+		k += "  [d] details"
 	}
-	return "  Approve? " + k
+	s := "  Approve? " + k
+	if SimilarAllowed(a) {
+		s += "\n  ([a] also lets through, for 10 minutes: " + SimilarScope(a) + ")"
+	}
+	return s
 }
 
 // SimilarAllowed reports whether "yes to similar" is offered: only for
-// writes without critical findings.
-func SimilarAllowed(a *Ask) bool {
-	return a.Req.Class == classify.Write && consequence.MaxSeverity(a.Findings).Rank() < consequence.Critical.Rank()
+// writes that are not deletes and have no finding at or above high.
+func SimilarAllowed(a *Ask) bool { return SimilarCovers(a.Req, a.Findings) }
+
+// SimilarScope says in words what [a] covers.
+func SimilarScope(a *Ask) string {
+	r := a.Req
+	where := "cluster-wide"
+	if r.Namespace != "" {
+		where = "in " + consequence.SafeText(r.Namespace, 63)
+	}
+	res := r.GroupResource()
+	if r.Subresource != "" {
+		res += "/" + r.Subresource
+	}
+	f := FindingSet(a.Findings)
+	if f == "" {
+		f = "no findings"
+	} else {
+		f = "findings " + f
+	}
+	return fmt.Sprintf("%s %s %s from %s with %s", r.Action(), consequence.SafeText(res, 80), where, consequence.SafeText(r.UserAgent, 40), f)
+}
+
+// NeedsTypedYes reports whether approving needs the word yes typed out, not
+// one key: every critical finding (H1 of the round-1 review).
+func NeedsTypedYes(a *Ask) bool {
+	return consequence.MaxSeverity(a.Findings).Rank() >= consequence.Critical.Rank()
 }
 
 func writeBody(b *strings.Builder, a *Ask, full bool) {
@@ -126,23 +163,74 @@ func writeBody(b *strings.Builder, a *Ask, full bool) {
 		}
 	}
 	if full && len(a.Req.Body) > 0 {
-		b.WriteString("  Request body (" + a.Req.ContentType + "):\n")
-		body := string(a.Req.Body)
-		if a.Req.GroupResource() == "secrets" {
-			body = "(hidden: it is a Secret)"
+		writeRequestBody(b, a.Req)
+	}
+}
+
+// writeRequestBody shows the whole request body (M4 of the round-1
+// review: [d] used to cut kubectl's one-line JSON at 200 characters). JSON
+// is indented; long lines are wrapped, never cut; Secret bodies are hidden.
+func writeRequestBody(b *strings.Builder, r *classify.Request) {
+	b.WriteString("  Request body (" + consequence.SafeText(r.ContentType, 80) + ", " + fmt.Sprint(len(r.Body)) + " bytes):\n")
+	body := string(r.Body)
+	if r.GroupResource() == "secrets" {
+		body = "(hidden: it is a Secret)"
+	} else if strings.Contains(r.ContentType, "json") || r.ContentType == "" {
+		var out bytes.Buffer
+		if json.Indent(&out, r.Body, "", "  ") == nil {
+			body = out.String()
 		}
-		for _, line := range strings.Split(body, "\n") {
-			b.WriteString("    " + consequence.SafeText(line, 200) + "\n")
+	}
+	for _, line := range strings.Split(strings.TrimRight(body, "\n"), "\n") {
+		for _, part := range wrap(textsafe.Visible(line), 110) {
+			b.WriteString("    " + part + "\n")
 		}
 	}
 }
 
-func connectBody(b *strings.Builder, a *Ask) {
+// wrap splits a line into pieces of at most n runes, at a space where it
+// can; continuations start with "↪ ".
+func wrap(s string, n int) []string {
+	r := []rune(s)
+	if len(r) <= n {
+		return []string{s}
+	}
+	var out []string
+	for len(r) > n {
+		cut := n
+		// Break after a space or a comma in the second half, so words and
+		// commands stay whole where they can.
+		for i := n - 1; i > n/2; i-- {
+			if r[i] == ' ' || r[i] == ',' || r[i] == ';' {
+				cut = i + 1
+				break
+			}
+		}
+		out = append(out, string(r[:cut]))
+		r = append([]rune("↪ "), r[cut:]...)
+	}
+	return append(out, string(r))
+}
+
+func connectBody(b *strings.Builder, a *Ask, full bool) {
 	r := a.Req
 	s := consequence.SafeText
 	switch r.Verb {
 	case "exec":
-		fmt.Fprintf(b, "  What follows: runs `%s` inside pod %s, with the pod's permissions and its service account token.\n", s(strings.Join(r.ExecCommand, " "), 200), s(r.Name, 100))
+		cmd := textsafe.Visible(strings.Join(r.ExecCommand, " "))
+		shown := cmd
+		if n := len([]rune(cmd)); n > 200 && !full {
+			shown = string([]rune(cmd)[:200]) + fmt.Sprintf("… (+%d chars, [d] shows every argument)", n-200)
+		}
+		fmt.Fprintf(b, "  What follows: runs `%s` inside pod %s, with the pod's permissions and its service account token.\n", shown, s(r.Name, 100))
+		if full {
+			b.WriteString("  The command, one argument per line:\n")
+			for i, arg := range r.ExecCommand {
+				for _, part := range wrap(fmt.Sprintf("[%d] %s", i, textsafe.Visible(arg)), 110) {
+					b.WriteString("    " + part + "\n")
+				}
+			}
+		}
 	case "attach":
 		fmt.Fprintf(b, "  What follows: attaches to the running process of pod %s (it can read its output and type into it).\n", s(r.Name, 100))
 	case "portforward":

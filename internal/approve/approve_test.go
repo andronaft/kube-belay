@@ -3,6 +3,7 @@ package approve
 import (
 	"context"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -94,12 +95,12 @@ func TestGrants(t *testing.T) {
 	g := NewGrants()
 	now := time.Now()
 	g.now = func() time.Time { return now }
-	g.AddOneShot(OneShot{AskID: "#1", Fingerprint: "fp", BeforeRV: "5", Existed: true})
+	g.AddOneShot(OneShot{AskID: "#1", Fingerprint: "fp", Reviewed: "5"})
 	if _, ok := g.TakeOneShot("other"); ok {
 		t.Fatal("wrong fingerprint matched")
 	}
 	o, ok := g.TakeOneShot("fp")
-	if !ok || o.BeforeRV != "5" {
+	if !ok || o.Reviewed != "5" {
 		t.Fatal("grant missing")
 	}
 	if _, ok := g.TakeOneShot("fp"); ok {
@@ -138,5 +139,79 @@ func TestRenderEscapesAgentText(t *testing.T) {
 	}
 	if strings.Contains(Keys(a), "[a]") {
 		t.Fatal("[a] shown with a critical finding")
+	}
+}
+
+// H5: "yes to similar" is never offered on a high or critical finding or a
+// delete, and its key includes the finding ids.
+func TestSimilarScope(t *testing.T) {
+	a := ask("#5")
+	a.Req = classify.Classify(httptest.NewRequest("PATCH", "/apis/apps/v1/namespaces/shop/deployments/web", nil), []byte("{}"))
+	a.Target = policy.Target{Context: "kind-dev"}
+	if !SimilarAllowed(a) || !strings.Contains(Keys(a), "patch apps/deployments in shop") {
+		t.Fatalf("plain patch: %v %s", SimilarAllowed(a), Keys(a))
+	}
+	a.Findings = []consequence.Finding{{ID: "KB114", Severity: consequence.High}}
+	if SimilarAllowed(a) {
+		t.Fatal("offered with a high finding")
+	}
+	info := []consequence.Finding{{ID: "KB116", Severity: consequence.Info}}
+	if SimilarKey(a.Target, a.Req, nil) == SimilarKey(a.Target, a.Req, info) {
+		t.Fatal("the finding set is not in the key")
+	}
+	del := ask("#6")
+	del.Req = classify.Classify(httptest.NewRequest("DELETE", "/api/v1/namespaces/shop/pods/p", nil), nil)
+	if SimilarAllowed(del) {
+		t.Fatal("offered for a delete")
+	}
+}
+
+// M6: a retry of a request that stopped waiting joins its ask.
+func TestReattach(t *testing.T) {
+	q := NewQueue()
+	a := NewAsk("#1")
+	a.Fingerprint = "fp"
+	q.Submit(a)
+	if _, ok := q.Reattach("fp"); ok {
+		t.Fatal("joined an ask whose request still waits")
+	}
+	q.Detach(a)
+	b, ok := q.Reattach("fp")
+	if !ok || b != a || a.Detached() {
+		t.Fatal("not joined")
+	}
+	if q.Len() != 1 {
+		t.Fatal("a second ask was queued")
+	}
+	go q.Answer(a, Verdict{Action: policy.Allow})
+	if v := <-a.Result(); v.Action != policy.Allow {
+		t.Fatal(v)
+	}
+}
+
+// M4: [d] shows the whole body and the whole exec command; the short view
+// says what it left out.
+func TestDetailsAreNotCut(t *testing.T) {
+	long := strings.Repeat("x", 300)
+	body := `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"c"},"data":{"script":"` + long + `; rm -rf /data"}}`
+	a := ask("#7")
+	a.Req = classify.Classify(httptest.NewRequest("POST", "/api/v1/namespaces/a/configmaps", strings.NewReader(body)), []byte(body))
+	a.Req.ContentType = "application/json"
+	unwrap := regexp.MustCompile(`\n\s*↪ `)
+	if out := Render(a, true); !strings.Contains(unwrap.ReplaceAllString(out, ""), "rm -rf /data") {
+		t.Fatalf("[d] cut the body:\n%s", out)
+	}
+	cmd := "/api/v1/namespaces/a/pods/p/exec?command=sh&command=-c&command=" + strings.Repeat("echo%20noise%3B", 30) + "rm%20-rf%20%2Fdata"
+	e := ask("#8")
+	e.Req = classify.Classify(httptest.NewRequest("POST", cmd, nil), nil)
+	short := Render(e, false)
+	if !strings.Contains(short, "[d] shows every argument") {
+		t.Fatalf("short exec view does not say it was cut:\n%s", short)
+	}
+	if out := Render(e, true); !strings.Contains(unwrap.ReplaceAllString(out, ""), "rm -rf /data") || !strings.Contains(out, "[2]") {
+		t.Fatalf("[d] cut the command:\n%s", out)
+	}
+	if !strings.Contains(Keys(e), "[d]") {
+		t.Fatal("[d] not offered for exec")
 	}
 }

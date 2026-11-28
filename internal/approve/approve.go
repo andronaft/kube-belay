@@ -9,6 +9,8 @@ package approve
 
 import (
 	"context"
+	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -33,6 +35,12 @@ type Ask struct {
 	// Repeat explains why this is asked again ("" the first time).
 	Repeat  string
 	Created time.Time
+	// Fingerprint identifies the identical request (see
+	// classify.Request.Fingerprint); a retry of a request that stopped
+	// waiting joins this ask instead of opening a second one.
+	Fingerprint string
+	// DetachedAt is when the request stopped waiting (zero while it waits).
+	DetachedAt time.Time
 
 	result   chan Verdict
 	mu       sync.Mutex
@@ -47,6 +55,9 @@ type Verdict struct {
 	// Similar asks for a grant that lets similar writes pass for a while.
 	Similar bool
 	At      time.Time
+	// By is who answered: "" for the person, "kube-belay" when serve was
+	// stopped with the ask open.
+	By string
 }
 
 // NewAsk prepares an ask.
@@ -170,18 +181,41 @@ func (q *Queue) Detach(a *Ask) (Verdict, bool) {
 		}
 	}
 	a.detached = true
+	a.DetachedAt = time.Now()
 	return Verdict{}, false
+}
+
+// Reattach finds an unanswered ask for the same request whose client
+// stopped waiting (the agent retried after the held answer), and lets the
+// retry wait on it: one ask on the screen, not one per retry (M6).
+func (q *Queue) Reattach(fingerprint string) (*Ask, bool) {
+	if fingerprint == "" {
+		return nil, false
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for _, a := range q.pending {
+		a.mu.Lock()
+		if a.Fingerprint == fingerprint && a.detached && a.answered == nil {
+			a.detached = false
+			a.DetachedAt = time.Time{}
+			a.mu.Unlock()
+			return a, true
+		}
+		a.mu.Unlock()
+	}
+	return nil, false
 }
 
 // ---- grants -------------------------------------------------------------------
 
 // OneShot lets one retry of an approved request through: the same
-// fingerprint (method, path, query, body) while the object is unchanged.
+// fingerprint (method, path, query, body), while what the dry run shows is
+// what the person saw (Reviewed, a digest of the changes and findings).
 type OneShot struct {
 	AskID       string
 	Fingerprint string
-	BeforeRV    string
-	Existed     bool
+	Reviewed    string
 	Expires     time.Time
 }
 
@@ -230,9 +264,32 @@ func (g *Grants) TakeOneShot(fp string) (OneShot, bool) {
 }
 
 // SimilarKey groups requests a "similar" grant covers: same context, verb,
-// resource, subresource, namespace and user agent.
-func SimilarKey(t policy.Target, r *classify.Request) string {
-	return t.Context + "\x00" + r.Verb + "\x00" + r.GroupResource() + "\x00" + r.Subresource + "\x00" + r.Namespace + "\x00" + r.UserAgent
+// resource, subresource, namespace and user agent, and the same set of
+// finding ids (H5 of the round-1 review: a grant given on a label patch
+// covered a scale to zero).
+func SimilarKey(t policy.Target, r *classify.Request, findings []consequence.Finding) string {
+	return t.Context + "\x00" + r.Verb + "\x00" + r.GroupResource() + "\x00" + r.Subresource + "\x00" + r.Namespace + "\x00" + r.UserAgent + "\x00" + FindingSet(findings)
+}
+
+// FindingSet is the sorted, comma-separated finding ids ("" for none).
+func FindingSet(fs []consequence.Finding) string {
+	seen := map[string]bool{}
+	var ids []string
+	for _, f := range fs {
+		if !seen[f.ID] {
+			seen[f.ID] = true
+			ids = append(ids, f.ID)
+		}
+	}
+	sort.Strings(ids)
+	return strings.Join(ids, ",")
+}
+
+// SimilarCovers reports whether a "similar" grant may cover a request at
+// all: a write, not a delete, with no finding at or above high.
+func SimilarCovers(r *classify.Request, findings []consequence.Finding) bool {
+	return r.Class == classify.Write && r.Verb != "delete" && r.Verb != "deletecollection" &&
+		consequence.MaxSeverity(findings).Rank() < consequence.High.Rank()
 }
 
 // AddSimilar stores a "similar" grant.
