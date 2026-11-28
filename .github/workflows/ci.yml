@@ -24,7 +24,11 @@ jobs:
       - name: envtest binaries (kube-apiserver, etcd, kubectl)
         run: echo "KUBEBUILDER_ASSETS=$(make -s envtest-assets)" >> "$GITHUB_ENV"
       - name: go test ./... (unit, fake API server, envtest)
-        run: go test -race -count=1 ./... 2>&1 | tee test.log
+        # set -o pipefail: without it the step took tee's exit status and
+        # stayed green when a test failed.
+        run: |
+          set -o pipefail
+          go test -race -count=1 ./... 2>&1 | tee test.log
       - name: test summary
         if: always()
         run: tail -n 40 test.log

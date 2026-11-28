@@ -12,15 +12,24 @@ mkdir -p "$STATE"
 chmod 700 "$STATE"
 READY="$STATE/ready"
 [ ! -e "$READY" ] || mv -f "$READY" "$READY.old"
+rm -f "$STATE/admin.kubeconfig" # left by make try before round 2
+# The admin credential never sits next to the agent's kubeconfig: it goes
+# to a private temporary folder, serve opens it as file descriptor 3, and
+# the file is deleted before serve starts. serve's command line shows
+# /dev/fd/3, not a path. An agent running as your OS user can still find
+# credentials (envtest's folder, the processes' memory): see docs/try.md.
+ADMIN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/kube-belay-try-admin.XXXXXX")"
+chmod 700 "$ADMIN_DIR"
+ADMIN_KC="$ADMIN_DIR/admin.kubeconfig"
 
 echo "make try: getting envtest's kube-apiserver, etcd and kubectl (downloaded once, about 100 MB) ..."
 ASSETS="$(make -s envtest-assets)"
 [ -x "$ASSETS/kube-apiserver" ] || { echo "make try: setup-envtest did not give a kube-apiserver (got: $ASSETS)"; exit 1; }
 
 echo "make try: starting a local API server and seeding namespace shop ..."
-KUBEBUILDER_ASSETS="$ASSETS" bin/envcluster -out "$STATE/admin.kubeconfig" -seed -ready "$READY" >"$STATE/envcluster.log" 2>&1 &
+KUBEBUILDER_ASSETS="$ASSETS" bin/envcluster -out "$ADMIN_KC" -seed -ready "$READY" >"$STATE/envcluster.log" 2>&1 &
 ENV_PID=$!
-cleanup() { kill "$ENV_PID" 2>/dev/null || true; wait "$ENV_PID" 2>/dev/null || true; }
+cleanup() { kill "$ENV_PID" 2>/dev/null || true; wait "$ENV_PID" 2>/dev/null || true; rm -rf "$ADMIN_DIR"; }
 trap cleanup EXIT
 for _ in $(seq 1 120); do
   [ -f "$READY" ] && break
@@ -53,4 +62,6 @@ cat <<MSG
 ------------------------------------------------------------------------------
 
 MSG
-bin/kube-belay serve --kubeconfig "$STATE/admin.kubeconfig" --policy builtin --kubeconfig-out "$AGENT_KC" --log-dir "$STATE/audit"
+exec 3<"$ADMIN_KC"
+rm -rf "$ADMIN_DIR"
+bin/kube-belay serve --kubeconfig /dev/fd/3 --policy builtin --kubeconfig-out "$AGENT_KC" --log-dir "$STATE/audit"

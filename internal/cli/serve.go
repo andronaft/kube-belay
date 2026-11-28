@@ -2,6 +2,8 @@ package cli
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -35,7 +37,7 @@ func Serve(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	kubeconfig := fs.String("kubeconfig", "", "kubeconfig with the real credentials (default: $KUBECONFIG or ~/.kube/config)")
 	kctx := fs.String("context", "", "kubeconfig context (default: the current one)")
-	policyPath := fs.String("policy", "", "policy file, or \"builtin\" for the built-in defaults (default: ./belay.yaml, then ~/.config/kube-belay/belay.yaml, then built-in defaults)")
+	policyPath := fs.String("policy", "", "policy file, or \"builtin\" for the built-in defaults (default: ~/.config/kube-belay/belay.yaml, else the built-in defaults; ./belay.yaml is used only when named here)")
 	observe := fs.Bool("observe", false, "OBSERVE MODE: block and hold nothing; still dry-run, explain and log every write, and print a summary and a suggested belay.yaml at the end. It protects nothing.")
 	port := fs.Int("port", 0, "port on 127.0.0.1 (default: a free one)")
 	wait := fs.Duration("wait", 0, "how long a request waits for you before the agent is told it is held (default: holdTimeout from the policy, 100s)")
@@ -127,17 +129,19 @@ func Serve(args []string, stdout, stderr io.Writer) int {
 	srv := proxy.New(up, sess, pol, q, logw, console)
 	srv.SetObserve(*observe)
 
-	// Say loudly which rules are in force and what they let through: a
-	// belay.yaml found in the current folder must not pass writes unseen.
+	// Say loudly which rules are in force and everything in them that is
+	// weaker than the built-in defaults: a policy file the agent wrote must
+	// not weaken kube-belay unseen (R2-H3 of the round-2 review).
 	var rules string
 	switch {
 	case ppath == "":
 		rules = "built-in defaults: reads pass; Secret reads, writes, exec and port-forward wait for you"
 	case *policyPath == "":
 		abs, _ := filepath.Abs(ppath)
-		rules = home(abs) + " (found in the current folder or ~/.config; --policy builtin uses the built-in defaults)"
+		rules = home(abs) + " (found in ~/.config; --policy builtin uses the built-in defaults)"
 	default:
-		rules = home(ppath)
+		abs, _ := filepath.Abs(ppath)
+		rules = home(abs)
 	}
 	safeOut := textsafe.NewWriter(stdout) // the banner shows names from the kubeconfig and the policy file
 	stdout = safeOut
@@ -149,12 +153,18 @@ func Serve(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "  cluster   %s (%s, Kubernetes %s)\n", up.Context, up.Server, version)
 	fmt.Fprintf(stdout, "  proxy     %s  (session %s)\n", proxyURL, sessionID)
 	fmt.Fprintf(stdout, "  rules     %s\n", rules)
+	if ppath != "" {
+		fmt.Fprintf(stdout, "            sha256 %s\n", pol.SHA256)
+	}
+	if policy.LocalIgnored(*policyPath) {
+		fmt.Fprintf(stdout, "            ./belay.yaml is here but NOT used: the agent can usually write in this folder. Use --policy ./belay.yaml to use it.\n")
+	}
 	through := pol.LetsThrough(policy.Target{Context: up.Context, Cluster: up.Server.String()})
 	if len(through) == 0 {
 		fmt.Fprintf(stdout, "            nothing that changes the cluster passes without you\n")
 	}
 	for _, t := range through {
-		fmt.Fprintf(stdout, "            PASSES WITHOUT ASKING: %s\n", t)
+		fmt.Fprintf(stdout, "            WEAKER THAN THE BUILT-IN DEFAULTS: %s\n", t)
 	}
 	fmt.Fprintf(stdout, "  wait      a held request waits %s, then the agent is told to wait for you\n", pol.HoldTimeout.Duration)
 	fmt.Fprintf(stdout, "  log       %s\n", home(dir))
@@ -186,6 +196,10 @@ func Serve(args []string, stdout, stderr io.Writer) int {
 	errc := make(chan error, 2)
 	go func() { errc <- hs.ServeTLS(ln, "", "") }()
 	go func() { errc <- front.Run(ctx, q) }()
+	go srv.WatchOutOfBand(ctx)
+	if ppath != "" {
+		go watchPolicy(ctx, ppath, pol.SHA256, console, logw)
+	}
 
 	code := 0
 	select {
@@ -223,6 +237,39 @@ func Serve(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "\nkube-belay stopped. The agent's kubeconfig now points at a closed port: its requests fail with \"connection refused\" until you start serve again (the kubeconfig path stays the same, so the agent needs no restart).\nLast log hash: %s\n(later, `kube-belay log verify --expect %s` shows whether anything was cut from the end of this session's log)\n", logw.LastHash(), logw.LastHash())
 	_ = safeOut.Flush()
 	return code
+}
+
+// watchPolicy reads the policy file every few seconds. A change is printed
+// loudly and logged, never loaded: the rules in force stay the ones the
+// banner showed, and a file the agent rewrote does not take effect when
+// serve is restarted without the person seeing the new banner.
+func watchPolicy(ctx context.Context, path, sum string, c *approve.Console, logw *audit.Writer) {
+	t := time.NewTicker(3 * time.Second)
+	defer t.Stop()
+	last := sum
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		now := "deleted"
+		if b, err := os.ReadFile(path); err == nil {
+			h := sha256.Sum256(b)
+			now = hex.EncodeToString(h[:])
+		}
+		if now == last {
+			continue
+		}
+		last = now
+		msg := fmt.Sprintf("the policy file %s CHANGED while kube-belay runs (sha256 now %s; it was %s at start). kube-belay did NOT load it: the rules shown at start stay in force. If you did not change it, the agent may have; check it before you restart serve.", home(path), now, sum)
+		if now == sum {
+			msg = fmt.Sprintf("the policy file %s is back to what it was at start (sha256 %s).", home(path), sum)
+		}
+		c.Bell()
+		c.Now("%s  !!!    %s", time.Now().Format("15:04:05"), msg)
+		_ = logw.Log(audit.Event{Event: "policy_changed", Path: path, Note: msg})
+	}
 }
 
 func serverVersion(up *upstream.Upstream) (string, error) {

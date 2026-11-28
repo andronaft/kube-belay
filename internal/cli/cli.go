@@ -38,15 +38,19 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprint(stderr, usage)
 		return 2
 	}
-	// Everything but serve prints text from the log, the policy file or
-	// the environment; it goes through a sanitising writer so control
+	// Every command prints text from the log, the policy file or the
+	// environment; it goes through a sanitising writer so control
 	// characters in it cannot drive the terminal (M3 of the round-1
-	// review). serve sanitises in its console, which also draws the prompt.
+	// review). serve's stdout is its console, which sanitises everything
+	// and also draws the prompt; its stderr (YAML errors quote the policy
+	// file) is wrapped like the others (R2-L1 of the round-2 review).
+	se := textsafe.NewWriter(stderr)
+	defer se.Flush()
+	stderr = se
 	if args[0] != "serve" {
-		so, se := textsafe.NewWriter(stdout), textsafe.NewWriter(stderr)
+		so := textsafe.NewWriter(stdout)
 		defer so.Flush()
-		defer se.Flush()
-		stdout, stderr = so, se
+		stdout = so
 	}
 	switch args[0] {
 	case "--version", "-v", "version":

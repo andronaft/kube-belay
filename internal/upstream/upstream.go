@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
+	"strings"
 
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/dynamic"
@@ -34,13 +36,28 @@ type Upstream struct {
 // Load reads a kubeconfig the way kubectl does: the explicit path, else
 // $KUBECONFIG, else ~/.kube/config; the explicit context, else the
 // current one.
+//
+// A path under /dev/fd/ (make try passes the admin kubeconfig as an open
+// file descriptor of a file it already deleted, so neither serve's command
+// line nor the disk shows it) is read exactly once.
 func Load(kubeconfig, context string) (*Upstream, error) {
 	rules := clientcmd.NewDefaultClientConfigLoadingRules()
 	if kubeconfig != "" {
 		rules.ExplicitPath = kubeconfig
 	}
 	overrides := &clientcmd.ConfigOverrides{CurrentContext: context}
-	cc := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(rules, overrides)
+	var cc clientcmd.ClientConfig = clientcmd.NewNonInteractiveDeferredLoadingClientConfig(rules, overrides)
+	if strings.HasPrefix(kubeconfig, "/dev/fd/") {
+		b, err := os.ReadFile(kubeconfig)
+		if err != nil {
+			return nil, fmt.Errorf("reading kubeconfig: %w", err)
+		}
+		c, err := clientcmd.Load(b)
+		if err != nil {
+			return nil, fmt.Errorf("reading kubeconfig: %w", err)
+		}
+		cc = clientcmd.NewNonInteractiveClientConfig(*c, context, overrides, nil)
+	}
 	raw, err := cc.RawConfig()
 	if err != nil {
 		return nil, fmt.Errorf("reading kubeconfig: %w", err)

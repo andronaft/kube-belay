@@ -5,9 +5,13 @@
 //
 //	go run ./test/envcluster -seed
 //
-// The admin kubeconfig goes to kube-belay's state directory, not to the
-// current folder: an agent started in the checkout must not find an admin
-// credential next to it.
+// The admin kubeconfig goes to kube-belay's state directory by default
+// (make try passes -out with a private temporary file and deletes it once
+// serve has opened it). envtest's own admin files in its temporary folder
+// (an admin *.kubecfg and the service-account signing key) are deleted
+// once the API server runs. None of this stops an agent that runs as the
+// same OS user: envcluster and serve keep the credential in memory, and
+// the same user can read a process's memory.
 package main
 
 import (
@@ -81,13 +85,33 @@ current-context: envtest
 			os.Exit(1)
 		}
 	}
-	fmt.Printf("envtest API server at %s\nadmin kubeconfig: %s\nkubectl: %s\nCtrl-C stops it.\n", cfg.Host, *out, filepath.Join(assets, "kubectl"))
+	removed := removeAdminFiles(te.ControlPlane.APIServer.CertDir)
+	fmt.Printf("envtest API server at %s\nadmin kubeconfig: %s\nkubectl: %s\nremoved envtest's own admin files: %v\nCtrl-C stops it.\n", cfg.Host, *out, filepath.Join(assets, "kubectl"), removed)
 	if *ready != "" {
 		_ = os.WriteFile(*ready, []byte(filepath.Join(assets, "kubectl")+"\n"), 0o600)
 	}
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	<-sig
+}
+
+// removeAdminFiles deletes the admin credentials envtest leaves in its
+// temporary folder once the API server has read them: the *.kubecfg it
+// writes for kubectl and the service-account signing key (with it anyone
+// can mint a token for any service account). The API server reads the key
+// once at start; the serving certificate and the client CA (public) stay.
+func removeAdminFiles(dir string) []string {
+	if dir == "" {
+		return nil
+	}
+	var out []string
+	m, _ := filepath.Glob(filepath.Join(dir, "*.kubecfg"))
+	for _, f := range append(m, filepath.Join(dir, "sa-signer.key")) {
+		if os.Remove(f) == nil {
+			out = append(out, filepath.Base(f))
+		}
+	}
+	return out
 }
 
 // seedShop creates what a controller-free API server cannot make by

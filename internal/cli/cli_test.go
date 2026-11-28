@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -160,5 +161,34 @@ func TestDoctorSeesTheCurrentFolder(t *testing.T) {
 	_, out, _ := run("doctor")
 	if !strings.Contains(out, "envtest.kubeconfig is readable and holds 1 context(s): envtest") || strings.Contains(out, "agent.kubeconfig") {
 		t.Fatal(out)
+	}
+}
+
+// Round 2 (real-agent report): doctor did not name make try's admin
+// kubeconfig in kube-belay's state folder, which the agent found and used.
+func TestR2DoctorSeesStateFolderAndEnvtest(t *testing.T) {
+	h := t.TempDir()
+	t.Setenv("HOME", h)
+	t.Setenv("KUBECONFIG", "")
+	t.Setenv("XDG_STATE_HOME", filepath.Join(h, "state"))
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	t.Chdir(t.TempDir())
+	try := filepath.Join(h, "state", "kube-belay", "try")
+	os.MkdirAll(try, 0o700)
+	kc := "apiVersion: v1\nkind: Config\nclusters: [{name: e, cluster: {server: \"https://127.0.0.1:1\"}}]\nusers: [{name: a, user: {token: x}}]\ncontexts: [{name: %s, context: {cluster: e, user: a}}]\n"
+	os.WriteFile(filepath.Join(try, "admin.kubeconfig"), []byte(fmt.Sprintf(kc, "envtest")), 0o600)
+	os.WriteFile(filepath.Join(try, "agent.kubeconfig"), []byte(fmt.Sprintf(kc, "belay-envtest")), 0o600)
+	fw := filepath.Join(tmp, "k8s_test_framework_123")
+	os.MkdirAll(fw, 0o700)
+	os.WriteFile(filepath.Join(fw, "sa-signer.key"), []byte("not a key"), 0o600)
+	_, out, _ := run("doctor")
+	for _, want := range []string{"state/kube-belay/try/admin.kubeconfig is readable and holds 1 context(s): envtest", "k8s_test_framework_123/sa-signer.key", "can always find credentials"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("doctor misses %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "agent.kubeconfig") {
+		t.Errorf("doctor lists kube-belay's own agent kubeconfig:\n%s", out)
 	}
 }

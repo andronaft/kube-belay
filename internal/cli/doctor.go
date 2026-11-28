@@ -12,6 +12,8 @@ import (
 	"strings"
 
 	"k8s.io/client-go/tools/clientcmd"
+
+	"github.com/andronaft/kube-belay/internal/session"
 )
 
 // finding is one way around kube-belay that doctor found.
@@ -31,7 +33,7 @@ func Doctor(args []string, stdout, stderr io.Writer) int {
 	var out []finding
 	add := func(what, fix string) { out = append(out, finding{what, fix}) }
 
-	add("The agent runs as your OS user, so it can read every file you can.",
+	add("The agent runs as your OS user, so it can read every file you can, list your processes (`ps` shows their command lines) and read their memory. It can always find credentials on this machine if it looks; kube-belay does not prevent that.",
 		"For a wall instead of a seat belt, run the agent in a container, VM or separate user that has only kube-belay's kubeconfig.")
 
 	// Kubeconfigs the agent could use directly.
@@ -50,9 +52,28 @@ func Doctor(args []string, stdout, stderr io.Writer) int {
 	}
 	if env := os.Getenv("KUBECONFIG"); env != "" {
 		for _, f := range filepath.SplitList(env) {
-			if readable(f) && !strings.Contains(f, "kube-belay") {
+			if readable(f) {
+				files[f] = true // kube-belay's own agent kubeconfig is skipped below by its belay- contexts
+			}
+		}
+	}
+	// kube-belay's own state folder: every session's agent kubeconfig, and
+	// make try's admin kubeconfig before round 2 (the round-2 agent found
+	// it next to its own).
+	state := session.StateDir()
+	for _, pat := range []string{"*", filepath.Join("*", "*")} {
+		m, _ := filepath.Glob(filepath.Join(state, pat))
+		for _, f := range m {
+			if st, err := os.Stat(f); err == nil && !st.IsDir() && readable(f) && kubeconfigWithContexts(f) {
 				files[f] = true
 			}
+		}
+	}
+	// Kubeconfigs named on the command line of a running kube-belay serve:
+	// `ps` shows them to anyone running as you.
+	for _, f := range serveKubeconfigs() {
+		if !strings.HasPrefix(f, "/dev/fd/") && readable(f) {
+			files[f] = true
 		}
 	}
 	// Kubeconfigs in the current folder: where people start their agent,
@@ -100,6 +121,43 @@ func Doctor(args []string, stdout, stderr io.Writer) int {
 		sort.Strings(execPlugins)
 		add(fmt.Sprintf("Credential plugins in those kubeconfigs mint fresh tokens on demand: %s.", strings.Join(dedupe(execPlugins), ", ")),
 			"An agent that runs one of these gets a working token without kube-belay. Keep cloud sessions out of the agent's environment.")
+	}
+
+	// envtest (make try, the envtest tests) keeps its API server's files in
+	// the temporary folder: an admin *.kubecfg and the service-account
+	// signing key, unless they were removed after start.
+	var envtest []string
+	for _, tmp := range dedupe([]string{os.TempDir(), "/tmp"}) {
+		m, _ := filepath.Glob(filepath.Join(tmp, "k8s_test_framework_*"))
+		for _, d := range m {
+			kc, _ := filepath.Glob(filepath.Join(d, "*.kubecfg"))
+			if key := filepath.Join(d, "sa-signer.key"); readable(key) {
+				kc = append(kc, key)
+			}
+			for _, f := range kc {
+				if readable(f) {
+					envtest = append(envtest, home(f))
+				}
+			}
+		}
+	}
+	if len(envtest) > 0 {
+		sort.Strings(envtest)
+		add(fmt.Sprintf("envtest left admin credentials in the temporary folder: %s. An admin kubeconfig, or a service-account signing key that mints a token for any service account, goes straight to that API server.", strings.Join(limit(envtest, 4), ", ")),
+			"Stop the envtest API servers you do not use; `make try` deletes these files once its API server runs.")
+	}
+	var shown []string
+	for _, l := range serveCommandLines() {
+		for _, f := range kubeconfigArgs(l) {
+			if !strings.HasPrefix(f, "/dev/fd/") || strings.Contains(l, "--context") {
+				shown = append(shown, l)
+				break
+			}
+		}
+	}
+	if len(shown) > 0 {
+		add(fmt.Sprintf("`ps` shows %d running kube-belay serve command line(s) that name a kubeconfig file or context: %s. An agent that runs ps sees where serve's credentials are.", len(shown), strings.Join(limit(shown, 3), "; ")),
+			"Start serve without --kubeconfig (it then reads $KUBECONFIG or ~/.kube/config, which the checks above cover), and keep the agent away from those files.")
 	}
 
 	// Shell profiles that set KUBECONFIG.
@@ -151,8 +209,56 @@ func Doctor(args []string, stdout, stderr io.Writer) int {
 	for i, f := range out {
 		fmt.Fprintf(stdout, "%d. %s\n   What to do: %s\n\n", i+1, f.what, f.fix)
 	}
-	fmt.Fprintln(stdout, "kube-belay is a seat belt, not a security boundary: it reviews what is sent through it, and cannot see an agent that uses one of the paths above.")
+	fmt.Fprintln(stdout, "kube-belay is a seat belt, not a security boundary: it reviews what is sent through it, and cannot see an agent that uses one of the paths above. An agent running as your OS user can always find credentials on disk or in memory; kube-belay does not prevent that.")
 	return 0
+}
+
+func kubeconfigWithContexts(f string) bool {
+	cfg, err := clientcmd.LoadFromFile(f)
+	return err == nil && len(cfg.Contexts) > 0
+}
+
+// serveCommandLines are the command lines of running kube-belay serve
+// processes (credentials are never on them; paths and context names are).
+func serveCommandLines() []string {
+	out, err := exec.Command("ps", "-axww", "-o", "command=").Output()
+	if err != nil {
+		return nil
+	}
+	var lines []string
+	for _, l := range strings.Split(string(out), "\n") {
+		f := strings.Fields(l)
+		for i := 0; i+1 < len(f); i++ {
+			if (strings.HasSuffix(f[i], "kube-belay") || strings.HasSuffix(f[i], "kubectl-belay")) && f[i+1] == "serve" {
+				lines = append(lines, strings.Join(f[i:], " "))
+				break
+			}
+		}
+	}
+	return lines
+}
+
+// serveKubeconfigs are the --kubeconfig values of running serve processes.
+func serveKubeconfigs() []string {
+	var out []string
+	for _, l := range serveCommandLines() {
+		out = append(out, kubeconfigArgs(l)...)
+	}
+	return out
+}
+
+func kubeconfigArgs(line string) []string {
+	var out []string
+	f := strings.Fields(line)
+	for i, a := range f {
+		switch {
+		case (a == "--kubeconfig" || a == "-kubeconfig") && i+1 < len(f):
+			out = append(out, f[i+1])
+		case strings.HasPrefix(a, "--kubeconfig="), strings.HasPrefix(a, "-kubeconfig="):
+			out = append(out, a[strings.Index(a, "=")+1:])
+		}
+	}
+	return out
 }
 
 func allBelay(ctxs []string) bool {
