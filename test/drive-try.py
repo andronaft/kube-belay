@@ -130,8 +130,9 @@ except OSError:
     pass
 
 serve = text()
+serve = re.sub(r"\x1b\][^\x07\x1b]*(\x07|\x1b\\)", "", serve)  # terminal queries (OSC)
 serve = re.sub(r"\r\x1b\[K", "", serve).replace("\r\n", "\n").replace("\r", "").replace("\x07", "")
-serve = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", serve)
+serve = re.sub(r"\x1b\[[0-9;?>]*[A-Za-z]", "", serve)
 agentout = "\n".join(log)
 
 

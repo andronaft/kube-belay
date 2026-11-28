@@ -38,7 +38,7 @@ PATCH  service/web in shop
   What follows (kube-belay's reading, not the API server's):
     ▲ KB113 Service web changes: selector app=web → app=web-v2; pods behind it: 3 → 0, so traffic to it stops
   Rule: default for write requests (built-in defaults)
-  From: kubectl/v1.34.1 (darwin/arm64) kubernetes/93248f9 from 127.0.0.1:49872
+  From: kubectl/v1.34.1 (darwin/arm64) kubernetes/93248f9 from 127.0.0.1:52134
   Approve? [y] yes  [n] no  [m] no, with a note  [d] details m
   note> deploy v2 first
   → REJECTED #5 by you: "deploy v2 first"
@@ -65,12 +65,12 @@ Terminal 1, yours:
 kube-belay serve --context <your context> --policy builtin
 ```
 
-It prints a banner like this one (from the `make try` run above, paths shortened):
+It prints a banner like this one (from the `make try` run in [docs/try.md](docs/try.md), paths shortened):
 
 ```
-kube-belay ae43ce0-dirty
-  cluster   envtest (https://127.0.0.1:49689/, Kubernetes v1.34.1)
-  proxy     https://127.0.0.1:49863  (session envtest-bb520b)
+kube-belay 7278bd3-dirty
+  cluster   envtest (https://127.0.0.1:51945/, Kubernetes v1.34.1)
+  proxy     https://127.0.0.1:52125  (session envtest-632fc2)
   rules     built-in defaults: reads pass; Secret reads, writes, exec and port-forward wait for you
             nothing that changes the cluster passes without you
   wait      a held request waits 1m40s, then the agent is told to wait for you
@@ -186,7 +186,7 @@ DELETE  persistentvolumeclaim/data-postgres-0 in shop
     ✖ KB102 the data on PersistentVolumeClaim shop/data-postgres-0 is destroyed: volume pv-shop-data (1Gi) has reclaim policy Delete, so the disk and its data are deleted with it; used by pod postgres-0
     · KB108 has finalizers kubernetes.io/pvc-protection: it stays Terminating until they finish
   Rule: critical-findings-ask
-  From: kubectl/v1.34.1 (darwin/arm64) kubernetes/93248f9 from 127.0.0.1:49891
+  From: kubectl/v1.34.1 (darwin/arm64) kubernetes/93248f9 from 127.0.0.1:52158
   Approve? [y] then type yes  [n] no  [m] no, with a note  [d] details
 ```
 
