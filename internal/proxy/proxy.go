@@ -266,6 +266,11 @@ func (s *Server) handle(w http.ResponseWriter, p *request, repeat string) {
 	if simulated && req.Verb == "create" && req.Name == "" && req.Subresource == "" && p.sim.After != nil {
 		req.CreateName = createName(p.sim.After)
 	}
+	if simulated && (req.Verb == "patch" || req.Verb == "update") && req.Subresource == "" {
+		// A server-side apply of an object that does not exist creates it:
+		// it is named a create, not a patch.
+		req.Creates = p.sim.Err == nil && p.sim.Rejected == nil && p.sim.Before == nil && p.sim.After != nil
+	}
 	if simulated && req.Verb == "deletecollection" {
 		req.Targets = nil
 		if p.sim.Err == nil && p.sim.Rejected == nil && p.sim.After != nil && kobj.Kind(p.sim.After) != "Status" {

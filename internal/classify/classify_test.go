@@ -200,3 +200,22 @@ func TestEvictionAction(t *testing.T) {
 		}
 	}
 }
+
+// Wave 1: a server-side apply that creates the object was labelled PATCH
+// above "What changes: a new object is created".
+func TestCreatingPatchAction(t *testing.T) {
+	r := Classify(httptest.NewRequest("PATCH", "/api/v1/namespaces/shop/configmaps/cfg", nil), []byte("{}"))
+	r.ContentType = "application/apply-patch+yaml"
+	if r.Action() != "patch" {
+		t.Fatalf("an SSA patch of an existing object: %q", r.Action())
+	}
+	r.Creates = true
+	if r.Action() != "create (server-side apply)" {
+		t.Errorf("an SSA create: %q", r.Action())
+	}
+	u := Classify(httptest.NewRequest("PUT", "/api/v1/namespaces/shop/configmaps/cfg", nil), []byte("{}"))
+	u.Creates = true
+	if u.Action() != "create (replace)" {
+		t.Errorf("a PUT that creates: %q", u.Action())
+	}
+}

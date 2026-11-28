@@ -56,6 +56,10 @@ type Request struct {
 	// server's dry-run answer; set by the proxy), so prompts, logs and
 	// `names:` rules can name it.
 	CreateName string
+	// Creates is set by the proxy when the dry run of an update or patch
+	// makes a new object (a server-side apply of an object that does not
+	// exist yet), so it is named a create.
+	Creates bool
 	// Targets are the names of the objects a deletecollection would delete
 	// (from the API server's dry-run answer; set by the proxy). nil means
 	// unknown; an empty, non-nil list means none.
@@ -123,10 +127,19 @@ func (r *Request) Action() string {
 		}
 		return "create"
 	case "update":
+		if r.Creates {
+			return "create (replace)"
+		}
 		return "replace"
 	case "patch":
 		if r.Subresource == "scale" {
 			return "scale"
+		}
+		if r.Creates {
+			if strings.HasPrefix(r.ContentType, "application/apply-patch") {
+				return "create (server-side apply)"
+			}
+			return "create (patch)"
 		}
 		return "patch"
 	case "deletecollection":
