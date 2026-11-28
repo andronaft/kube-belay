@@ -3,7 +3,9 @@
 ```bash
 make test          # unit tests and the proxy against a fake API server
 make e2e-envtest   # a real kube-apiserver, etcd and kubectl, no Docker
-make e2e-kind      # the scripted demo on kind, with checks (Docker)
+make e2e-kind      # the scripted demo on kind, then the said-vs-did scenarios (Docker)
+make e2e-scenarios # those scenarios on envtest (the halves that need controllers are skipped)
+make check-links   # every relative link and #anchor in the .md files resolves
 ```
 
 `make envcluster` starts the local API server of `make try` on its own. `make demo` runs the scripted demo on kind:
