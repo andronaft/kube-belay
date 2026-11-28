@@ -103,6 +103,8 @@ Round 3 added:
 
 None of these round-3 texts has been run with a real agent yet.
 
+The texts themselves, word for word, are in [agent-messages.md](agent-messages.md).
+
 ## 5. The real fix
 
 A separate OS user, a container or a VM for the agent, holding only kube-belay's kubeconfig. `kube-belay run -- <agent>`

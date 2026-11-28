@@ -1,0 +1,20 @@
+# kube-belay documentation
+
+Start with the [README](../README.md). Then, by question:
+
+| Question | Page |
+|---|---|
+| How do I try it, run it on my cluster, or watch first (observe mode)? | [getting-started.md](getting-started.md) |
+| What does the prompt show, and what do the keys do? | [prompts.md](prompts.md) |
+| What exactly happens to a request (credentials, approval, hold, no-ops, `[r]`/`[a]`, Secrets, Helm)? | [how-it-works.md](how-it-works.md) |
+| What does the agent read back? | [agent-messages.md](agent-messages.md) |
+| How do I wire Claude Code, Cursor or Codex to it? | [agents.md](agents.md) |
+| How do I write `belay.yaml`, and which consequence rules exist? | [rules.md](rules.md) |
+| What is logged, and how do I verify the log? | [log.md](log.md) |
+| What is it not, and how do I close the easy bypasses? | [bypasses.md](bypasses.md), [threat-model.md](threat-model.md) |
+| What is tested, and what is not? | [status.md](status.md), [tested.md](tested.md) |
+| A real `make try` run, unedited | [try.md](try.md) |
+| The design | [design.md](design.md) |
+| What the review rounds changed | [history.md](history.md), [CHANGELOG.md](../CHANGELOG.md) |
+| Building and testing kube-belay | [development.md](development.md) |
+| Other tools in this space | [related-work.md](related-work.md) |
