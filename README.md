@@ -149,7 +149,7 @@ volume) go does not name it. A dry run shows what the API server would store, no
 
 By the same author: [k8s-guardian](https://github.com/andronaft/k8s-guardian) explains manifests in CI;
 kube-belay explains the exact write an agent sends to a live cluster. Other tools: [docs/related-work.md](docs/related-work.md).
-All documentation: [docs/](docs/README.md).
+First questions (why not read-only, a sandbox, `kubectl diff`): [docs/faq.md](docs/faq.md). All documentation: [docs/](docs/README.md).
 
 *A belayer is the climbing partner who holds the rope and catches you when you fall.*
 

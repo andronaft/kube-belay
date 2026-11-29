@@ -4,6 +4,7 @@ Start with the [README](../README.md). Then, by question:
 
 | Question | Page |
 |---|---|
+| Why not read-only access, a sandbox, `kubectl diff` or another guard? | [faq.md](faq.md) |
 | How do I try it, run it on my cluster, or watch first (observe mode)? | [getting-started.md](getting-started.md) |
 | What would this kubectl or helm command do to my cluster, without changing it? | [preview.md](preview.md) |
 | What does the prompt show, and what do the keys do? | [prompts.md](prompts.md) |
