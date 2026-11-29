@@ -19,7 +19,8 @@ every write is dry-run on the API server, explained, and waits for your yes.
 
 Usage:
   kube-belay serve [flags]          start the proxy; approve requests in this terminal
-  kube-belay preview -- kubectl|helm …   show what a command would do to your cluster; changes nothing
+  kube-belay preview -- <kubectl or helm command>
+                                    show what the command would do to your cluster; changes nothing
   kube-belay log [flags]            show the log of requests and decisions
   kube-belay log verify [files]     check the log's hash chain
   kube-belay policy check [file]    validate belay.yaml (--print-default shows the built-in rules)
