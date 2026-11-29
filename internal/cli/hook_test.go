@@ -30,6 +30,11 @@ import (
 var fakeBinary string
 
 func TestMain(m *testing.M) {
+	// The hook names this program (the test binary here) as the client's
+	// credential plugin and as the supervisor of yours.
+	if len(os.Args) > 2 && os.Args[1] == "hook" && (os.Args[2] == "token" || os.Args[2] == "exec-plugin") {
+		os.Exit(Main(os.Args[1:], os.Stdout, os.Stderr))
+	}
 	dir, err := os.MkdirTemp("", "kube-belay-fakeclient-")
 	if err != nil {
 		panic(err)
@@ -358,16 +363,16 @@ func TestHookMetacharactersRunNothing(t *testing.T) {
 func TestHookRefusesWithoutRunning(t *testing.T) {
 	_, marker := fakeClients(t)
 	for cmd, want := range map[string]string{
-		"kubectl foo delete":                                                      "preview does not run kubectl foo",
-		"kubectl exec web -- ls":                                                  "preview does not run kubectl exec",
-		"kubectl edit deploy web":                                                 "preview does not run kubectl edit",
+		"kubectl foo delete":                                                      "preview does not run kubectl “foo”",
+		"kubectl exec web -- ls":                                                  "preview does not run kubectl “exec”",
+		"kubectl edit deploy web":                                                 "preview does not run kubectl “edit”",
 		"kubectl delete ns shop --kubeconfig /tmp/agent.yaml":                     "--kubeconfig is not allowed",
 		"kubectl delete ns shop -s https://10.0.0.1":                              "-s is not allowed",
 		"kubectl delete ns shop --as system:admin":                                "--as is not allowed",
 		"kubectl delete ns shop --token abc":                                      "--token is not allowed",
 		"helm upgrade web ./chart --post-renderer ./x":                            "--post-renderer is not allowed",
 		"helm upgrade web ./chart --kube-apiserver https://x":                     "--kube-apiserver is not allowed",
-		"helm diff upgrade web ./chart":                                           "preview does not run helm diff",
+		"helm diff upgrade web ./chart":                                           "preview does not run helm “diff”",
 		"kubectl apply -f https://example.com/x.yaml":                             "names a URL",
 		"helm install web oci://registry.example.com/charts/web":                  "rendering a chart",
 		"helm install web web --repo example.com/charts":                          "rendering a chart",
@@ -406,8 +411,8 @@ func TestHookRefusesWithoutRunning(t *testing.T) {
 		"kubectl -n apply proxy --www=/":                                    "must be a plain name",
 		"kubectl -n x --helm-command apply kustomize kz":                    "may come before the subcommand",
 		"helm -n x --keyring install dependency update ch":                  "may come before the subcommand",
-		"kubectl create zzz":                                                "does not run kubectl create zzz",
-		"kubectl apply edit-last-applied deploy/web":                        "does not run kubectl apply edit-last-applied",
+		"kubectl create zzz":                                                "does not run kubectl create “zzz”",
+		"kubectl apply edit-last-applied deploy/web":                        "does not run kubectl apply “edit-last-applied”",
 		"kubectl create -f x.yaml --edit":                                   "starts your editor",
 		"kubectl apply -f x.yaml --frobnicate":                              "not a flag kube-belay knows",
 		// Review round 1, F1: each of these ran another subcommand than the
@@ -627,7 +632,7 @@ func TestHookTimeoutAndErrorsAsk(t *testing.T) {
 		t.Errorf("bad report: %q %s", d.decision, d.reason)
 	}
 	hookRunPreview = func(context.Context, previewRun) ([]byte, string, int) { panic("boom\x1b") }
-	if d := hookDecideSafe(strings.NewReader(in), time.Second); d.decision != "ask" || !strings.Contains(d.reason, `boom\x1b`) || !strings.Contains(d.reason, "failed inside") {
+	if d := hookDecideSafe(strings.NewReader(in), time.Second); d.decision != "ask" || !strings.Contains(d.reason, `boom\u{001B}`) || !strings.Contains(d.reason, "failed inside") {
 		t.Errorf("panic: %q %s", d.decision, d.reason)
 	}
 	for _, bad := range []string{"", "{}", `{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{}}`, strings.Repeat("x", hookMaxInput+10)} {
@@ -845,7 +850,7 @@ func TestHookFilesAndVersion(t *testing.T) {
 	// Another client version: not previewed, and said with the path.
 	hookClientVersion = func(string, string, string) (string, error) { return "v1.21.4", nil }
 	d := decideCmd(t, cwd, "kubectl apply -f ok.yaml")
-	if d.ran || !strings.Contains(d.reason, "this build knows kubectl 1.34 and Helm 4.3, yours is kubectl v1.21.4") {
+	if d.ran || !strings.Contains(d.reason, "this build knows kubectl 1.34 and Helm 4.3, yours is kubectl “v1.21.4”") {
 		t.Errorf("version: %s", d.reason)
 	}
 	hookClientVersion = func(string, string, string) (string, error) { return "", fmt.Errorf("boom") }
@@ -897,7 +902,9 @@ func TestHookFilesRound3(t *testing.T) {
 	t.Setenv("HOME", home)
 	must(os.WriteFile(filepath.Join(home, "x.yaml"), []byte("kind: x\n"), 0o644))
 	for _, dir := range []string{home, filepath.Dir(home), "/"} {
-		if d := decideCmd(t, dir, "kubectl apply -f x.yaml"); d.ran || !strings.Contains(d.reason, "is / or your home folder or above it") {
+		// Refused as -f from the home folder, or earlier, because HOME or
+		// the kubeconfig is then inside the command's folder.
+		if d := decideCmd(t, dir, "kubectl apply -f x.yaml"); d.ran || !(strings.Contains(d.reason, "is / or your home folder or above it") || strings.Contains(d.reason, "points inside the folder the agent works in")) {
 			t.Errorf("cwd %s: %s", dir, d.reason)
 		}
 	}
@@ -994,7 +1001,7 @@ func TestHookClientBinaryRound3(t *testing.T) {
 	old := hookClientVersion
 	hookClientVersion = clientVersion
 	defer func() { hookClientVersion = old }()
-	if d := decideCmd(t, cwd, "kubectl delete ns x"); d.ran || !strings.Contains(d.reason, "yours is kubectl v1.21.4") {
+	if d := decideCmd(t, cwd, "kubectl delete ns x"); d.ran || !strings.Contains(d.reason, "yours is kubectl “v1.21.4”") {
 		t.Errorf("probe folder: %s", d.reason)
 	}
 }
@@ -1071,7 +1078,7 @@ func TestHookCredentialPlugin(t *testing.T) {
 
 	writeKubeconfig(t, "aws", "Never")
 	d := decideCmd(t, cwd, "kubectl delete ns x")
-	if d.ran || !strings.Contains(d.reason, "credential plugin aws") || !strings.Contains(d.reason, "inside the folder the agent works in") {
+	if d.ran || !strings.Contains(d.reason, "credential plugin “aws”") || !strings.Contains(d.reason, "inside the folder the agent works in") {
 		t.Errorf("agent's aws: %s", d.reason)
 	}
 	// Found outside the agent's folders: pinned and given a clean PATH.
@@ -1081,16 +1088,19 @@ func TestHookCredentialPlugin(t *testing.T) {
 	if err := hookCredentials(cwd)(cfg, "e"); err != nil {
 		t.Fatal(err)
 	}
+	// Run under kube-belay's supervisor (round 5): `hook exec-plugin
+	// --path P -- <resolved aws> eks get-token`.
 	ex := cfg.AuthInfos["u"].Exec
 	want, _ := filepath.EvalSymlinks(filepath.Join(safe, "aws"))
+	self, _ := os.Executable()
+	args := strings.Join(ex.Args, " ")
 	path := ""
-	for _, e := range ex.Env {
-		if e.Name == "PATH" {
-			path = e.Value
-		}
+	if i := indexOf(ex.Args, "--path"); i >= 0 {
+		path = ex.Args[i+1]
 	}
-	if ex.Command != want || strings.Contains(path, venv) || strings.Contains(path, "relative") || ex.InteractiveMode != clientcmdapi.NeverExecInteractiveMode {
-		t.Errorf("pinned: %q PATH %q mode %q", ex.Command, path, ex.InteractiveMode)
+	if ex.Command != self || !strings.HasPrefix(args, "hook exec-plugin --path ") || !strings.HasSuffix(args, "-- "+want+" eks get-token") ||
+		strings.Contains(path, venv) || strings.Contains(path, "relative") || len(ex.Env) != 0 || ex.InteractiveMode != clientcmdapi.NeverExecInteractiveMode {
+		t.Errorf("pinned: %q %q PATH %q mode %q", ex.Command, args, path, ex.InteractiveMode)
 	}
 	// Another context than the current one is not previewed.
 	fakePreview(t, map[string]string{"kubectl delete ns x": "delete-data-loss.report.json"})
@@ -1129,7 +1139,7 @@ func TestHookCredentialPlugin(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("KUBECONFIG", inside)
-	if d := decideCmd(t, cwd, "kubectl delete ns x"); !strings.Contains(d.reason, "your kubeconfig (") {
+	if d := decideCmd(t, cwd, "kubectl delete ns x"); !strings.Contains(d.reason, "KUBECONFIG points inside") {
 		t.Errorf("kubeconfig inside: %s", d.reason)
 	}
 }

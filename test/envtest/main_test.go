@@ -31,6 +31,7 @@ import (
 
 	"github.com/andronaft/kube-belay/internal/approve"
 	"github.com/andronaft/kube-belay/internal/audit"
+	"github.com/andronaft/kube-belay/internal/cli"
 	"github.com/andronaft/kube-belay/internal/deleteopts"
 	"github.com/andronaft/kube-belay/internal/policy"
 	"github.com/andronaft/kube-belay/internal/proxy"
@@ -143,6 +144,11 @@ func findAssets() string {
 }
 
 func TestMain(m *testing.M) {
+	// The Claude Code hook names this program (the test binary here) as the
+	// client's credential plugin and as the supervisor of yours.
+	if len(os.Args) > 2 && os.Args[1] == "hook" && (os.Args[2] == "token" || os.Args[2] == "exec-plugin") {
+		os.Exit(cli.Main(os.Args[1:], os.Stdout, os.Stderr))
+	}
 	assetDir = findAssets()
 	if assetDir == "" {
 		skipWhy = "no envtest binaries: run `make envtest-assets` (setup-envtest use 1.34.x) or set KUBEBUILDER_ASSETS"

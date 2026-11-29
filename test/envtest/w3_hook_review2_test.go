@@ -229,7 +229,7 @@ func TestW3Review2OtherClientVersion(t *testing.T) {
 	t.Setenv("PATH", "/usr/local/bin"+string(os.PathListSeparator)+assetDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	proj, _ := filepath.EvalSymlinks(t.TempDir())
 	decision, reason, reqs := e.hookIn(t, proj, "kubectl delete ns default")
-	if decision != "ask" || !strings.Contains(reason, "this build knows kubectl 1.34 and Helm 4.3, yours is kubectl v1.") || len(reqs) != 0 {
+	if decision != "ask" || !strings.Contains(reason, "this build knows kubectl 1.34 and Helm 4.3, yours is kubectl “v1.") || len(reqs) != 0 {
 		t.Errorf("%q %d\n%s", decision, len(reqs), reason)
 	}
 	t.Logf("%s", reason)

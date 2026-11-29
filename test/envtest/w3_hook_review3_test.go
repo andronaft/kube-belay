@@ -100,7 +100,13 @@ func TestW3Review3NothingInHome(t *testing.T) {
 	}
 	var left []string
 	_ = filepath.WalkDir(home, func(p string, d fs.DirEntry, err error) error {
-		if p != home {
+		// The test binary stands in for kube-belay as the client's
+		// credential plugin; controller-runtime's envtest package, linked
+		// into it, makes its cache folder when it starts. kube-belay does
+		// not.
+		envtestCache := strings.HasPrefix(p, filepath.Join(home, "Library", "Caches", "kubebuilder-envtest")) || strings.HasPrefix(p, filepath.Join(home, ".cache", "kubebuilder-envtest"))
+		parent := p == filepath.Join(home, "Library") || p == filepath.Join(home, "Library", "Caches") || p == filepath.Join(home, ".cache")
+		if p != home && !envtestCache && !(parent && envtestCacheMade(home)) {
 			left = append(left, strings.TrimPrefix(p, home))
 		}
 		return nil
@@ -249,4 +255,13 @@ func TestW3PathAgreementFuzz(t *testing.T) {
 	if len(cases)-refused < 200 {
 		t.Errorf("only %d cases ran: the test proves little", len(cases)-refused)
 	}
+}
+
+func envtestCacheMade(home string) bool {
+	for _, d := range []string{filepath.Join(home, "Library", "Caches", "kubebuilder-envtest"), filepath.Join(home, ".cache", "kubebuilder-envtest")} {
+		if _, err := os.Stat(d); err == nil {
+			return true
+		}
+	}
+	return false
 }

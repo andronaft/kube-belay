@@ -78,7 +78,7 @@ current-context: e
 	}
 	sep := string(os.PathListSeparator)
 	out, reqs := hookKC(t, kc, venv+sep+assetDir+sep+mine+sep+"/usr/bin:/bin", proj, "kubectl delete configmap nothing -n "+ns)
-	if !strings.Contains(out, "credential plugin aws") || !strings.Contains(out, "inside the folder the agent works in") || len(reqs) != 0 {
+	if !strings.Contains(out, "credential plugin “aws”") || !strings.Contains(out, "inside the folder the agent works in") || len(reqs) != 0 {
 		t.Errorf("the agent's aws: %d request(s)\n%s", len(reqs), out)
 	}
 	if b, err := os.ReadFile(marker); err == nil {

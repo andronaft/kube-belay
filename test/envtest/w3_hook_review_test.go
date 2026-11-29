@@ -86,12 +86,12 @@ func TestW3ReviewHolesRunNothing(t *testing.T) {
 		"kubectl apply -k kz --enable-helm --helm-command=./evil":                       "not a flag kube-belay knows",
 		"kubectl --api-prefix apply proxy --www=/ --port=" + fmt.Sprint(port):           "may come before the subcommand",
 		// F3: kubectl runs kubectl-create-<x> for an unknown create child.
-		"kubectl create cfg x": "does not run kubectl create cfg",
-		"kubectl zz":           "does not run kubectl zz",
+		"kubectl create cfg x": "does not run kubectl create “cfg”",
+		"kubectl zz":           "does not run kubectl “zz”",
 		// F4: zsh would run another file than was previewed.
 		"kubectl delete -f =zz": "did not look",
 		// F7: editors.
-		"kubectl apply edit-last-applied namespace default": "does not run kubectl apply edit-last-applied",
+		"kubectl apply edit-last-applied namespace default": "does not run kubectl apply “edit-last-applied”",
 		"kubectl create -f inj.yaml --edit":                 "starts your editor",
 	}
 	if _, err := exec.LookPath("helm"); err == nil {

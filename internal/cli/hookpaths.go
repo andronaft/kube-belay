@@ -57,6 +57,10 @@ func sameDir(a, b string) bool {
 
 // agentFolders are the folders the agent can write, as far as the hook can
 // tell: the folder the command runs in and the project.
+//
+// The command's folder is always one of them, whatever CLAUDE_PROJECT_DIR
+// says; when CLAUDE_PROJECT_DIR is set, it is one too, also when it does not
+// exist or does not contain the command's folder (review round 5, R5-3).
 func agentFolders(cwd string) []string {
 	var out []string
 	for _, d := range []string{cwd, os.Getenv("CLAUDE_PROJECT_DIR")} {
@@ -95,36 +99,36 @@ func checkProgram(what, found, real, cwd string, allowScript bool) string {
 	for _, dir := range agentFolders(cwd) {
 		for _, p := range []string{found, filepath.Dir(found), real} {
 			if insideDir(p, dir) {
-				return fmt.Sprintf("%s (%s) is inside the folder the agent works in or the project, which the agent can write", what, hookText(p, 120))
+				return fmt.Sprintf("%s (%s) is inside the folder the agent works in or the project, which the agent can write", what, quoted(p, 120))
 			}
 		}
 	}
 	for _, s := range shimFolders() {
 		for _, p := range []string{found, real} {
 			if insideDir(p, s) {
-				return fmt.Sprintf("%s (%s) is a version manager's shim, which picks a program by the folder it runs in; point Claude Code's PATH at the real one", what, hookText(p, 120))
+				return fmt.Sprintf("%s (%s) is a version manager's shim, which picks a program by the folder it runs in; point Claude Code's PATH at the real one", what, quoted(p, 120))
 			}
 		}
 	}
 	for _, p := range []string{real, filepath.Dir(real)} {
 		st, err := os.Stat(p)
 		if err != nil {
-			return fmt.Sprintf("%s cannot be checked", hookText(p, 120))
+			return fmt.Sprintf("%s cannot be checked", quoted(p, 120))
 		}
 		if st.Mode().Perm()&0o022 != 0 {
-			return fmt.Sprintf("%s can be written by group or others", hookText(p, 120))
+			return fmt.Sprintf("%s can be written by group or others", quoted(p, 120))
 		}
 	}
 	if !allowScript {
 		f, err := os.Open(real)
 		if err != nil {
-			return fmt.Sprintf("%s cannot be read", hookText(real, 120))
+			return fmt.Sprintf("%s cannot be read", quoted(real, 120))
 		}
 		head := make([]byte, 2)
 		n, _ := io.ReadFull(f, head)
 		f.Close()
 		if n == 2 && string(head) == "#!" {
-			return fmt.Sprintf("%s is a wrapper script (%s); point Claude Code's PATH at the real binary", what, hookText(real, 120))
+			return fmt.Sprintf("%s is a wrapper script (%s); point Claude Code's PATH at the real binary", what, quoted(real, 120))
 		}
 	}
 	return ""
@@ -206,7 +210,7 @@ func hookCredentials(cwd string) func(cfg *clientcmdapi.Config, name string) err
 			for _, p := range filepath.SplitList(os.Getenv(v)) {
 				for _, a := range agentFolders(cwd) {
 					if p != "" && insideDir(p, a) {
-						return fmt.Errorf("%w: %s points inside the folder the agent works in or the project (%s)", errCredentials, v, hookText(p, 120))
+						return fmt.Errorf("%w: %s points inside the folder the agent works in or the project (%s)", errCredentials, v, quoted(p, 120))
 					}
 				}
 			}
@@ -220,17 +224,30 @@ func hookCredentials(cwd string) func(cfg *clientcmdapi.Config, name string) err
 			return nil
 		}
 		if ai.Exec.InteractiveMode == clientcmdapi.AlwaysExecInteractiveMode {
-			return fmt.Errorf("%w: your kubeconfig's credential plugin %s asks for input (interactiveMode: Always), which a hook cannot give", errCredentials, hookText(ai.Exec.Command, 60))
+			return fmt.Errorf("%w: your kubeconfig's credential plugin %s asks for input (interactiveMode: Always), which a hook cannot give", errCredentials, quoted(ai.Exec.Command, 60))
 		}
 		found, real, err := lookProgram(ai.Exec.Command, os.Getenv("PATH"))
 		if err != nil {
-			return fmt.Errorf("%w: your kubeconfig's credential plugin %s cannot be found as an absolute path (%v)", errCredentials, hookText(ai.Exec.Command, 60), err)
+			return fmt.Errorf("%w: your kubeconfig's credential plugin %s cannot be found as an absolute path (%v)", errCredentials, quoted(ai.Exec.Command, 60), err)
 		}
-		if why := checkProgram("your kubeconfig's credential plugin "+hookText(ai.Exec.Command, 60), found, real, cwd, true); why != "" {
+		if why := checkProgram("your kubeconfig's credential plugin "+quoted(ai.Exec.Command, 60), found, real, cwd, true); why != "" {
 			return fmt.Errorf("%w: %s", errCredentials, why)
 		}
-		ai.Exec.Command = real
-		ai.Exec.Env = append(ai.Exec.Env, clientcmdapi.ExecEnvVar{Name: "PATH", Value: pluginPATH(cwd)})
+		// The plugin runs under kube-belay's own small supervisor (review
+		// round 5, R5-4, R5-3): a process group of its own, killed when the
+		// hook goes away, and an allowlisted environment with the pinned
+		// PATH. The kubeconfig's own env entries for the plugin are yours
+		// and are passed as they are.
+		self, err := selfExecutable()
+		if err != nil {
+			return fmt.Errorf("%w: kube-belay cannot find its own program to run the credential plugin under", errCredentials)
+		}
+		args := []string{"hook", "exec-plugin", "--path", pluginPATH(cwd)}
+		for _, e := range ai.Exec.Env {
+			args = append(args, "--env", e.Name+"="+e.Value)
+		}
+		args = append(append(args, "--", real), ai.Exec.Args...)
+		ai.Exec.Command, ai.Exec.Args, ai.Exec.Env = self, args, nil
 		ai.Exec.InteractiveMode = clientcmdapi.NeverExecInteractiveMode
 		return nil
 	}
@@ -241,7 +258,7 @@ func hookCredentials(cwd string) func(cfg *clientcmdapi.Config, name string) err
 // does not preview with it: a kubeconfig file the agent can write (inside
 // its folders: it could name any plugin), or a current context whose
 // credential plugin hookCredentials refuses.
-func hookKubeconfig(cwd string) (string, string) {
+func hookKubeconfig(cwd string) (string, string, string) {
 	rules := clientcmd.NewDefaultClientConfigLoadingRules()
 	for _, f := range rules.GetLoadingPrecedence() {
 		if _, err := os.Stat(f); err != nil {
@@ -249,19 +266,23 @@ func hookKubeconfig(cwd string) (string, string) {
 		}
 		for _, a := range agentFolders(cwd) {
 			if insideDir(f, a) {
-				return "", "your kubeconfig (" + hookText(f, 120) + ") is inside the folder the agent works in or the project, which the agent can write"
+				return "", "", "your kubeconfig (" + quoted(f, 120) + ") is inside the folder the agent works in or the project, which the agent can write"
 			}
 		}
 	}
 	cfg, err := rules.Load()
 	if err != nil {
-		return "", "your kubeconfig cannot be read (" + hookText(err.Error(), 120) + ")"
+		return "", "", "your kubeconfig cannot be read (" + quoted(err.Error(), 120) + ")"
 	}
 	if cfg.CurrentContext == "" {
-		return "", "your kubeconfig has no current context"
+		return "", "", "your kubeconfig has no current context"
 	}
 	if err := hookCredentials(cwd)(cfg, cfg.CurrentContext); err != nil {
-		return "", strings.TrimPrefix(err.Error(), errCredentials.Error()+": ")
+		return "", "", strings.TrimPrefix(err.Error(), errCredentials.Error()+": ")
 	}
-	return cfg.CurrentContext, ""
+	ns := ""
+	if ctx := cfg.Contexts[cfg.CurrentContext]; ctx != nil {
+		ns = ctx.Namespace
+	}
+	return cfg.CurrentContext, ns, ""
 }

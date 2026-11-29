@@ -192,7 +192,24 @@ func preview(parent context.Context, args []string, opts previewOpts, stdout, st
 	}
 	defer os.RemoveAll(dir)
 	kc := filepath.Join(dir, "kubeconfig")
-	if err := sess.WriteKubeconfig(kc, "https://"+ln.Addr().String(), up.Context, up.Namespace); err != nil {
+	var tokenFile *os.File
+	if opts.hook {
+		// In the hook the session token is not on disk (review round 5,
+		// R5-2): an agent process could read it there while the preview is
+		// up and use the proxy with your identity. The kubeconfig names
+		// kube-belay itself as the credential plugin, which reads the token
+		// from a descriptor the client inherits.
+		tokenFile, err = hookTokenFile(dir, sess.Token)
+		if err == nil {
+			err = writeHookKubeconfig(kc, "https://"+ln.Addr().String(), sess.CAPEM, up.Context, up.Namespace)
+		}
+		if tokenFile != nil {
+			defer tokenFile.Close()
+		}
+	} else {
+		err = sess.WriteKubeconfig(kc, "https://"+ln.Addr().String(), up.Context, up.Namespace)
+	}
+	if err != nil {
 		fmt.Fprintln(stderr, "kube-belay preview:", err)
 		return 1
 	}
@@ -226,6 +243,11 @@ func preview(parent context.Context, args []string, opts previewOpts, stdout, st
 		return 1
 	}
 	cmd.Env = previewEnv(os.Environ(), kc, noPlugins, clientPath())
+	if opts.hook {
+		// An allowlisted environment (review round 5, R5-3).
+		cmd.Env = append(allowEnv(os.Environ(), childBase), "KUBECONFIG="+kc, "KUBECTL_KUBERC=false", "HELM_DRIVER=secret", "HELM_PLUGINS="+noPlugins, "PATH="+clientPath())
+		cmd.ExtraFiles = []*os.File{tokenFile} // fd 3, read by `kube-belay hook token --fd 3`
+	}
 	// kubectl's (and Helm's) discovery and HTTP cache goes into the
 	// preview's own folder, not ~/.kube/cache (review round 3, R3-5): what
 	// is there is shaped by the cluster and the proxy's random port. In

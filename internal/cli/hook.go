@@ -32,6 +32,8 @@ import (
 
 	"github.com/andronaft/kube-belay/internal/consequence"
 	"github.com/andronaft/kube-belay/internal/textsafe"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // HookStdin is where the hook reads Claude Code's JSON (tests replace it).
@@ -70,6 +72,12 @@ Flags:
 
 // Hook runs `kube-belay hook …`.
 func Hook(args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "token" {
+		return hookToken(args[1:], stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "exec-plugin" {
+		return hookExecPlugin(args[1:], stdout, stderr)
+	}
 	if len(args) == 0 || args[0] != "claude-code" {
 		fmt.Fprint(stderr, hookUsage)
 		return 2
@@ -153,7 +161,7 @@ var hookParent = context.Background()
 func hookDecideSafe(in io.Reader, budget time.Duration) (d hookDecision) {
 	defer func() {
 		if r := recover(); r != nil {
-			d = ask("kube-belay's hook failed inside (" + hookText(fmt.Sprint(r), 120) + "), so it does not know what this command would do.")
+			d = ask("kube-belay's hook failed inside (" + quoted(fmt.Sprint(r), 120) + "), so it does not know what this command would do.")
 		}
 	}()
 	return hookDecide(in, budget)
@@ -199,7 +207,7 @@ func hookDecide(in io.Reader, budget time.Duration) hookDecision {
 		// any other tool that carries a command: kube-belay reads Bash
 		// commands only, and says so when the command names a client.
 		if hin.ToolInput.Command != nil && mentionsClient(*hin.ToolInput.Command) {
-			return ask("kube-belay did not look at this command: it reads commands of the Bash tool only, and this is the " + hookText(hin.Tool, 40) + " tool. Nothing was run.")
+			return ask("kube-belay did not look at this command: it reads commands of the Bash tool only, and this is the " + quoted(hin.Tool, 40) + " tool. Nothing was run.")
 		}
 		return hookDecision{decision: hookSilent}
 	}
@@ -234,7 +242,11 @@ func hookDecide(in io.Reader, budget time.Duration) hookDecision {
 		return ask("kube-belay did not preview this command: the hook's input names no absolute folder for it to run in. Nothing was run.")
 	}
 	if st, err := os.Stat(hin.Cwd); err != nil || !st.IsDir() {
-		return ask("kube-belay did not preview this command: the folder it would run in (" + hookText(hin.Cwd, 120) + ") is not an existing folder here. Nothing was run.")
+		return ask("kube-belay did not preview this command: the folder it would run in (" + quoted(hin.Cwd, 120) + ") is not an existing folder here. Nothing was run.")
+	}
+	// Claude Code's environment, as the hook got it (review round 5).
+	if why := hookEnvRefusal(hin.Cwd); why != "" {
+		return ask("kube-belay did not preview this command: " + why + ". Nothing was run.")
 	}
 	if why := hookRefuses(c); why != "" {
 		return ask("kube-belay did not preview this command: " + why + ". Nothing was run.")
@@ -257,6 +269,19 @@ func hookDecide(in io.Reader, budget time.Duration) hookDecision {
 	if why != "" {
 		return ask("kube-belay did not preview this command: " + why + ". Nothing was run.")
 	}
+	// A flag that only makes the preview last longer: kubectl delete's
+	// --wait is replaced by preview's --wait=false (review round 5, R5-2).
+	if client == "kubectl" && c.path == "delete" {
+		if cc, err := parseClient(append([]string{client}, cargs...), true); err == nil {
+			cargs = dropFlag(cc, "wait")
+		}
+	}
+	namespace := ""
+	for _, f := range c.flags {
+		if f.name == "namespace" {
+			namespace = f.value
+		}
+	}
 	// The check preview itself will make, on exactly what it will get.
 	if _, _, _, _, err := previewCommand(append([]string{client}, cargs...)); err != nil {
 		return ask("kube-belay did not preview this command: " + hookText(err.Error(), 300) + ". Nothing was run.")
@@ -265,7 +290,13 @@ func hookDecide(in io.Reader, budget time.Duration) hookDecision {
 	// context would be the agent choosing which credential plugin runs
 	// before you agree), and that context's plugin checked like the
 	// client (review round 4, N1).
-	cur, why := hookKubeconfig(hin.Cwd)
+	cur, curNS, why := hookKubeconfig(hin.Cwd)
+	if namespace == "" {
+		namespace = curNS
+	}
+	if namespace == "" {
+		namespace = "default"
+	}
 	if why != "" {
 		return ask("kube-belay did not preview this command: " + why + ". Nothing was run.")
 	}
@@ -281,12 +312,13 @@ func hookDecide(in io.Reader, budget time.Duration) hookDecision {
 	// flags may be read wrong.
 	version, err := hookClientVersion(client, bin, hin.Cwd)
 	if err != nil {
-		return ask("kube-belay did not preview this command: it could not read the version of " + hookText(bin, 120) + " (" + hookText(err.Error(), 120) + "). Nothing else was run.")
+		return ask("kube-belay did not preview this command: it could not read the version of " + quoted(bin, 120) + " (" + quoted(err.Error(), 120) + "). Nothing else was run.")
 	}
 	if mm := majorMinor(version); mm != generatedVersions[client] {
-		return ask(fmt.Sprintf("kube-belay did not preview this command: this build knows kubectl %s and Helm %s, yours is %s %s (%s). Nothing else was run.", generatedVersions["kubectl"], generatedVersions["helm"], client, hookText(version, 40), hookText(bin, 120)))
+		return ask(fmt.Sprintf("kube-belay did not preview this command: this build knows kubectl %s and Helm %s, yours is %s %s (%s). Nothing else was run.", generatedVersions["kubectl"], generatedVersions["helm"], client, quoted(version, 40), quoted(bin, 120)))
 	}
 	who := quoted(bin, 120) + " " + quoted(version, 40)
+	where := quoted(namespace, 63)
 
 	pargs := []string{"-o", "json", "--settle", "3s", "--timeout", clientTimeout(budget).String()}
 	if kctx != "" {
@@ -322,11 +354,15 @@ func hookDecide(in io.Reader, budget time.Duration) hookDecision {
 		case <-ch:
 		case <-time.After(hookReap):
 		}
-		d := ask(fmt.Sprintf("kube-belay's preview of this command did not finish in %s, so kube-belay does not know what it would do. Nothing was changed by the preview.", budget))
+		msg := fmt.Sprintf("kube-belay's preview of this command did not finish in %s, so kube-belay does not know what it would do. Nothing was changed by the preview.", budget)
+		if hookParent.Err() != nil {
+			msg = "kube-belay's hook was stopped (a signal) before the preview finished, so kube-belay does not know what this command would do. Nothing was changed by the preview."
+		}
+		d := ask(msg)
 		d.ran = true
 		return d
 	}
-	d := previewDecision(r.out, r.serr, r.code, who)
+	d := previewDecision(r.out, r.serr, r.code, who, where)
 	d.ran = true
 	return d
 }
@@ -389,7 +425,7 @@ func plainCommand(cmd string) ([]string, string) {
 		}
 	}
 	if argv[0] != "kubectl" && argv[0] != "helm" {
-		return nil, fmt.Sprintf("it does not start with the word kubectl or helm (it starts with %q; a path, a wrapper such as sudo, env, xargs or command, a variable assignment, an alias or a kubectl-… program is not looked through)", hookText(argv[0], 40))
+		return nil, fmt.Sprintf("it does not start with the word kubectl or helm (it starts with %q; a path, a wrapper such as sudo, env, xargs or command, a variable assignment, an alias or a kubectl-… program is not looked through)", quoted(argv[0], 40))
 	}
 	return argv, ""
 }
@@ -410,11 +446,11 @@ func plainCommand(cmd string) ([]string, string) {
 func wordExpands(w string) string {
 	switch {
 	case strings.HasPrefix(w, "="):
-		return fmt.Sprintf("a word that starts with = (%s), which zsh replaces with the path of a command", hookText(w, 40))
+		return fmt.Sprintf("a word that starts with = (%s), which zsh replaces with the path of a command", quoted(w, 40))
 	case strings.Contains(w, "=="), strings.Contains(w, ":="):
-		return fmt.Sprintf("== or := in a word (%s), which zsh can expand to the path of a command", hookText(w, 40))
+		return fmt.Sprintf("== or := in a word (%s), which zsh can expand to the path of a command", quoted(w, 40))
 	case strings.HasPrefix(w, "%"):
-		return fmt.Sprintf("a word that starts with %% (%s)", hookText(w, 40))
+		return fmt.Sprintf("a word that starts with %% (%s)", quoted(w, 40))
 	}
 	return ""
 }
@@ -527,6 +563,25 @@ func isRead(client string, args []string) bool {
 	return false
 }
 
+// dropFlag returns c's arguments without the flag name (every form).
+func dropFlag(c *clientCommand, name string) []string {
+	drop := map[int]bool{}
+	for _, f := range c.flags {
+		if f.name == name {
+			for k := 0; k < f.n; k++ {
+				drop[f.at+k] = true
+			}
+		}
+	}
+	var out []string
+	for i, a := range c.args {
+		if !drop[i] {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
 // takeContext removes kubectl's --context (helm's --kube-context) from the
 // checked command and returns it: preview refuses the flag on the client,
 // but its own --context picks the same context of your kubeconfig the real
@@ -597,7 +652,7 @@ var hookLocalFlags = map[string]map[string]string{
 func hookRefuses(c *clientCommand) string {
 	for _, a := range c.args {
 		if strings.Contains(a, "://") {
-			return "it names a URL (" + hookText(a, 80) + "), which the client would fetch before you agreed to anything"
+			return "it names a URL (" + quoted(a, 80) + "), which the client would fetch before you agreed to anything"
 		}
 	}
 	for _, f := range c.flags {
@@ -666,7 +721,7 @@ func hookFiles(c *clientCommand, cwd string, deadline time.Time) (tmp string, ar
 	}
 	home, _ := os.UserHomeDir()
 	if sameDir(cwd, "/") || home != "" && insideDir(home, cwd) {
-		return "", nil, "-f is previewed only for files inside the folder the command runs in, and that folder (" + hookText(cwd, 80) + ") is / or your home folder or above it"
+		return "", nil, "-f is previewed only for files inside the folder the command runs in, and that folder (" + quoted(cwd, 80) + ") is / or your home folder or above it"
 	}
 	root, err := os.OpenRoot(cwd)
 	if err != nil {
@@ -679,9 +734,49 @@ func hookFiles(c *clientCommand, cwd string, deadline time.Time) (tmp string, ar
 	}
 	fail := func(s string) (string, []string, string) { os.RemoveAll(tmp); return "", nil, s }
 	nfiles, nbytes := 0, 0
+	// What was made in the copy, by exact relative path, and by its folded
+	// form (review round 5, R5-1: on a case-insensitive temporary folder
+	// m/a.yaml overwrote m/A.yaml, a cluster-admin binding, and the prompt
+	// showed two harmless writes). Every file is created with O_EXCL and
+	// every folder with Mkdir: anything already there that this copy did not
+	// make refuses the preview; two names that differ only by letter case or
+	// Unicode form refuse it too, whatever the temporary folder's volume.
+	made := map[string]bool{}
+	folded := map[string]string{}
+	claim := func(rel string) string {
+		f := foldName(rel)
+		if prev, ok := folded[f]; ok && prev != rel {
+			return "two names differ only by letter case or Unicode form (" + quoted(prev, 60) + " and " + quoted(rel, 60) + "); the real command could read either"
+		}
+		folded[f] = rel
+		return ""
+	}
+	mkdirs := func(rel string) string {
+		if rel == "." || rel == "" {
+			return ""
+		}
+		parts := strings.Split(rel, string(filepath.Separator))
+		for i := range parts {
+			p := filepath.Join(parts[:i+1]...)
+			if made[p] {
+				continue
+			}
+			if why := claim(p); why != "" {
+				return why
+			}
+			if err := os.Mkdir(filepath.Join(tmp, p), 0o700); err != nil {
+				return "the copy of " + quoted(p, 80) + " cannot be made (" + quoted(err.Error(), 80) + ")"
+			}
+			made[p] = true
+		}
+		return ""
+	}
 	copyFile := func(rel string) string {
 		if time.Now().After(deadline) {
 			return "the hook's time ran out while it read the files"
+		}
+		if made[rel] {
+			return "" // the same file named twice (-f d -f d/x)
 		}
 		nfiles++
 		if nfiles > hookMaxFiles {
@@ -689,36 +784,44 @@ func hookFiles(c *clientCommand, cwd string, deadline time.Time) (tmp string, ar
 		}
 		lst, err := root.Lstat(rel)
 		if err != nil || !lst.Mode().IsRegular() {
-			return hookText(rel, 80) + " is not a regular file"
+			return quoted(rel, 80) + " is not a regular file"
 		}
 		f, err := root.OpenFile(rel, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 		if err != nil {
-			return hookText(rel, 80) + " cannot be read inside the command's folder"
+			return quoted(rel, 80) + " cannot be read inside the command's folder"
 		}
 		defer f.Close()
 		st, err := f.Stat()
 		if err != nil || !st.Mode().IsRegular() || !os.SameFile(st, lst) {
-			return hookText(rel, 80) + " changed while it was read"
+			return quoted(rel, 80) + " changed while it was read"
 		}
 		if n, ok := linkCount(st); ok && n != 1 {
-			return hookText(rel, 80) + " has more than one hard link (it may be a file outside the folder)"
+			return quoted(rel, 80) + " has more than one hard link (it may be a file outside the folder)"
 		}
 		left := hookMaxBytes - nbytes
 		b, err := io.ReadAll(io.LimitReader(f, int64(left)+1))
 		if err != nil {
-			return hookText(rel, 80) + " cannot be read"
+			return quoted(rel, 80) + " cannot be read"
 		}
 		nbytes += len(b)
 		if nbytes > hookMaxBytes {
 			return fmt.Sprintf("the files -f names are larger than %d bytes", hookMaxBytes)
 		}
-		dst := filepath.Join(tmp, rel)
-		if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+		if why := mkdirs(filepath.Dir(rel)); why != "" {
+			return why
+		}
+		if why := claim(rel); why != "" {
+			return why
+		}
+		out, err := os.OpenFile(filepath.Join(tmp, rel), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err != nil {
+			return "the copy of " + quoted(rel, 80) + " cannot be made (" + quoted(err.Error(), 80) + ")"
+		}
+		_, werr := out.Write(b)
+		if cerr := out.Close(); werr != nil || cerr != nil {
 			return "the copy cannot be written"
 		}
-		if err := os.WriteFile(dst, b, 0o600); err != nil {
-			return "the copy cannot be written"
-		}
+		made[rel] = true
 		return ""
 	}
 	var walk func(rel string, depth int) string
@@ -728,21 +831,21 @@ func hookFiles(c *clientCommand, cwd string, deadline time.Time) (tmp string, ar
 		}
 		d, err := root.Open(rel)
 		if err != nil {
-			return hookText(rel, 80) + " cannot be read inside the command's folder"
+			return quoted(rel, 80) + " cannot be read inside the command's folder"
 		}
 		entries, err := d.ReadDir(hookMaxFiles + 1)
 		d.Close()
 		if err != nil && err != io.EOF {
-			return hookText(rel, 80) + " cannot be listed"
+			return quoted(rel, 80) + " cannot be listed"
 		}
-		if err := os.MkdirAll(filepath.Join(tmp, rel), 0o700); err != nil {
-			return "the copy cannot be written"
+		if why := mkdirs(rel); why != "" {
+			return why
 		}
 		for _, e := range entries {
 			p := filepath.Join(rel, e.Name())
 			switch {
 			case e.Type()&os.ModeSymlink != 0:
-				return "the folder holds a symlink (" + hookText(p, 80) + "); the hook reads only regular files"
+				return "the folder holds a symlink (" + quoted(p, 80) + "); the hook reads only regular files"
 			case e.IsDir():
 				if why := walk(p, depth+1); why != "" {
 					return why
@@ -752,7 +855,7 @@ func hookFiles(c *clientCommand, cwd string, deadline time.Time) (tmp string, ar
 					return why
 				}
 			default:
-				return hookText(p, 80) + " is not a regular file"
+				return quoted(p, 80) + " is not a regular file"
 			}
 		}
 		return ""
@@ -761,28 +864,28 @@ func hookFiles(c *clientCommand, cwd string, deadline time.Time) (tmp string, ar
 	for _, f := range files {
 		v := f.value
 		if strings.Contains(v, ",") {
-			return fail("-f " + hookText(v, 80) + ": a comma in -f is refused, because kubectl reads it as several paths")
+			return fail("-f " + quoted(v, 80) + ": a comma in -f is refused, because kubectl reads it as several paths")
 		}
 		if v == "" {
 			return fail("-f has no value")
 		}
 		for _, part := range strings.Split(filepath.ToSlash(v), "/") {
 			if part == ".." {
-				return fail("-f " + hookText(v, 80) + ": a .. in -f is refused")
+				return fail("-f " + quoted(v, 80) + ": a .. in -f is refused")
 			}
 		}
 		rel := v
 		if filepath.IsAbs(v) {
 			r, err := filepath.Rel(cwd, v)
 			if err != nil || !within(filepath.Clean(v), filepath.Clean(cwd)) {
-				return fail("-f " + hookText(v, 80) + ": it is outside the folder the command runs in; the hook reads only files there")
+				return fail("-f " + quoted(v, 80) + ": it is outside the folder the command runs in; the hook reads only files there")
 			}
 			rel = r
 		}
 		rel = filepath.Clean(rel)
 		st, err := root.Lstat(rel)
 		if err != nil {
-			return fail("-f " + hookText(v, 80) + ": it is outside the folder the command runs in or does not exist (" + hookText(err.Error(), 80) + ")")
+			return fail("-f " + quoted(v, 80) + ": it is outside the folder the command runs in or does not exist (" + quoted(err.Error(), 80) + ")")
 		}
 		var why string
 		switch {
@@ -794,7 +897,7 @@ func hookFiles(c *clientCommand, cwd string, deadline time.Time) (tmp string, ar
 			why = copyFile(rel)
 		}
 		if why != "" {
-			return fail("-f " + hookText(v, 80) + ": " + why)
+			return fail("-f " + quoted(v, 80) + ": " + why)
 		}
 		// Point this -f at its copy, in the form it was written.
 		cp := filepath.Join(tmp, rel)
@@ -809,11 +912,16 @@ func hookFiles(c *clientCommand, cwd string, deadline time.Time) (tmp string, ar
 		case strings.HasPrefix(a, "-f"):
 			args[f.at] = "-f" + cp
 		default:
-			return fail("write -f on its own (not inside " + hookText(a, 20) + ")")
+			return fail("write -f on its own (not inside " + quoted(a, 20) + ")")
 		}
 	}
 	return tmp, append([]string{c.client}, args...), ""
 }
+
+// foldName is a name's letter-case and Unicode-normalisation-insensitive
+// form, as a case-insensitive file system compares names (tests replace it
+// to make two names collide on any file system).
+var foldName = func(s string) string { return strings.ToLower(norm.NFC.String(s)) }
 
 func within(p, dir string) bool {
 	rel, err := filepath.Rel(dir, p)
@@ -849,7 +957,7 @@ func clientBinary(client, cwd string) (string, string) {
 		return "", why
 	}
 	if filepath.Base(real) != client {
-		return "", fmt.Sprintf("%s on your PATH is %s, not a file called %s (a wrapper or a shim?); point Claude Code's PATH at the real binary", client, hookText(real, 120), client)
+		return "", fmt.Sprintf("%s on your PATH is %s, not a file called %s (a wrapper or a shim?); point Claude Code's PATH at the real binary", client, quoted(real, 120), client)
 	}
 	return real, ""
 }
@@ -905,7 +1013,7 @@ var hookServerText = map[string]string{
 }
 
 // previewDecision turns preview's JSON report into the hook's answer.
-func previewDecision(out []byte, serr string, code int, who string) hookDecision {
+func previewDecision(out []byte, serr string, code int, who, namespace string) hookDecision {
 	var rep previewReport
 	if code != 0 && code != 3 || json.Unmarshal(out, &rep) != nil {
 		first := strings.TrimSpace(serr)
@@ -915,12 +1023,12 @@ func previewDecision(out []byte, serr string, code int, who string) hookDecision
 		if first == "" {
 			first = fmt.Sprintf("exit status %d", code)
 		}
-		return ask("kube-belay could not preview this command, so it does not know what it would do: " + hookText(first, 200) + ".")
+		return ask("kube-belay could not preview this command, so it does not know what it would do: " + quoted(first, 200) + ".")
 	}
 	var b strings.Builder
 	// The context and server first: the Bash tool's shell may use another
 	// kubeconfig or an alias, and then this is not the cluster it changes.
-	fmt.Fprintf(&b, "kube-belay preview with %s on context %s (%s), a dry run; nothing was changed: ", who, quoted(rep.Context, 60), quoted(rep.Cluster, 80))
+	fmt.Fprintf(&b, "kube-belay preview with %s on context %s (%s), namespace %s, a dry run; nothing was changed: ", who, quoted(rep.Context, 60), quoted(rep.Cluster, 80), namespace)
 	type item struct {
 		f      consequence.Finding
 		target string

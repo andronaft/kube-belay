@@ -192,7 +192,7 @@ func parseClient(argv []string, allowContext bool) (*clientCommand, error) {
 	client := filepath.Base(argv[0])
 	spec, ok := previewClients[client]
 	if !ok {
-		return nil, fmt.Errorf("preview runs kubectl or helm, not %q", argv[0])
+		return nil, fmt.Errorf("preview runs kubectl or helm, not %s", quoted(argv[0], 60))
 	}
 	forbidden := spec.forbidden
 	if allowContext {
@@ -241,7 +241,7 @@ func parseClient(argv []string, allowContext bool) (*clientCommand, error) {
 			if path != "" {
 				what = "not one of its built-in subcommands kube-belay knows; kubectl runs a plugin for an unknown one"
 			}
-			return nil, fmt.Errorf("preview does not run %s %s (%s); it runs: %s", client, strings.TrimSpace(path+" "+words[i]), what, known(path))
+			return nil, fmt.Errorf("preview does not run %s %s (%s); it runs: %s", client, strings.TrimSpace(path+" "+quoted(words[i], 60)), what, known(path))
 		}
 		path = strings.TrimSpace(path + " " + w)
 		i++
@@ -282,7 +282,7 @@ func parseClient(argv []string, allowContext bool) (*clientCommand, error) {
 				return nil, fmt.Errorf("%s --%s is not allowed in a preview: %s", client, name, why)
 			}
 			if !known {
-				return nil, fmt.Errorf("%s %s: --%s is not a flag kube-belay knows for this command (it knows those of kubectl 1.34 and Helm 4.3); a flag it does not know could change what runs, so it is refused", client, path, name)
+				return nil, fmt.Errorf("%s %s: %s is not a flag kube-belay knows for this command (it knows those of kubectl 1.34 and Helm 4.3); a flag it does not know could change what runs, so it is refused", client, path, quoted("--"+name, 60))
 			}
 			at, n := base+j, 1
 			if takes && !hasValue {
@@ -304,7 +304,7 @@ func parseClient(argv []string, allowContext bool) (*clientCommand, error) {
 			for k := 1; k < len(a); k++ {
 				long, known := fs.short[a[k]]
 				if !known {
-					return nil, fmt.Errorf("%s %s: -%c is not a flag kube-belay knows for this command; it is refused", client, path, a[k])
+					return nil, fmt.Errorf("%s %s: %s is not a flag kube-belay knows for this command; it is refused", client, path, quoted("-"+string(a[k]), 10))
 				}
 				if why, bad := forbidden[long]; bad {
 					return nil, fmt.Errorf("%s -%c is not allowed in a preview: %s", client, a[k], why)
@@ -338,7 +338,7 @@ func parseClient(argv []string, allowContext bool) (*clientCommand, error) {
 			// word there is what kubectl would look up as a child or a
 			// create-plugin.
 			if _, hasKids := spec.children[path]; hasKids {
-				return nil, fmt.Errorf("%s %s: %q is not a flag or a flag's value; %s %s takes none, and kubectl would look it up as a subcommand", client, path, a, client, path)
+				return nil, fmt.Errorf("%s %s: %s is not a flag or a flag's value; %s %s takes none, and kubectl would look it up as a subcommand", client, path, quoted(a, 60), client, path)
 			}
 		}
 	}
@@ -352,7 +352,7 @@ func parseClient(argv []string, allowContext bool) (*clientCommand, error) {
 		for _, a := range rest {
 			for _, k := range append(append(append([]string{}, kids...), spec.notRun[path]...), keys(spec.aliases[path])...) {
 				if a == k {
-					return nil, fmt.Errorf("%s %s: %q would be taken for the subcommand %s %s %s; give the subcommand right after %s", client, path, a, client, path, k, path)
+					return nil, fmt.Errorf("%s %s: %s would be taken for the subcommand %s %s %s; give the subcommand right after %s", client, path, quoted(a, 60), client, path, k, path)
 				}
 			}
 		}
@@ -382,13 +382,13 @@ func readPrefix(client string, words []string, forbidden map[string]string) ([]f
 		case strings.HasPrefix(a, "--namespace=") || strings.HasPrefix(a, "--"+contextFlag[client]+"="):
 			name, value, _ = strings.Cut(a[2:], "=")
 		default:
-			return nil, 0, fmt.Errorf("%s %s: in a preview only -n, --namespace and --%s may come before the subcommand (%s [-n NS] <subcommand> [flags]): another flag in front of it can change which subcommand runs", client, a, contextFlag[client], client)
+			return nil, 0, fmt.Errorf("%s %s: in a preview only -n, --namespace and --%s may come before the subcommand (%s [-n NS] <subcommand> [flags]): another flag in front of it can change which subcommand runs", client, quoted(a, 60), contextFlag[client], client)
 		}
 		if name == "n" {
 			name = "namespace"
 		}
 		if value == "" || strings.HasPrefix(value, "-") || commandWords(client)[value] {
-			return nil, 0, fmt.Errorf("%s %s %q: in front of the subcommand the value must be a plain name, not empty, not starting with -, and not a subcommand's name", client, a, value)
+			return nil, 0, fmt.Errorf("%s %s %s: in front of the subcommand the value must be a plain name, not empty, not starting with -, and not a subcommand's name", client, quoted(a, 60), quoted(value, 60))
 		}
 		if why, bad := forbidden[name]; bad {
 			return nil, 0, fmt.Errorf("%s --%s is not allowed in a preview: %s", client, name, why)
@@ -565,7 +565,9 @@ func clientVersion(client, bin, dir string) (string, error) {
 	}
 	cmd := exec.CommandContext(ctx, bin, args...)
 	none := filepath.Join(os.TempDir(), "kube-belay-none")
-	cmd.Env = append(previewEnv(os.Environ(), none, none, clientPath()), "KUBECACHEDIR="+none)
+	// An allowlisted environment, as the client's in the hook (review
+	// round 5, R5-3).
+	cmd.Env = append(allowEnv(os.Environ(), childBase), "PATH="+clientPath(), "KUBECONFIG="+none, "KUBECTL_KUBERC=false", "KUBECACHEDIR="+none, "HELM_PLUGINS="+none)
 	cmd.Dir = dir
 	cmd.WaitDelay = time.Second
 	setProcessGroup(cmd)
