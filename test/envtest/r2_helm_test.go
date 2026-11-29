@@ -138,17 +138,17 @@ func TestR2HelmPromptCounts(t *testing.T) {
 		e.srv.SetQuiet(false)
 		t.Logf("quiet=%v: %d prompts for install, upgrade and uninstall", quiet, total)
 		// Measured on 29.11.2026 with Helm 4.3.1: 11 (install 5, upgrade 2,
-		// uninstall 4), and 10 in quiet mode (the upgrade's replicas 1 → 2
-		// of the Deployment passes quietly). Until wave 3 [r] made it 10
+		// uninstall 4), the same in quiet mode (Helm 4's server-side apply
+		// asks). Until wave 3 [r] made it 10
 		// outside quiet mode (the install's Service passed on it); 12 and
 		// 11 after round 4, 10 and 9 before it, when every record create
 		// passed on the grant unseen (R4-C1), and 21 on 5b49737. The
 		// three deletes of uninstall, the creates and the install's record
 		// are always asked.
+		// In quiet mode also 11 since review round 2 of quiet mode: Helm 4
+		// writes with server-side apply, which quiet mode always asks (it
+		// was 10, the upgrade's scale up passing).
 		limit := 11
-		if quiet {
-			limit = 10
-		}
 		if total > limit {
 			t.Errorf("quiet=%v: %d prompts, want at most %d", quiet, total, limit)
 		}

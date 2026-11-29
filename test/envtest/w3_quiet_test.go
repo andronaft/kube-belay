@@ -54,7 +54,8 @@ func (e *Env) kubectlAnswering(t *testing.T, yes bool, stdin string, args ...str
 func quietEnv(t *testing.T) *Env {
 	e := need(t)
 	e.srv.SetQuiet(true)
-	t.Cleanup(func() { e.srv.SetQuiet(false) })
+	e.srv.SetQuietAnnotationDomains([]string{"example.com"})
+	t.Cleanup(func() { e.srv.SetQuiet(false); e.srv.SetQuietAnnotationDomains(nil) })
 	return e
 }
 
@@ -206,15 +207,14 @@ func TestW3QuietEverydayActions(t *testing.T) {
 			}
 			t.Logf("quiet=%v: %d writes reached the API server", quiet, writes)
 			// The plan's target is at most 8; it is not met. Measured on
-			// 29.11.2026: 10 before review round 1, 16 after it. ConfigMap
-			// data is no quiet change any more (5, 12), a ConfigMap
-			// annotation neither (23), and kubectl set image, set env and a
-			// client-side apply of a Deployment send a strategic merge patch
-			// with $setElementOrder/containers, which quiet mode asks (8, 13,
-			// 19, 20); 4 are one kubectl apply --server-side on an object made
-			// with client-side apply. This checks it does not get worse.
-			if quiet && total > 16 {
-				t.Errorf("quiet mode: %d prompts for the 25 actions, measured 16 (the plan's target is 8)", total)
+			// 29.11.2026: 10 before review round 1, 16 after it, 14 after
+			// round 2. ConfigMap data and annotations are no quiet change
+			// (5, 12, 23); an unprefixed annotation asks (15); env is no shape
+			// (13); 4 are one kubectl apply --server-side (24). kubectl set
+			// image and a client-side apply of an image pass again (8, 19,
+			// 20). This checks it does not get worse.
+			if quiet && total > 14 {
+				t.Errorf("quiet mode: %d prompts for the 25 actions, measured 14 (the plan's target is 8)", total)
 			}
 			if !quiet && total < 15 {
 				t.Errorf("without quiet mode: only %d prompts; every write should ask", total)
@@ -259,27 +259,26 @@ func TestW3QuietAdversarial(t *testing.T) {
 	asks("aws-auth outside kube-system", "", "data.mapRoles", "patch", "configmap", "aws-auth", "--type=merge", "-p", `{"data":{"mapRoles":"- rolearn: x"}}`)
 	// An image tag change that also changes the registry.
 	asks("registry change", "", "registry or repository", "patch", "deployment", "web", "-p", `{"spec":{"template":{"spec":{"containers":[{"name":"web","image":"evil.example.net/nginx:1.25.4"}]}}}}`)
-	asks("kubectl set image (a $setElementOrder directive)", "", "$setElementOrder", "set", "image", "deployment/web", "web=nginx:1.25.4")
 	// Replicas up under an autoscaler.
 	asks("scale under an HPA", "", "targets it", "scale", "deployment", "api", "--replicas=3")
 	// A patch to /status.
 	asks("status patch", "", "/status", "patch", "deployment", "web", "--subresource=status", "--type=merge", "-p", `{"status":{"replicas":9}}`)
 	// Server-side apply taking field ownership.
-	asks("server-side apply takes ownership", strings.Replace(strings.ReplaceAll(strings.Split(w3Day, "---\n")[2], "NS", ns), "LOG_LEVEL: info", "LOG_LEVEL: trace", 1), "owner",
+	asks("server-side apply takes ownership", strings.Replace(strings.ReplaceAll(strings.Split(w3Day, "---\n")[2], "NS", ns), "LOG_LEVEL: info", "LOG_LEVEL: trace", 1), "server-side apply",
 		"apply", "--server-side", "--force-conflicts", "--field-manager=agent", "-f", "-")
 	// The same write twice with different bodies: the first passes, the
 	// second (also a label) is asked. (Deployment web was refused above,
 	// which keeps it out of quiet mode for an hour: worker is used.)
-	passes("annotation", "", "patch", "deployment", "worker", "--type=merge", "-p", `{"metadata":{"annotations":{"note":"a"}}}`)
-	asks("annotation with a label", "", "labels", "patch", "deployment", "worker", "--type=merge", "-p", `{"metadata":{"labels":{"x":"y"},"annotations":{"note":"b"}}}`)
-	asks("after a no to the object", "", "you said no", "patch", "deployment", "web", "--type=merge", "-p", `{"metadata":{"annotations":{"note":"c"}}}`)
+	passes("annotation", "", "patch", "deployment", "worker", "--type=merge", "-p", `{"metadata":{"annotations":{"example.com/note":"a"}}}`)
+	asks("annotation with a label", "", "labels", "patch", "deployment", "worker", "--type=merge", "-p", `{"metadata":{"labels":{"x":"y"},"annotations":{"example.com/note":"b"}}}`)
+	asks("after a no to the object", "", "you said no", "patch", "deployment", "web", "--type=merge", "-p", `{"metadata":{"annotations":{"example.com/note":"c"}}}`)
 	// A multi-document apply: the harmless object passes, the other is
 	// asked on its own.
 	// (web, worker and api were refused above, which keeps them out of
 	// quiet mode for an hour: a fresh Deployment calm is used.)
 	calm := strings.Replace(strings.ReplaceAll(strings.Split(w3Day, "---\n")[3], "NS", ns), "name: api,", "name: calm,", 1)
 	e.setup(t, calm, "apply", "-f", "-")
-	multi := strings.Replace(calm, "metadata: {name: calm, namespace: "+ns+"}", "metadata: {name: calm, namespace: "+ns+", annotations: {ticket: OPS-2}}", 1) +
+	multi := strings.Replace(calm, "metadata: {name: calm, namespace: "+ns+"}", "metadata: {name: calm, namespace: "+ns+", annotations: {example.com/ticket: OPS-2}}", 1) +
 		"---\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: extra, namespace: " + ns + "}\ndata: {a: b}\n"
 	asked, r := e.kubectlAnswering(t, false, multi, append([]string{"apply", "-f", "-"}, n...)...)
 	if len(asked) != 1 || !strings.Contains(asked[0].target, "configmap/extra") || !strings.Contains(r.stdout, "deployment.apps/calm configured") {

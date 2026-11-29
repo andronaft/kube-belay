@@ -217,7 +217,7 @@ func TestW3ReviewScaleIsBoundedAndANoHolds(t *testing.T) {
 		t.Errorf("%d quiet steps, replicas %d; want 2 → 3 → 4 quiet and 5 asked", quiet, e.replicas(t, ns, "web"))
 	}
 	// A no (to 4 → 5 above) keeps every write to web out of quiet mode.
-	asked, _ := e.kubectlAnswering(t, false, "", "annotate", "deployment", "web", "owner=alice", "-n", ns)
+	asked, _ := e.kubectlAnswering(t, false, "", "annotate", "deployment", "web", "example.com/owner=alice", "-n", ns)
 	if len(asked) != 1 || !strings.Contains(asked[0].quiet, "you said no") {
 		t.Errorf("after the no: asked %v", asked)
 	}
@@ -313,7 +313,7 @@ func TestW3ReviewLogKeepsWholeValues(t *testing.T) {
 	ns := e.namespace(t, "w3r-long")
 	e.setup(t, strings.ReplaceAll(strings.Split(w3Day, "---\n")[0], "NS", ns), "apply", "-f", "-")
 	v := "routine note, see ticket 1234, nothing else changes here; " + strings.Repeat("x", 200) + " tail-marker-end"
-	asked, r := e.kubectlAnswering(t, true, "", "annotate", "deployment", "web", "note="+v, "-n", ns)
+	asked, r := e.kubectlAnswering(t, true, "", "annotate", "deployment", "web", "example.com/note="+v, "-n", ns)
 	if len(asked) != 0 || r.err != nil {
 		t.Fatalf("asked %v %s", asked, r)
 	}
