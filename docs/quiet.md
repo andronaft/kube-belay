@@ -37,8 +37,9 @@ A write passes quietly only when all of these hold:
 3. The dry run succeeded, on an API kube-belay trusts to dry-run (not an aggregated API), and no consequence rule
    found anything above info. Nothing is "could not check" (KB152, KB109). The only info finding allowed is KB116
    (rolling restart) with an image change.
-4. The policy asks only by its default for writes. A rule of yours that asks still asks, and nothing passes quietly
-   while you have paused the agent with `[p]`.
+4. The policy asks only by its default for writes. A rule of yours that asks still asks, nothing passes quietly
+   while you have paused the agent with `[p]`, and a request you said no to (the same method, path and body) does
+   not pass quietly for an hour afterwards.
 5. kube-belay compares the dry run's answer with the stored object field by field, and **every** difference is one
    of the four shapes below, all of the same shape. Two shapes in one write are asked.
 

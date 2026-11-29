@@ -273,6 +273,10 @@ func (p qpath) is(parts ...string) bool { return reflect.DeepEqual([]string(p), 
 
 func (p qpath) String() string { return strings.Join(p, ".") }
 
+// key is the path as a map key: its parts cannot run together, as they can
+// in String when a key holds a dot.
+func (p qpath) key() string { return strings.Join(p, "\x00") }
+
 func all(ps []qpath, f func(qpath) bool) bool {
 	for _, p := range ps {
 		if !f(p) {
@@ -443,12 +447,12 @@ func lastAppliedFollows(before, after map[string]any, changed []qpath) string {
 	qdiff(ob, oa, nil, &paths)
 	want := map[string]bool{}
 	for _, p := range changed {
-		want[p.String()] = true
+		want[p.key()] = true
 	}
 	for _, p := range paths {
 		lv, lok := qget(oa, p)
 		ov, ook := qget(after, p)
-		if !want[p.String()] || lok != ook || !reflect.DeepEqual(lv, ov) {
+		if !want[p.key()] || lok != ook || !reflect.DeepEqual(lv, ov) {
 			return "kubectl's last-applied record changes in " + p.String() + ", which is not what the write changes"
 		}
 	}

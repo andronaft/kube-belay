@@ -481,6 +481,9 @@ func (s *Server) handle(w http.ResponseWriter, p *request, repeat string) {
 		if req.Class == classify.Connect && v.By == "" {
 			s.Grants.AddDeny(fp, approve.Deny{AskID: a.ID, Note: v.Note, Expires: s.now().Add(ConnectRetryWindow)})
 		}
+		if v.By == "" {
+			s.quietNo(fp)
+		}
 		s.deny(w, p, audit.Verdict{Action: "deny", By: verdictBy(v), Reason: v.Note, WaitMs: s.since(p)}, text)
 		return
 	}
@@ -618,6 +621,9 @@ func (s *Server) late(a *approve.Ask, v approve.Verdict) {
 	verdict := &audit.Verdict{Action: "deny", By: verdictBy(v), Reason: v.Note}
 	if v.Pause {
 		s.pause()
+	}
+	if v.Action != policy.Allow && v.By == "" {
+		s.quietNo(a.Fingerprint)
 	}
 	if v.Action == policy.Allow {
 		s.Grants.AddOneShot(approve.OneShot{AskID: a.ID, Fingerprint: a.Fingerprint, Reviewed: a.Reviewed})

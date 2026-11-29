@@ -124,3 +124,29 @@ rules:
 		t.Fatal("written while paused")
 	}
 }
+
+// A person's no to a request keeps the same request from passing quietly
+// later (asked first because a rule asked, here; in life because the
+// autoscalers could not be read for a moment).
+func TestQuietRemembersANo(t *testing.T) {
+	h, _ := quietHarness(t, "")
+	h.srv.SetQuiet(false)
+	ch := h.async("PATCH", cmPath, patch)
+	h.q.Answer(h.next(), approve.Verdict{Action: policy.Deny})
+	wait(t, ch)
+	h.srv.SetQuiet(true)
+	ch = h.async("PATCH", cmPath, patch)
+	a := h.next()
+	if !strings.Contains(a.Quiet, "you said no to this same request") {
+		t.Fatalf("quiet reason %q", a.Quiet)
+	}
+	h.q.Answer(a, approve.Verdict{Action: policy.Deny})
+	wait(t, ch)
+	// Another body is another request.
+	if r := h.do("PATCH", cmPath, `{"data":{"k":"other"}}`, nil); r.code != 200 {
+		t.Fatalf("%d %s", r.code, r.body)
+	}
+	if len(h.writes()) != 1 {
+		t.Fatalf("writes %v", h.writes())
+	}
+}

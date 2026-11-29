@@ -26,7 +26,16 @@ type quietState struct {
 	total int       // this session
 	what  []string  // the ones not printed yet, for the count line
 	timer *time.Timer
+	// refused are the requests (fingerprints) a person said no to: the
+	// same request never passes quietly afterwards, for QuietNoFor (a
+	// write asked because the autoscalers could not be read, refused, and
+	// sent again must not pass when the read works).
+	refused map[string]time.Time
 }
+
+// QuietNoFor is how long a person's no keeps the same request from passing
+// quietly.
+const QuietNoFor = time.Hour
 
 // QuietShown is how many quiet writes the count line names one by one.
 const QuietShown = 5
@@ -68,6 +77,10 @@ func (s *Server) quietly(w http.ResponseWriter, p *request) bool {
 	}
 	if _, paused := s.paused(); paused {
 		p.quietWhy = "you paused the agent"
+		return false
+	}
+	if s.quietRefused(p.req.Fingerprint(s.Up.Context)) {
+		p.quietWhy = "you said no to this same request before"
 		return false
 	}
 	in := p.in
@@ -120,4 +133,27 @@ func (s *Server) flushQuiet() {
 		what = what[:QuietShown]
 	}
 	s.Out.Printf("%s  write  QUIET  %d write(s) passed quietly since %s, %d this session: %s%s", s.clock(), n, since.Format("15:04:05"), total, strings.Join(what, "; "), more)
+}
+
+// quietNo remembers that a person said no to a request.
+func (s *Server) quietNo(fp string) {
+	s.qs.mu.Lock()
+	defer s.qs.mu.Unlock()
+	if s.qs.refused == nil {
+		s.qs.refused = map[string]time.Time{}
+	}
+	now := s.now()
+	for k, t := range s.qs.refused {
+		if now.Sub(t) > QuietNoFor {
+			delete(s.qs.refused, k)
+		}
+	}
+	s.qs.refused[fp] = now
+}
+
+func (s *Server) quietRefused(fp string) bool {
+	s.qs.mu.Lock()
+	defer s.qs.mu.Unlock()
+	t, ok := s.qs.refused[fp]
+	return ok && s.now().Sub(t) <= QuietNoFor
 }
