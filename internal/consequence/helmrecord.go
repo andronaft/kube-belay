@@ -211,6 +211,22 @@ func riskyDocs(prev, cur *HelmRelease) []string {
 		}
 		if risks := PodRisks(PodSpecOf(doc)); len(risks) > 0 && strings.Join(risks, "; ") != strings.Join(PodRisks(PodSpecOf(old)), "; ") {
 			out = append(out, key+" ("+strings.Join(risks, "; ")+")")
+			continue
+		}
+		if kobj.Kind(doc) == "Service" && (changed(old, doc, "spec", "type") || changed(old, doc, "spec", "externalIPs") || changed(old, doc, "spec", "externalName")) {
+			out = append(out, key+" (how it is exposed changes)")
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// changedDocs are the objects both revisions list whose manifest differs.
+func changedDocs(prev, cur *HelmRelease) []string {
+	var out []string
+	for key, doc := range cur.docs {
+		if old, ok := prev.docs[key]; ok && !reflect.DeepEqual(doc, old) {
+			out = append(out, key)
 		}
 	}
 	sort.Strings(out)
@@ -242,6 +258,13 @@ func (c *checker) helmNewRevision(a, prev *HelmRelease, tells string) {
 		parts = append(parts, fmt.Sprintf("%d manifest document(s) kube-belay could not read", a.Unreadable))
 	}
 	head := fmt.Sprintf("release %s, revision %d, status %s", safeText(a.Name, 100), a.Version, safeText(a.Status, 30))
+	// A rollback to a revision applies its stored manifests as they are.
+	// kube-belay cannot tell an upgrade's new text from a forged one, so it
+	// names the objects whose text differs and does not call them harmless.
+	text := "the manifests' text is the same too"
+	if ch := changedDocs(prev, a); len(ch) > 0 {
+		text = fmt.Sprintf("the text of %d of them differs (%s), which kube-belay does not judge: a later `helm rollback` to this revision applies that text as it is", len(ch), listOf(ch, 10))
+	}
 	switch {
 	case len(parts) > 0:
 		if len(gone) > 0 {
@@ -250,11 +273,11 @@ func (c *checker) helmNewRevision(a, prev *HelmRelease, tells string) {
 		c.add("KB154", "%s: %s; %s. Helm's next upgrade of this release deletes listed objects the new chart lacks, rollback re-applies them, uninstall deletes them and runs the hooks, with the credentials of whoever runs Helm",
 			tells, head, strings.Join(parts, "; "))
 	case len(gone) > 0:
-		c.addSev("KB154", Warn, nil, "a new Helm release record (%s) no longer lists %s, which revision %d listed: Helm stops managing them (an upgrade deletes them, and each delete is asked on its own); the other %d object(s) and the hooks are the same",
-			head, listOf(gone, 20), prev.Version, len(a.Objects))
+		c.addSev("KB154", Warn, nil, "a new Helm release record (%s) no longer lists %s, which revision %d listed: Helm stops managing them (an upgrade deletes them, and each delete is asked on its own); the other %d object(s) and the hooks are the same; %s",
+			head, listOf(gone, 20), prev.Version, len(a.Objects), text)
 	default:
-		c.addSev("KB154", Info, nil, "a new Helm release record (%s) that lists the same %d object(s) and the same hooks as revision %d: Helm gets nothing new to manage, delete or run; the manifests' text, the chart or the values change, as in every upgrade",
-			head, len(a.Objects), prev.Version)
+		c.addSev("KB154", Info, nil, "a new Helm release record (%s) that lists the same %d object(s) and the same hooks as revision %d: no new object for Helm to manage or delete and no new hook to run; %s",
+			head, len(a.Objects), prev.Version, text)
 	}
 }
 

@@ -286,6 +286,7 @@ func Evaluate(in *Input, cfg Config) []Finding {
 	if sim == nil {
 		return nil
 	}
+	c.namespaceFinalize()
 	switch {
 	case sim.Err != nil:
 		possible := PossibleFor(in.Req)
