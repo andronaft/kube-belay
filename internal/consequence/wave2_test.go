@@ -1,6 +1,7 @@
 package consequence
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -321,4 +322,22 @@ func TestEverydayWritesStayQuiet(t *testing.T) {
 	if ids(fs) != "KB116" {
 		t.Errorf("image bump: want KB116 only, got %s", ids(fs))
 	}
+}
+
+// Review of wave 2: a scale up inside the autoscaler's range is info; a
+// write to a namespace's /finalize is KB126 whatever its dry run says.
+func TestWave2ReviewFixes(t *testing.T) {
+	hpa := func(in *Input) { in.Autoscalers = []blast.Autoscaler{{Name: "web", Min: 2, Max: 10}} }
+	up := strings.Replace(deploy("nginx:1.27", res512, rolling), "replicas: 3", "replicas: 8", 1)
+	if f := find(eval(t, "PATCH", dURL, deploy("nginx:1.27", res512, rolling), up, hpa), "KB128"); f == nil || f.Severity != Info {
+		t.Fatalf("scale up inside the range: info, got %+v", f)
+	}
+	down := strings.Replace(deploy("nginx:1.27", res512, rolling), "replicas: 3", "replicas: 2", 1)
+	if f := find(eval(t, "PATCH", dURL, deploy("nginx:1.27", res512, rolling), down, hpa), "KB128"); f == nil || f.Severity != Warn {
+		t.Fatalf("scale down under an autoscaler: warn, got %+v", f)
+	}
+	ns := "apiVersion: v1\nkind: Namespace\nmetadata: {name: shop}\nspec: {finalizers: []}\n"
+	must(t, eval(t, "PUT", "/api/v1/namespaces/shop/finalize", ns, ns), "KB126", "namespace shop", "without waiting for what is in it")
+	in := &Input{Req: rq("PUT", "/api/v1/namespaces/shop/finalize", "{}"), Sim: &simulate.Simulation{Err: errors.New("no dry run"), Untrusted: true}}
+	must(t, Evaluate(in, Config{}), "KB126", "namespace shop")
 }

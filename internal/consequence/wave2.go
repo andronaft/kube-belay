@@ -114,7 +114,11 @@ func (c *checker) autoscaled(before, after map[string]any) {
 	if newR < h.Min || newR > h.Max {
 		outside = fmt.Sprintf("; %d is outside its range", newR)
 	}
-	c.add("KB128", "HorizontalPodAutoscaler %s sets the replicas of %s/%s (between %d and %d): it changes this number again, usually within seconds, so %d → %d does not last%s",
+	sev := Warn
+	if newR > oldR && outside == "" {
+		sev = Info // a scale up inside its range: it may scale down again, nothing stops
+	}
+	c.addSev("KB128", sev, nil, "HorizontalPodAutoscaler %s sets the replicas of %s/%s (between %d and %d): it changes this number again, usually within seconds, so %d → %d does not last%s",
 		safeText(h.Name, 120), classify.Singular(c.in.Req.Resource), safeText(c.in.Req.Name, 120), h.Min, h.Max, oldR, newR, outside)
 }
 
@@ -270,6 +274,19 @@ var finalizerNotes = map[string]string{
 	"orphan":                                      "it keeps the owner until its dependents are released",
 	"service.kubernetes.io/load-balancer-cleanup": "it keeps a Service until its cloud load balancer is deleted",
 	"kubernetes":                                  "it keeps a namespace until everything in it is deleted",
+}
+
+// namespaceFinalize is KB126 for a write to a namespace's /finalize
+// subresource, which is how its spec.finalizers are removed: the delete of
+// the namespace finishes without waiting for what is in it. The API
+// server's dry run of it is not always possible, so this does not depend
+// on one.
+func (c *checker) namespaceFinalize() {
+	r := c.in.Req
+	if r.Resource != "namespaces" || r.Group != "" || r.Subresource != "finalize" {
+		return
+	}
+	c.add("KB126", "writes the finalizers of namespace %s (its /finalize subresource): removing them finishes the delete of the namespace without waiting for what is in it, so objects and what they hold outside the cluster (volumes, load balancers) can be left behind with nothing to clean them up", safeText(r.Name, 63))
 }
 
 func (c *checker) finalizers(before, after map[string]any) {

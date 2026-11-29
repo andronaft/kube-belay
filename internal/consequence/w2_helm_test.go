@@ -28,7 +28,7 @@ func TestHelmNewRevision(t *testing.T) {
 	// hook has not run yet in the new record).
 	fresh := []any{map[string]any{"name": "migrate", "kind": "Job", "manifest": "kind: Job\nspec: {a: 1}", "events": []any{"pre-upgrade"}, "last_run": map[string]any{}}}
 	fs := eval(record(t, "app", 4, "pending-upgrade", twoObjects+web("nginx:1.28", "")+role("get"), fresh, nil), prev)
-	must(t, fs, "KB154", "release app, revision 4, status pending-upgrade", "the same 4 object(s) and the same hooks as revision 3", "nothing new to manage, delete or run")
+	must(t, fs, "KB154", "release app, revision 4, status pending-upgrade", "the same 4 object(s) and the same hooks as revision 3", "the text of 1 of them differs (Deployment web)", "`helm rollback` to this revision applies that text")
 	if sev(fs) != Info {
 		t.Fatalf("the same objects and hooks: info, got %s", sev(fs))
 	}
@@ -65,6 +65,15 @@ func TestHelmNewRevision(t *testing.T) {
 	}
 	fs = eval(record(t, "app", 4, "deployed", twoObjects+web("nginx:1.27", "")+role(`"*"`), hook, nil), prev)
 	must(t, fs, "KB154", "Role app (what it grants changes)")
+	// A Service whose exposure changes under the same name.
+	svc := func(t string) string {
+		return "---\napiVersion: v1\nkind: Service\nmetadata:\n  name: web\nspec:\n  type: " + t + "\n"
+	}
+	fs = eval(record(t, "app", 4, "deployed", twoObjects+svc("LoadBalancer"), hook, nil), record(t, "app", 3, "deployed", twoObjects+svc("ClusterIP"), hook, nil))
+	must(t, fs, "KB154", "Service web (how it is exposed changes)")
+	if sev(fs) != High {
+		t.Fatalf("a Service newly exposed: high, got %s", sev(fs))
+	}
 	// An object the new chart lacks: a warning that names it.
 	fs = eval(record(t, "app", 4, "pending-upgrade", twoObjects+web("nginx:1.28", ""), hook, nil), prev)
 	must(t, fs, "KB154", "no longer lists Role app, which revision 3 listed")
