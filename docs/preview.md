@@ -46,7 +46,10 @@ reads back the record it "wrote", does not find it and ends with an error: that 
   body, the body's `dryRun: [All]`, because the API server then ignores the query). It refuses protocol upgrades.
   Anything else is an error before it leaves your machine.
 - exec, attach, port-forward, proxy, token requests and impersonation are refused. An access review
-  (`kubectl auth can-i`) is sent as a dry run too.
+  (`kubectl auth can-i`) is sent as a dry run too. Each request refused this way is listed in the report ("kube-belay
+  REFUSED n request(s) … NOT previewed", `refusedRequests` in `-o json`), and `--fail-on` counts it as not judged.
+  A client that fails before any write reads "FAILED … kube-belay does NOT know what the command would do", not
+  "sent no write" (both since the review of the hook, round 1).
 - A write to an aggregated API (metrics-server and the like) is not dry-run, because such a server may ignore
   `dryRun`; it is shown as "could not preview".
 - Secret values do not reach the client, except Helm's own release records, which Helm cannot work without; and the
@@ -63,17 +66,40 @@ scale, set, label, annotate, rollout, autoscale, expose, taint, cordon, uncordon
 auth; helm: install, upgrade, uninstall, rollback, test, status, list, get, history). A plugin is another program, and
 `exec`, `port-forward`, `edit` and `cp` have nothing to preview.
 
+So that exactly the subcommand it checked is the one that runs (since the review of the Claude Code hook, round 1):
+
+- **The subcommand comes first**: `kubectl delete ns shop -n x`, not `kubectl -n x delete ns shop`. kubectl and
+  Helm find their subcommand by skipping flags, and a flag they do not know takes the next word as its value; before
+  this rule, `kubectl --helm-command apply kustomize kz --enable-helm --helm-command=./evil` was checked as `apply`
+  and ran `kubectl kustomize`, which ran `./evil`.
+- **A subcommand with children names a built-in one next**: `create configmap` (and its short names), `create secret
+  generic|tls|docker-registry`, `create service clusterip|…`, `set image|env|…`, `rollout restart|undo|…`, `auth
+  can-i|reconcile|whoami`, `apply set-last-applied|view-last-applied`, `helm get values|…`. An unknown child of
+  `kubectl create` is a plugin (`kubectl-create-zzz` on `PATH`). `apply edit-last-applied` (an editor) and `create
+  token` (a credential) are not run. With `create -f` or `apply -f`, no other word may be a child's name.
+- **Every flag must be known**, with whether it takes the next argument as its value, for that subcommand. The table
+  (`internal/cli/previewflags_gen.go`) is measured on kubectl 1.34 and Helm 4.3 by `scripts/gen_preview_flags.py`:
+  a flag that takes a value only after `=` (`--dry-run`, `--validate`, `--cascade`, Helm's `--wait`) is told apart
+  by running it before `--help`. A flag that is not in the table is refused. With another version of kubectl or
+  Helm, a newer flag is refused; regenerate the table for it.
+
 The client gets a temporary kubeconfig that points at kube-belay. So that it cannot reach the cluster any other way,
 `preview` refuses flags that name another kubeconfig, server, credential or identity (`--kubeconfig`, `--server`/`-s`,
 `--context`, `--cluster`, `--user`, `--token`, `--as…`, the TLS flags, `--kuberc`; Helm's `--kube-…`), and
-`--post-renderer`, which runs a local program. It drops `KUBECONFIG`, `HELM_KUBE…`, `HELM_DRIVER…`,
-`KUBECTL_EXTERNAL_DIFF` and the in-cluster variables from the client's environment, switches kuberc off, and gives
-Helm an empty plugin folder: a downloader plugin (helm-secrets' `secrets://`, for one) is a local program Helm would
+`--post-renderer`, which runs a local program, `--edit` (an editor), and flags that write files where the command
+says (kubectl `--cache-dir`, `--profile`, `--profile-output`; Helm `--output-dir`, `--dependency-update`). It drops
+`KUBECONFIG`, every `KUBECTL_…` variable, `HELM_KUBE…`, `HELM_DRIVER…`, `EDITOR`, `VISUAL`, `KUBE_EDITOR` and the
+in-cluster variables from the client's environment, switches kuberc off, gives the client a `PATH` of its own folder
+and the system folders only (no plugin from a folder the caller's `PATH` adds), and gives Helm an empty plugin
+folder: a downloader plugin (helm-secrets' `secrets://`, for one) is a local program Helm would
 run for a chart reference, so in a preview such a reference fails with "scheme not supported".
 
 What `preview` does not stop: the client still reads local files and fetches what you name (`kubectl apply -f
 https://…`, `-k` with a remote base, a chart from a repository) by itself, outside kube-belay. What it fetches is
 still only dry-run.
+
+The client runs in a process group of its own; the whole group is killed when the preview stops the client and
+when the client ends.
 
 `kubectl delete` gets `--wait=false`: nothing is deleted, so kubectl would wait for the object to go for ever. The
 delete request is the same.

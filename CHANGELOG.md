@@ -11,8 +11,22 @@ Wave 2: prompts that say something new, and one command to see what kube-belay s
   Claude Code's own permission prompt. It never answers "allow". A command with any shell metacharacter, a wrapper or
   a path is not looked at and nothing is run ("did not look"); reads cost no run; URLs, `-k`, flags that write files
   and a client inside the project folder are refused; on its own timeout or an error it asks. `--print-settings`
-  prints the settings block (exec form, `onFailure: "block"`). It sees only command text: an addition to the proxy,
-  not a gate. [docs/claude-code-hook.md](docs/claude-code-hook.md).
+  prints the settings block (exec form, `onFailure: "block"`, matcher `Bash|PowerShell`). It sees only command text:
+  an addition to the proxy, not a gate. Review round 1 found seven holes, all fixed before release (F1 below; zsh
+  `=word` expansion; `-h` read as help when it was a file name; agent text echoed by the API server; a failed client
+  read as "no write"; editors; children of the client that outlived the hook).
+  [docs/claude-code-hook.md](docs/claude-code-hook.md).
+- **`preview` checks that the subcommand it previews is the one that runs** (review of the hook, round 1, F1,
+  critical; `preview` had the hole since wave 2): an unknown flag in front of the subcommand moved it, and
+  `kubectl --helm-command apply kustomize kz --enable-helm --helm-command=./evil` ran the agent's program. Now the
+  subcommand comes first, a subcommand with children names a built-in one, and every flag must be in a table of
+  kubectl 1.34's and Helm 4.3's flags with whether it takes a value (measured on the binaries; unknown flags are
+  refused). `kubectl -n x delete …` is now refused: put flags after the subcommand. Also refused: `--edit`,
+  `apply edit-last-applied`, `create token`, `--cache-dir`, `--profile*`, Helm `--output-dir` and
+  `--dependency-update`. The client gets a `PATH` of its own folder and the system folders, no `KUBECTL_*`,
+  `EDITOR` or `VISUAL`, and runs in its own process group. Requests kube-belay refuses (exec, attach, proxy, an
+  upgrade) are listed (`refusedRequests`) and count for `--fail-on`; a client that fails before any write says
+  kube-belay does not know what the command would do. KB151 quotes the API server's message as its words.
 - `kube-belay preview -- kubectl|helm …` runs the command against your cluster and changes nothing: reads pass, every
   write is dry-run on the API server, explained, and answered with the dry run's result, so Helm and a multi-object
   apply show every write. Nothing leaves kube-belay without `dryRun=All` (a guard on every transport applies the API
