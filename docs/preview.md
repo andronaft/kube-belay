@@ -49,7 +49,7 @@ reads back the record it "wrote", does not find it and ends with an error: that 
   (`kubectl auth can-i`) is sent as a dry run too. Each request refused this way is listed in the report ("kube-belay
   REFUSED n request(s) … NOT previewed", `refusedRequests` in `-o json`), and `--fail-on` counts it as not judged.
   A client that fails before any write reads "FAILED … kube-belay does NOT know what the command would do", not
-  "sent no write" (both since the review of the hook, round 1).
+  "sent no write".
 - A write to an aggregated API (metrics-server and the like) is not dry-run, because such a server may ignore
   `dryRun`; it is shown as "could not preview".
 - Secret values do not reach the client, except Helm's own release records, which Helm cannot work without; and the
@@ -66,11 +66,13 @@ scale, set, label, annotate, rollout, autoscale, expose, taint, cordon, uncordon
 auth; helm: install, upgrade, uninstall, rollback, test, status, list, get, history). A plugin is another program, and
 `exec`, `port-forward`, `edit` and `cp` have nothing to preview.
 
-So that exactly the subcommand it checked is the one that runs (since the review of the Claude Code hook, round 1):
+So that exactly the subcommand it checked is the one that runs (reviewers of a Claude Code hook over `preview`, which
+is not shipped, showed each of these going wrong; see [design.md](design.md#tried-not-shipped-a-claude-code-hook-over-preview)):
 
-- **The subcommand comes first**, after at most the namespace and the context: only `-n V`, `--namespace V`, `--namespace=V` and the context flag in the same forms may come before the subcommand (`kubectl -n x delete ns
-  shop`), with a value that is a plain name, not starting with `-` and not a subcommand's name (`-n apply`, `-n
-  proxy`, `-n plugin` are refused). Any other flag goes after the subcommand. kubectl and
+- **The subcommand comes first**, after at most the namespace: only `-n V`, `--namespace V` and `--namespace=V` may
+  come before it (`kubectl -n x delete ns shop`), with a value that is a plain name, not starting with `-` and not a
+  subcommand's name (`-n apply`, `-n proxy`, `-n plugin` are refused); the client's own `--context` is refused
+  everywhere, since `preview` has its own. Any other flag goes after the subcommand. kubectl and
   Helm find their subcommand by skipping flags, and a flag they do not know takes the next word as its value; before
   this rule, `kubectl --helm-command apply kustomize kz --enable-helm --helm-command=./evil` was checked as `apply`
   and ran `kubectl kustomize`, which ran `./evil`.
@@ -80,8 +82,7 @@ So that exactly the subcommand it checked is the one that runs (since the review
   `kubectl create` is a plugin (`kubectl-create-zzz` on `PATH`). `apply edit-last-applied` (an editor) and `create
   token` (a credential) are not run. With `create -f` or `apply -f`, no other word may be a child's name.
 - **`--` is no flag's value**, and a bare `--` is allowed only before the container command of `kubectl run` and
-  `create deployment|job|cronjob`; `create -f` and `apply -f` take no other word (review of the hook, round 2: `kubectl
-  apply --field-manager -- edit-last-applied …` ran an editor).
+  `create deployment|job|cronjob`; `create -f` and `apply -f` take no other word (`kubectl apply --field-manager -- edit-last-applied …` ran an editor).
 - **Every flag must be known**, with whether it takes the next argument as its value, for that subcommand. The table
   (`internal/cli/previewflags_gen.go`) is measured on kubectl 1.34 and Helm 4.3 by `scripts/gen_preview_flags.py`:
   a flag that takes a value only after `=` (`--dry-run`, `--validate`, `--cascade`, Helm's `--wait`) is told apart
@@ -105,17 +106,16 @@ run for a chart reference, so in a preview such a reference fails with "scheme n
 local file (`--set-file`, `-f`, `.Files`) or your kubeconfig into the objects `preview` prints (an image name, a
 ConfigMap value), and a `values.schema.json` `$ref` makes Helm fetch the host it names. `preview` refuses
 `--enable-dns` (host lookups from templates), but it does not stop the rest: you chose to run it. **Do not paste
-`preview` output of an agent-written chart back to the agent.** The Claude Code hook renders no chart at all
-([claude-code-hook.md](claude-code-hook.md#review-round-2-narrower-not-patched)).
+`preview` output of an agent-written chart back to the agent.**
 
 What `preview` does not stop: the client still reads local files and fetches what you name (`kubectl apply -f
 https://…`, `-k` with a remote base, a chart from a repository) by itself, outside kube-belay. What it fetches is
 still only dry-run.
 
 kubectl's discovery and HTTP cache goes into the preview's own temporary folder (`KUBECACHEDIR`), not
-`~/.kube/cache` (review of the hook, round 3). The client's version is read in the folder and environment it runs
-in. Helm's own homes are yours in `preview` (a chart reference needs your repositories); in the Claude Code hook
-they are empty folders.
+`~/.kube/cache`. The client is looked up once on your `PATH`, its symlinks resolved, and that file is probed for its
+version (with a small allowlisted environment, at most 5 s) and run by its path. Helm's own homes are yours (a chart
+reference needs your repositories).
 
 The client runs in a process group of its own; the whole group is killed when the preview stops the client and
 when the client ends.
@@ -141,3 +141,12 @@ delete request is the same.
 
 `preview` is for you, with your kubeconfig, at your terminal. It is not a gate: a command you then run for real is not
 checked against what you previewed. For an agent, use `serve`.
+
+## Can I use this from an agent hook?
+
+Not as shipped. A Claude Code hook that ran `preview` on the agent's command and showed the result in the permission
+prompt was built and attacked in seven review rounds; each round proved a hole, because a hook runs the agent's text
+before you agree, so every program, file, cache, environment variable and settings rule it touches is in reach of
+the agent. It is not in this release: [design.md](design.md#tried-not-shipped-a-claude-code-hook-over-preview) says
+what it was, what each round found and what would have to be true to ship it. Run `preview` yourself, and do not
+paste its output of an agent-written chart back to the agent.

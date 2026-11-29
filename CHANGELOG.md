@@ -6,52 +6,8 @@ Wave 2: prompts that say something new, and one command to see what kube-belay s
 
 ### New
 
-- `kube-belay hook claude-code`: a PreToolUse hook for Claude Code's Bash tool. For one plain kubectl command that
-  writes, or `helm uninstall` / `helm rollback`, it runs `preview` (dry run only) and answers "ask" with the top findings, so they show in
-  Claude Code's own permission prompt. It never answers "allow". A command with any shell metacharacter, a wrapper or
-  a path is not looked at and nothing is run ("did not look"); reads cost no run; URLs, `-k`, flags that write files
-  and a client inside the project folder are refused; on its own timeout or an error it asks. `--print-settings`
-  prints the settings block (exec form, `onFailure: "block"`, matcher `Bash|PowerShell`). It sees only command text:
-  an addition to the proxy, not a gate. Review round 1 found seven holes, all fixed before release (F1 below; zsh
-  `=word` expansion; `-h` read as help when it was a file name; agent text echoed by the API server; a failed client
-  read as "no write"; editors; children of the client that outlived the hook). Review round 2 found three more:
-`--` as a flag's value moved the subcommand (also in `preview`), and a chart the agent wrote read local files and
-the kubeconfig into the reason and fetched a host. So the hook renders no chart (`helm install`/`upgrade` ask "did not
-preview" and name `kube-belay preview`), refuses kubectl's file-reading flags, keeps `-f` inside the command's
-folder, and does not preview a kubectl or Helm of another version than the flag table's. Review round 3 (the
-path agreement held under fuzzing) found six more, fixed: `-f` is read by the hook through the command's folder only
-(no comma, no `..`, no symlink out, one hard link, not from `/` or the home folder) and handed to the client on its
-standard input; the client is looked up once and that file is checked and run (no script, no shim, nothing others
-can write); its cache stays out of your home; the version probe keeps its limit; cluster and command text in the
-reason is quoted and defused. Review round 4 found eight more, fixed: your kubeconfig's exec credential plugin,
-which runs before consent, is checked like the client, pinned and run in an empty folder with a clean PATH, and only
-your current context is previewed; `-f` files are copied into a private folder and read by kubectl one stream per
-file, as the real command reads them; paths are compared by device and inode; FIFOs, limits, signals and look-alike
-characters are handled. Review round 5 found five more, fixed: the copy never overwrites and refuses names that
-differ only by letter case; the session token is not on disk (the client gets it from kube-belay through an
-inherited descriptor); the client, the version probe and your credential plugin get an allowlisted environment, and
-the hook refuses when Claude Code's environment injects a library or sets something the real command would use and
-the preview would not; your plugin runs under a supervisor that kills it with the hook; agent words in refusals are
-quoted. Review round 6 found three more, fixed: the folders Claude Code's settings let the agent write
-(`allowWrite`, `additionalDirectories`) now count as the agent's, so a kubeconfig, credential plugin, kubectl's
-discovery cache or kube-belay there refuses the preview; the token travels through a pipe, never a file. Meant as an
-opt-in addition.
-  [docs/claude-code-hook.md](docs/claude-code-hook.md).
-- **`preview` checks that the subcommand it previews is the one that runs** (review of the hook, round 1, F1,
-  critical; `preview` had the hole since wave 2): an unknown flag in front of the subcommand moved it, and
-  `kubectl --helm-command apply kustomize kz --enable-helm --helm-command=./evil` ran the agent's program. Now the
-  subcommand comes first (only `-n`, `--namespace` and the context flag, with a plain value, may come before it), a subcommand with children names a built-in one, and every flag must be in a table of
-  kubectl 1.34's and Helm 4.3's flags with whether it takes a value (measured on the binaries; unknown flags are
-  refused). Another flag in front of the subcommand (`kubectl -A get pods`) is now refused: put it after. Also refused: `--edit`,
-  `apply edit-last-applied`, `create token`, `--cache-dir`, `--profile*`, Helm `--output-dir` and
-  `--dependency-update`. The client gets a `PATH` of its own folder and the system folders, no `KUBECTL_*`,
-  `EDITOR` or `VISUAL`, and runs in its own process group. Requests kube-belay refuses (exec, attach, proxy, an
-  upgrade) are listed (`refusedRequests`) and count for `--fail-on`; a client that fails before any write says
-  kube-belay does not know what the command would do. KB151 quotes the API server's message as its words. Since
-  the hook's review round 2: `--` is no flag's value and a bare `--` only ends the flags of `kubectl run` and `create
-  deployment|job|cronjob`; `create -f`/`apply -f` take no other word; `--enable-dns` is refused; the client's `PATH`
-  is the system folders only; a client of another version than the table's gets a WARNING line. Since round 3:
-  the client's discovery cache goes to the preview's own folder (`KUBECACHEDIR`), not `~/.kube/cache`.
+- `kube-belay preview` is stricter about what it runs (from seven review rounds of a Claude Code hook over preview,
+  which is not shipped, see "Not shipped" below). Details under Security and Changed.
 - `kube-belay preview -- kubectl|helm …` runs the command against your cluster and changes nothing: reads pass, every
   write is dry-run on the API server, explained, and answered with the dry run's result, so Helm and a multi-object
   apply show every write. Nothing leaves kube-belay without `dryRun=All` (a guard on every transport applies the API
@@ -64,7 +20,41 @@ opt-in addition.
   hand under an autoscaler, KB129 a NetworkPolicy that denies everything, KB130 the default StorageClass, KB155 a
   delete of a custom resource. [docs/rules.md](docs/rules.md).
 
+### Security
+
+- **`preview` could be made to run a different subcommand than the one it checked.** A flag in front of the
+  subcommand that kube-belay took for a boolean swallowed the next word in kubectl's and Helm's own reading, so
+  `kubectl --helm-command apply kustomize kz --enable-helm --helm-command=./evil` was checked as `apply` and ran
+  `kubectl kustomize`, which ran `./evil`; `helm --version install plugin install ./plg` ran a plugin's install hook;
+  `kubectl apply --field-manager -- edit-last-applied …` ran an editor. `preview` merged to `main` after v0.2.0 and is
+  in no release (`git tag --contains` the merge lists none), so no released version has the hole. Fixed: the
+  subcommand comes first (only `-n V`, `--namespace V`, `--namespace=V` may come before it); a subcommand with
+  children names a built-in child next; every flag must be in a table of the flags kubectl 1.34 and Helm 4.3 take on
+  that command, with whether it takes a value (measured on the binaries by `scripts/gen_preview_flags.py`, measured
+  again by an envtest test); unknown flags are refused; `--` is no flag's value and ends the flags only for `kubectl
+  run` and `create deployment|job|cronjob`; `create -f` and `apply -f` take no other word. A seeded fuzz of 1500
+  accepted argument lists finds no case where the real client runs another subcommand.
+- Also refused: `--edit` and `apply edit-last-applied` (an editor), `create token`, `--cache-dir`, `--profile`,
+  `--profile-output`, Helm `--output-dir`, `--dependency-update` and `--enable-dns`.
+- The client gets a `PATH` of the system folders only and is started by its resolved absolute path (no plugin or
+  editor from a folder your `PATH` adds); no `KUBECTL_*`, `EDITOR`, `VISUAL`; it runs in its own process group, killed
+  with everything it started when the preview stops it; its discovery cache goes to the preview's own folder, not
+  `~/.kube/cache`. The version probe gets an allowlisted environment and a time limit.
+- KB151 quotes the API server's message as the server's words, with "kube-belay" in it defused (an object name the
+  agent wrote could read as kube-belay's own line); words of the command in preview's refusals are quoted the same way.
+
 ### Changed
+
+- **Commands `preview` now refuses** (put flags after the subcommand, use a built-in subcommand): a flag in front of
+  the subcommand other than `-n`/`--namespace` (`kubectl -A get pods`, `kubectl --context x …`: `preview` has its own
+  `--context`); a flag kube-belay does not know for that command; an unknown child of `create`, `set`, `rollout`,
+  `auth`, `apply` or `helm get`; a bare `--` outside `run`/`create deployment|job|cronjob`; the flags listed under
+  Security.
+- **A WARNING line** when the client is not kubectl 1.34 or Helm 4.3 (`versionWarning` in `-o json`): another
+  version's flags may be read wrong. The report names the client's path and version (`clientPath`, `clientVersion`).
+- **Requests kube-belay refuses to send** (exec, attach, port-forward, proxy, a token, a protocol upgrade) are listed
+  (`refusedRequests`) and count for `--fail-on`; a client that fails before any write says "FAILED … kube-belay does
+  NOT know what the command would do" instead of "sent no write".
 
 - **KB102 (data loss, critical) fires in three more cases**: a StatefulSet scale-down with `whenScaled: Delete` (on
   kind, scale 3 → 2 destroyed a volume and the prompt said "no known risk"); a write that stops the last pod a claim
@@ -77,6 +67,12 @@ opt-in addition.
   forged revision are not seen; a `helm rollback` to it would apply them.
 - With the new rules, some writes that had no finding now have one at high, so `[r]` and the Helm grant do not cover
   them, and a policy rule with `severityAtLeast: high` now matches them.
+
+### Not shipped
+
+- The Claude Code hook over `preview` (`kube-belay hook claude-code`): seven review rounds each proved a hole, the
+  last one after the fixes held everywhere else; it stays on the branch `feat/w3-hook`. What it was, what each round
+  found and what would have to be true to ship it: [docs/design.md](docs/design.md#tried-not-shipped-a-claude-code-hook-over-preview).
 
 ## v0.2.0 (2026-11-28)
 
