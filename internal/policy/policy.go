@@ -424,7 +424,7 @@ func Default() *Policy {
 // write a policy that lets everything through (R2-H3 of the round-2
 // review). LocalIgnored tells serve to say so.
 func Find(flag string) (string, error) {
-	if flag == BuiltInName {
+	if flag == BuiltInName || flag == QuietName {
 		return "", nil
 	}
 	if flag != "" {

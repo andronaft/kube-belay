@@ -71,6 +71,9 @@ func Render(a *Ask, full bool) string {
 		rule = fmt.Sprintf("%q (%s, line %d)", rule, a.Decision.Source, a.Decision.Line)
 	}
 	fmt.Fprintf(&b, "  Rule: %s\n", rule)
+	if a.Quiet != "" {
+		fmt.Fprintf(&b, "  Quiet mode: asked, because %s\n", s(a.Quiet, 300))
+	}
 	from := s(r.UserAgent, 60)
 	if a.Peer != "" {
 		from += " from " + a.Peer

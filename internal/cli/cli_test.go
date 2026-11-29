@@ -274,6 +274,7 @@ func TestR2LogSummary(t *testing.T) {
 	w.Log(audit.Event{Event: "request", Req: "#5", Class: "write", Verdict: &audit.Verdict{Action: "held", By: "kube-belay", Reason: "hold time ran out"}})
 	w.Log(audit.Event{Event: "request", Req: "#6", Class: "write", Verdict: &audit.Verdict{Action: "allow", By: "grant", Grant: "helm release web2 (#3)"}})
 	w.Log(audit.Event{Event: "request", Req: "#7", Class: "write", Verdict: &audit.Verdict{Action: "deny", By: "policy"}})
+	w.Log(audit.Event{Event: "request", Req: "#8", Class: "write", Verdict: &audit.Verdict{Action: "allow", By: "quiet", Reason: "image tag a:1 → a:2", Shape: "image-tag"}})
 	w.Log(audit.Event{Event: "out_of_band", Req: "#4", Target: "namespace demo", Note: "namespace demo was deleted NOT through kube-belay"})
 	w.Close()
 	for _, flag := range []string{"--log-dir", "-dir", "--dir"} {
@@ -281,8 +282,8 @@ func TestR2LogSummary(t *testing.T) {
 		if code != 0 {
 			t.Fatalf("%s: %d %s", flag, code, errs)
 		}
-		for _, want := range []string{"Session s1: 6 request(s)", "passed without asking you: 1", "asked you: 3 (approved 1, rejected 1, unanswered when the agent was told to wait 1",
-			"earlier yes of yours ([r], a Helm release, a late yes): 1", "denied by a rule, nobody asked: 1", "changes NOT through kube-belay seen: 1", "namespace demo was deleted NOT through kube-belay"} {
+		for _, want := range []string{"Session s1: 7 request(s)", "passed without asking you: 1", "asked you: 3 (approved 1, rejected 1, unanswered when the agent was told to wait 1",
+			"earlier yes of yours (a Helm release, a late yes): 1", "passed quietly, without asking you (quiet mode; kube-belay log shows each with its change): 1", "denied by a rule, nobody asked: 1", "changes NOT through kube-belay seen: 1", "namespace demo was deleted NOT through kube-belay"} {
 			if !strings.Contains(out, want) {
 				t.Errorf("%s: summary misses %q:\n%s", flag, want, out)
 			}
@@ -310,5 +311,51 @@ func TestW1ObserveBannerIsTruthful(t *testing.T) {
 	}
 	if gate := strings.Join(rulesLines(false, []string{"writes: allow"}, time.Second), "\n"); strings.Contains(gate, gateLine) {
 		t.Errorf("gate banner with a weaker rule:\n%s", gate)
+	}
+}
+
+// Quiet mode starts only on a context the person named exactly, and never
+// on a cluster with "prod" in its context, cluster or server name.
+func TestQuietCheck(t *testing.T) {
+	type c struct {
+		policy  string
+		named   []string
+		observe bool
+		ctx     string
+		cluster string
+		host    string
+		on      bool
+		err     string
+	}
+	for _, x := range []c{
+		{policy: "quiet", named: []string{"kind-dev"}, ctx: "kind-dev", cluster: "kind-dev", host: "127.0.0.1", on: true},
+		{policy: "quiet", named: []string{"kind-dev", "minikube"}, ctx: "minikube", cluster: "minikube", host: "192.168.49.2", on: true},
+		{policy: "quiet", named: []string{"kind-dev"}, ctx: "kind-other", cluster: "kind-other", host: "127.0.0.1", on: false},
+		{policy: "quiet", named: []string{"kind-dev"}, ctx: "Kind-Dev", cluster: "x", host: "h", on: false}, // exact names only
+		{policy: "quiet", named: []string{"kind-*"}, ctx: "kind-dev", err: "no wildcards"},
+		{policy: "quiet", named: []string{"*"}, ctx: "kind-dev", err: "no wildcards"},
+		{policy: "quiet", named: nil, ctx: "kind-dev", err: "needs --quiet-context"},
+		{policy: "quiet", named: []string{""}, ctx: "kind-dev", err: "empty name"},
+		{policy: "quiet", named: []string{"PROD-copy"}, ctx: "PROD-copy", err: `contains "prod"`},
+		{policy: "quiet", named: []string{"kind-dev"}, ctx: "kind-dev", cluster: "eks-Production", host: "h", err: `kubeconfig cluster "eks-Production" contains "prod"`},
+		{policy: "quiet", named: []string{"kind-dev"}, ctx: "kind-dev", cluster: "c", host: "api.prod.example.com", err: `API server host "api.prod.example.com" contains "prod"`},
+		{policy: "quiet", named: []string{"dev"}, ctx: "arn:aws:eks:eu-west-1:1:cluster/prod", err: `contains "prod"`},
+		{policy: "quiet", named: []string{"kind-dev"}, observe: true, ctx: "kind-dev", err: "do not go together"},
+		{policy: "", named: []string{"kind-dev"}, ctx: "kind-dev", err: "needs --policy quiet"},
+		{policy: "builtin", named: nil, ctx: "prod", on: false},
+	} {
+		on, lines, err := quietCheck(x.policy, x.named, x.observe, x.ctx, x.cluster, x.host)
+		switch {
+		case x.err != "" && (err == nil || !strings.Contains(err.Error(), x.err)):
+			t.Errorf("%+v: err %v, want %q", x, err, x.err)
+		case x.err == "" && err != nil:
+			t.Errorf("%+v: err %v", x, err)
+		case on != x.on:
+			t.Errorf("%+v: on %v", x, on)
+		case x.policy == "quiet" && err == nil && len(lines) != 1:
+			t.Errorf("%+v: banner %q", x, lines)
+		case x.policy == "quiet" && err == nil && !on && !strings.Contains(lines[0], "OFF"):
+			t.Errorf("%+v: banner %q", x, lines)
+		}
 	}
 }

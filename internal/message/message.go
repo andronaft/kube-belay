@@ -238,6 +238,13 @@ func NotATable(id string, r *classify.Request) string {
 	return fmt.Sprintf("kube-belay: %s asked for a table of Secret names, but the API server answered with something else, which could hold the values; kube-belay did not pass it on. Nothing was returned. Tell your user if you need the list.", what(id, r))
 }
 
+// QuietWarning goes with a write that passed without a person in quiet
+// mode: the person turned it on for this cluster, and kube-belay recognised
+// the write as one of its four changes.
+func QuietWarning(id, what string) string {
+	return fmt.Sprintf("kube-belay: request %s passed without asking your user, under quiet mode, which your user turned on for this cluster: kube-belay recognised it as %s. It is logged", id, consequence.SafeText(what, 200))
+}
+
 // RestWarning goes with a write a person approved as "the rest of this
 // command".
 func RestWarning(id string) string {

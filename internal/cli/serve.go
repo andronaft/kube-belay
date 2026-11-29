@@ -40,7 +40,9 @@ func Serve(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	kubeconfig := fs.String("kubeconfig", "", "kubeconfig with the real credentials (default: $KUBECONFIG or ~/.kube/config)")
 	kctx := fs.String("context", "", "kubeconfig context (default: the current one)")
-	policyPath := fs.String("policy", "", "policy file, or \"builtin\" for the built-in defaults (default: ~/.config/kube-belay/belay.yaml, else the built-in defaults; ./belay.yaml is used only when named here)")
+	policyPath := fs.String("policy", "", "policy file, \"builtin\" for the built-in defaults, or \"quiet\" for the built-in defaults with quiet mode on the contexts named with --quiet-context (default: ~/.config/kube-belay/belay.yaml, else the built-in defaults; ./belay.yaml is used only when named here)")
+	var quietNames names
+	fs.Var(&quietNames, "quiet-context", "with --policy quiet: a kubeconfig context, by its exact name, where a write whose dry run is one of four recognised changes passes without asking you (repeat for more; no wildcards; a name with \"prod\" in it is refused)")
 	observe := fs.Bool("observe", false, "OBSERVE MODE: block and hold nothing; still dry-run, explain and log every write, and print a summary and a suggested belay.yaml at the end. It protects nothing.")
 	notifyFlag := fs.Bool("notify", false, "also show a desktop notification when a request waits for you (macOS: osascript, Linux: notify-send); it names the request, never its content")
 	showReads := fs.Bool("show-reads", false, "print a line for every read that passes (by default reads are counted: one line at most every 10s, and before the next other line); every read is in the log either way")
@@ -90,6 +92,14 @@ func Serve(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "kube-belay:", err)
 		return 1
 	}
+	quietOn, quietLines, err := quietCheck(*policyPath, quietNames, *observe, up.Context, up.ClusterName, up.Server.Hostname())
+	if err != nil {
+		fmt.Fprintln(stderr, "kube-belay:", textsafe.Visible(err.Error()))
+		return 2
+	}
+	if quietOn {
+		pol.Source = "built-in defaults with quiet mode"
+	}
 	// A policy file found in ~/.config (not named with --policy) is used only
 	// when it weakens nothing: an agent running as the person's OS user can
 	// write that file, and it would be in force at the next start (R3-L5 of
@@ -136,18 +146,21 @@ func Serve(args []string, stdout, stderr io.Writer) int {
 	defer logw.Close()
 	_ = logw.Log(audit.Event{Event: "session_start", Context: up.Context, Cluster: up.Server.String(), Peer: proxyURL,
 		Policy: &audit.PolicyRef{Rule: "", Action: "", File: pol.Source, SHA256: pol.SHA256},
-		Note:   "kube-belay " + Version + "; API server " + version})
+		Note:   "kube-belay " + Version + "; API server " + version + quietNote(quietOn, up.Context)})
 
 	q := approve.NewQueue()
 	srv := proxy.New(up, sess, pol, q, logw, console)
 	srv.SetObserve(*observe)
 	srv.SetShowReads(*showReads)
+	srv.SetQuiet(quietOn)
 
 	// Say loudly which rules are in force and everything in them that is
 	// weaker than the built-in defaults: a policy file the agent wrote must
 	// not weaken kube-belay unseen (R2-H3 of the round-2 review).
 	var rules string
 	switch {
+	case ppath == "" && *policyPath == policy.QuietName:
+		rules = "built-in defaults with quiet mode (--policy quiet): reads pass; Secret reads, exec and port-forward wait for you; writes wait for you unless quiet mode recognises them"
 	case ppath == "":
 		rules = "built-in defaults: reads pass; Secret reads, writes, exec and port-forward wait for you"
 	case *policyPath == "":
@@ -178,8 +191,17 @@ func Serve(args []string, stdout, stderr io.Writer) int {
 	if policy.LocalIgnored(*policyPath) {
 		fmt.Fprintf(stdout, "            ./belay.yaml is here but NOT used: the agent can usually write in this folder. Use --policy ./belay.yaml to use it.\n")
 	}
-	for _, l := range rulesLines(*observe, pol.LetsThrough(policy.Target{Context: up.Context, Cluster: up.Server.String()}), pol.HoldTimeout.Duration) {
+	through := pol.LetsThrough(policy.Target{Context: up.Context, Cluster: up.Server.String()})
+	if quietOn {
+		through = append(through, quietLines...)
+	}
+	for _, l := range rulesLines(*observe, through, pol.HoldTimeout.Duration) {
 		fmt.Fprintln(stdout, l)
+	}
+	if !quietOn {
+		for _, l := range quietLines {
+			fmt.Fprintln(stdout, l)
+		}
 	}
 	notifier := ""
 	if *notifyFlag {
@@ -380,4 +402,63 @@ func serverVersion(up *upstream.Upstream) (string, error) {
 	case <-ctx.Done():
 		return "", ctx.Err()
 	}
+}
+
+// names is a repeatable string flag.
+type names []string
+
+func (n *names) String() string     { return strings.Join(*n, ",") }
+func (n *names) Set(v string) error { *n = append(*n, v); return nil }
+
+// quietCheck checks --policy quiet and --quiet-context against the context
+// serve runs on. It refuses to start (err) on a flag that cannot mean what
+// it says: --quiet-context without --policy quiet, --policy quiet without a
+// name, a wildcard, observe mode, and any "prod" (any case) in a named
+// context or in the context, kubeconfig cluster name or server host serve
+// runs on. on is set when the context is one the person named, exactly;
+// lines are what the banner says about it.
+func quietCheck(policyFlag string, named []string, observe bool, ctx, cluster, host string) (on bool, lines []string, err error) {
+	if policyFlag != policy.QuietName {
+		if len(named) > 0 {
+			return false, nil, errors.New("--quiet-context needs --policy quiet")
+		}
+		return false, nil, nil
+	}
+	if observe {
+		return false, nil, errors.New("--policy quiet and --observe do not go together: observe mode lets every request through already")
+	}
+	if len(named) == 0 {
+		return false, nil, errors.New("--policy quiet needs --quiet-context <context> for each kubeconfig context where writes may pass quietly; there is no default")
+	}
+	for _, n := range named {
+		switch {
+		case strings.TrimSpace(n) == "":
+			return false, nil, errors.New("--quiet-context: an empty name")
+		case strings.ContainsAny(n, "*?[]"):
+			return false, nil, fmt.Errorf("--quiet-context %q: no wildcards; name each context exactly", n)
+		case strings.Contains(strings.ToLower(n), "prod"):
+			return false, nil, fmt.Errorf("--quiet-context %q: refused, the name contains \"prod\"; quiet mode is for clusters you can afford to break", n)
+		}
+	}
+	for _, x := range []struct{ what, v string }{{"context", ctx}, {"kubeconfig cluster", cluster}, {"API server host", host}} {
+		if strings.Contains(strings.ToLower(x.v), "prod") {
+			return false, nil, fmt.Errorf("--policy quiet: refused, the %s %q contains \"prod\"; quiet mode is for clusters you can afford to break (use --policy builtin here)", x.what, x.v)
+		}
+	}
+	for _, n := range named {
+		if n == ctx {
+			on = true
+		}
+	}
+	if !on {
+		return false, []string{fmt.Sprintf("  quiet     OFF: context %q is not one you named with --quiet-context (%s); every write asks as with --policy builtin", ctx, strings.Join(named, ", "))}, nil
+	}
+	return true, []string{fmt.Sprintf("quiet mode on context %q: a write passes without you when kube-belay recognises its dry run as one of four changes and nothing else (an annotation outside the service prefixes on a Deployment, StatefulSet, DaemonSet or ConfigMap; more replicas on a Deployment no autoscaler targets; an image tag pinned to another pinned tag of the same repository; the data of an ordinary ConfigMap). Each is logged and counted here (docs/quiet.md)", ctx)}, nil
+}
+
+func quietNote(on bool, ctx string) string {
+	if !on {
+		return ""
+	}
+	return "; quiet mode on context " + ctx
 }

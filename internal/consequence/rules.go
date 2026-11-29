@@ -159,6 +159,9 @@ type Input struct {
 	// Autoscalers are the HorizontalPodAutoscalers that target the workload
 	// whose replicas the write changes.
 	Autoscalers []blast.Autoscaler
+	// AutoscalersRead is set when the autoscalers were listed in full (a
+	// quiet scale up needs to know that none targets the workload).
+	AutoscalersRead bool
 	// Selected is the pods a NetworkPolicy being written, or a
 	// PodDisruptionBudget being deleted, selects.
 	Selected *blast.Selected
@@ -281,6 +284,19 @@ func PossibleFor(r *classify.Request) []string {
 
 // Evaluate runs every rule. Findings come back most severe first.
 func Evaluate(in *Input, cfg Config) []Finding {
+	out := evaluate(in, cfg)
+	if evaluated != nil {
+		evaluated(in, cfg, out)
+	}
+	return out
+}
+
+// evaluated is set by this package's tests only: they collect every input
+// the rule tests evaluate, and check that quiet mode asks for each rule's
+// triggering cases (quiet_test.go).
+var evaluated func(in *Input, cfg Config, out []Finding)
+
+func evaluate(in *Input, cfg Config) []Finding {
 	c := &checker{in: in, cfg: cfg}
 	sim := in.Sim
 	if sim == nil {

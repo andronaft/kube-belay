@@ -14,6 +14,12 @@ import (
 // whatever belay.yaml files exist.
 const BuiltInName = "builtin"
 
+// QuietName is the --policy value for the built-in defaults with quiet
+// mode: on a context the person names with --quiet-context, a write whose
+// dry run is one of four recognised changes passes without a prompt
+// (consequence.Quiet).
+const QuietName = "quiet"
+
 // LetsThrough lists, for one context, every setting that is weaker than
 // the built-in defaults, in plain words: class defaults that ask or allow
 // where the built-in asks or denies (impersonation and credentials

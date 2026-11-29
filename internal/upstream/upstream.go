@@ -19,9 +19,12 @@ import (
 
 // Upstream is one API server with the human's credentials.
 type Upstream struct {
-	Context   string
-	Server    *url.URL
-	Namespace string
+	Context string
+	// ClusterName is the kubeconfig's name for the context's cluster (""
+	// when it was not loaded from a kubeconfig).
+	ClusterName string
+	Server      *url.URL
+	Namespace   string
 
 	Config *rest.Config
 	// Transport carries normal requests (HTTP/2 allowed).
@@ -100,7 +103,12 @@ func LoadWrapped(kubeconfig, context string, wrap ...func(http.RoundTripper) htt
 			cfg.Wrap(w)
 		}
 	}
-	return FromConfig(cfg, name, ns)
+	up, err := FromConfig(cfg, name, ns)
+	if err != nil {
+		return nil, err
+	}
+	up.ClusterName = raw.Contexts[name].Cluster
+	return up, nil
 }
 
 // FromConfig builds an Upstream from a rest.Config.

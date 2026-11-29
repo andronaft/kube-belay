@@ -134,7 +134,8 @@ func (c *Calculator) Autoscalers(ctx context.Context, ns, kind, name string) (ou
 		out = append(out, Autoscaler{Name: kobj.Name(h), Min: lo, Max: hi})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-	return out, true
+	// More than one page: an autoscaler that is not listed could target it.
+	return out, l.GetContinue() == ""
 }
 
 // Selected is the pods a label selector picks in a namespace.

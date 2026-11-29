@@ -115,6 +115,8 @@ type Server struct {
 	readsMu    sync.Mutex
 	readsN     int       // reads passed and not printed yet
 	readsSince time.Time // the first of them
+
+	qs quietState // serve --policy quiet (see quiet.go)
 }
 
 // ReadsEvery is how often at most the count of reads not shown is printed
@@ -242,8 +244,10 @@ type request struct {
 	changes  []consequence.Change
 	decision policy.Decision
 	started  time.Time
-	hide     bool        // remove Secret values from the answer whatever the class
-	helm     *helmFilter // a read of a Helm release's records: only genuine records keep their values
+	hide     bool               // remove Secret values from the answer whatever the class
+	helm     *helmFilter        // a read of a Helm release's records: only genuine records keep their values
+	in       *consequence.Input // what the rules saw (quiet mode reads the autoscalers from it)
+	quietWhy string             // why quiet mode asks, for the box
 }
 
 // ServeHTTP implements http.Handler.
@@ -379,6 +383,10 @@ func (s *Server) handle(w http.ResponseWriter, p *request, repeat string) {
 	if s.secretsTable(w, p) || s.secretsNamesOnly(w, p) {
 		return
 	}
+	// Quiet mode: one of four recognised changes passes without a person.
+	if s.quietly(w, p) {
+		return
+	}
 
 	fp := req.Fingerprint(t.Context)
 	// A no to exec or port-forward also answers kubectl's identical retry
@@ -423,6 +431,7 @@ func (s *Server) handle(w http.ResponseWriter, p *request, repeat string) {
 		a.Req, a.Target, a.Peer, a.Sim, a.Blast, a.Findings, a.Changes, a.Decision, a.Repeat, a.Fingerprint, a.Reviewed =
 			req, t, p.r.RemoteAddr, p.sim, p.blast, p.findings, p.changes, p.decision, repeat, fp, rev
 		a.Flood = s.countAsk()
+		a.Quiet = p.quietWhy
 		if p.helm != nil {
 			a.Helm = &approve.HelmListing{Release: p.helm.release, Namespace: p.helm.ns}
 			a.Helm.Records, a.Helm.Others, a.Helm.Err = s.helmListing(p.r.Context(), p)
@@ -662,6 +671,7 @@ func (s *Server) simulate(p *request) {
 		}
 	}
 	in := &consequence.Input{Req: req, Sim: p.sim}
+	p.in = in
 	if p.sim.After != nil && p.sim.Rejected == nil {
 		switch {
 		case req.IsEviction():
@@ -867,6 +877,16 @@ func (s *Server) forward(w http.ResponseWriter, p *request, v audit.Verdict, war
 		s.through(p)
 	}
 	rec := &statusRecorder{ResponseWriter: w}
+	if v.By == "quiet" {
+		// Counted, not printed one by one (see quiet.go); in the log with
+		// its shape.
+		s.logRequest(p, &v, 0, "")
+		s.countQuiet(p, v.Reason)
+		px.ServeHTTP(rec, out)
+		s.logEvent(audit.Event{Event: "response", Req: p.id, Context: s.Up.Context, Method: req.Method, Path: req.Path, Target: req.Target(),
+			BodySHA256: req.BodySHA256, Status: rec.code()})
+		return
+	}
 	label := "pass"
 	switch v.By {
 	case "person":
@@ -964,6 +984,7 @@ func (s *Server) clock() string { return s.now().Format("15:04:05") }
 func (s *Server) printf(format string, args ...any) {
 	if s.Out != nil {
 		s.flushReads() // the reads before this line, counted
+		s.flushQuiet() // and the writes that passed quietly
 		s.Out.Printf(format, args...)
 	}
 }

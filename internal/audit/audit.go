@@ -92,10 +92,12 @@ type PolicyRef struct {
 // Verdict is the final outcome for the request.
 type Verdict struct {
 	Action string `json:"action"` // allow, deny, held, rejected-by-server
-	By     string `json:"by"`     // policy, person, grant, api-server, kube-belay
+	By     string `json:"by"`     // policy, person, grant, api-server, kube-belay, quiet
 	Reason string `json:"reason,omitempty"`
 	WaitMs int64  `json:"waitMs,omitempty"`
 	Grant  string `json:"grant,omitempty"`
+	// Shape is the change quiet mode recognised (By "quiet").
+	Shape string `json:"shape,omitempty"`
 }
 
 // Writer appends events to <dir>/<YYYY-MM-DD>-<session>.jsonl: one chain

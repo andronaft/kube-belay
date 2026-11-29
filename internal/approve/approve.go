@@ -53,6 +53,9 @@ type Ask struct {
 	// Flood is how many asks this agent raised in the last minute, when that
 	// is more than FloodAsks (0 otherwise): the box offers [p].
 	Flood int
+	// Quiet is why quiet mode did not let this write through ("" when
+	// quiet mode is off or does not apply).
+	Quiet string
 
 	result    chan Verdict
 	nudge     chan string // news for the prompt on screen (the request stopped waiting)

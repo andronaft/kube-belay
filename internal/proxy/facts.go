@@ -40,7 +40,7 @@ func (s *Server) liveFacts(ctx context.Context, p *request, in *consequence.Inpu
 			}
 			// When the autoscalers cannot be listed nothing is said: an
 			// autoscaler undoes a scale, it does not make it more dangerous.
-			in.Autoscalers, _ = s.Blast.Autoscalers(ctx, req.Namespace, classify.Singular(req.Resource), req.Name)
+			in.Autoscalers, in.AutoscalersRead = s.Blast.Autoscalers(ctx, req.Namespace, classify.Singular(req.Resource), req.Name)
 		}
 	}
 	if req.Subresource != "" {
