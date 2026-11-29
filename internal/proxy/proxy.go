@@ -102,6 +102,8 @@ type Server struct {
 	// preview is set in preview mode (see preview.go): writes are answered
 	// with their dry run and handed to it, never forwarded.
 	preview func(*approve.Ask)
+	// previewRefused gets the requests preview refused to send at all.
+	previewRefused func(string)
 
 	floodMu     sync.Mutex
 	asks        []time.Time // when the last asks were raised (FloodWindow)
@@ -266,6 +268,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// asks for an upgrade is refused: it would stream a body nobody saw (L2).
 	pre := classify.Classify(r, nil)
 	if pre.Upgrade && pre.Class != classify.Connect && r.Method != http.MethodGet && r.Method != http.MethodHead {
+		s.refusedInPreview(r, "a protocol upgrade")
 		writeStatus(w, http.StatusBadRequest, metav1.StatusReasonBadRequest, message.UpgradeRefused(), nil)
 		s.logEvent(audit.Event{Event: "request", Method: r.Method, Path: r.URL.Path, UA: r.UserAgent(), Peer: r.RemoteAddr,
 			Verdict: &audit.Verdict{Action: "deny", By: "kube-belay", Reason: "protocol upgrade on a request that is not exec, attach, port-forward or proxy"}, Status: http.StatusBadRequest})
