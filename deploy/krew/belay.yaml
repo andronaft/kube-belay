@@ -1,13 +1,20 @@
 # DRAFT krew plugin manifest for kube-belay. NOT SUBMITTED to krew-index.
-# It points at the v0.1.0 release archives with their sha256 from
-# checksums.txt; it has not been run through krew's own validation. Whether
-# to open a pull request against kubernetes-sigs/krew-index is undecided.
+# It points at the v0.2.0 release archives; each sha256 is the line for that
+# archive in the release's checksums.txt (signed with cosign, see
+# docs/verify.md). It has not been run through `kubectl krew install
+# --manifest` or krew-index's own validation. How to check and submit it:
+# docs/packages.md.
+#
+# The archives have the binary `kube-belay` at their root, next to LICENSE,
+# NOTICE, README.md and CHANGELOG.md (.goreleaser.yaml). krew extracts all of
+# them (no `files:` list) and links the binary as `kubectl-belay`, the name
+# from metadata.name, so the archive needs no binary of that name.
 apiVersion: krew.googlecontainertools.github.com/v1alpha2
 kind: Plugin
 metadata:
   name: belay
 spec:
-  version: v0.1.0
+  version: v0.2.0
   homepage: https://github.com/andronaft/kube-belay
   shortDescription: Hold an AI agent's cluster writes for your yes
   description: |
@@ -22,25 +29,25 @@ spec:
     Run `kubectl belay serve --context <context>` in its own terminal and
     give the agent the kubeconfig it prints. `kubectl belay doctor` lists
     easy ways around it on this machine. Nothing is installed in the
-    cluster.
+    cluster. v0.2.0 is a pre-release.
   platforms:
     - selector:
         matchLabels: {os: linux, arch: amd64}
-      uri: https://github.com/andronaft/kube-belay/releases/download/v0.1.0/kube-belay_0.1.0_linux_amd64.tar.gz
-      sha256: "9f3d354e03932d996e87c0aeedd1fd8ff31263512473518b90d1d162dfabecf9"
+      uri: https://github.com/andronaft/kube-belay/releases/download/v0.2.0/kube-belay_0.2.0_linux_amd64.tar.gz
+      sha256: "972f3f84462613ab081f39930ec85783c3b1bbb1bb2deca52c254fbc5daab928"
       bin: kube-belay
     - selector:
         matchLabels: {os: linux, arch: arm64}
-      uri: https://github.com/andronaft/kube-belay/releases/download/v0.1.0/kube-belay_0.1.0_linux_arm64.tar.gz
-      sha256: "e0ae1be602c9009d0f35cbe24b48fd00b9ff4ec086e4f6966f36d0eae31487e4"
+      uri: https://github.com/andronaft/kube-belay/releases/download/v0.2.0/kube-belay_0.2.0_linux_arm64.tar.gz
+      sha256: "4fbc7d3a82c36dfc43bfa43527cab024a5a666130726a5083a81bdbeab19b759"
       bin: kube-belay
     - selector:
         matchLabels: {os: darwin, arch: amd64}
-      uri: https://github.com/andronaft/kube-belay/releases/download/v0.1.0/kube-belay_0.1.0_darwin_amd64.tar.gz
-      sha256: "cb368cd660afa1951a56d4285ab3bc6e43ef98093fed81f9f2158f8ad1e8a6f3"
+      uri: https://github.com/andronaft/kube-belay/releases/download/v0.2.0/kube-belay_0.2.0_darwin_amd64.tar.gz
+      sha256: "5281192674ed3822b1b5da4c2bec7d3787aad9447dfd6c72a97da54103cde011"
       bin: kube-belay
     - selector:
         matchLabels: {os: darwin, arch: arm64}
-      uri: https://github.com/andronaft/kube-belay/releases/download/v0.1.0/kube-belay_0.1.0_darwin_arm64.tar.gz
-      sha256: "9d3b5ce46e65bb485a5e243e1a86a1ff1eb60c2ce0ce746537618f94178c6e03"
+      uri: https://github.com/andronaft/kube-belay/releases/download/v0.2.0/kube-belay_0.2.0_darwin_arm64.tar.gz
+      sha256: "7e9b22a0af3588d52a7ae9c0bd90a3ca6befb325f327a4821d62150dc63f4b7e"
       bin: kube-belay
