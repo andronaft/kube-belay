@@ -214,16 +214,18 @@ previous record. Wave 2 did it ([below](#wave-2)). A status-only rewrite of the 
 On `main` after v0.2.0, not released. Tests: unit (`internal/…`), envtest (a real kube-apiserver v1.34.1, the real
 kubectl v1.34.1, Helm 4.3.1 on this machine; envtest runs no controllers), and the kind scenarios.
 
-**Not run on kind yet.** The kind halves of the scenarios (the StatefulSet controller really deleting a claim after
-the prompt named it) were changed from "gap" to checks of the new findings and have not run: on the author's machine
-kind does not start (Docker Desktop with 2 GB of memory and cgroup v1), and the branch has not been pushed, so the CI
-job has not run either. The envtest halves ran. Until a green kind run is linked here, "the prompt names the claim
-before the controller deletes it" is proven on envtest with hand-made volumes only.
+**Run on kind in CI** (29.11.2026, [run 46264721440](https://github.com/andronaft/kube-belay/actions/runs/46264721440),
+both jobs green; on the author's machine kind does not start). The kind halves of the scenarios that were "gap" in
+wave 1 are now checks of the new findings, and they passed against real controllers: the prompt for
+`scale statefulset/db 3 → 2` carried KB102 and KB122, and the StatefulSet controller then deleted claim `data-db-2`
+and its volume; the prompt for `delete statefulset/db` carried KB102 for the Terminating claim `data-db-1`, and the
+claim and its volume were deleted once pod `db-1` stopped; the delete of a custom resource carried KB155, and the
+patch removing its finalizer carried KB126, after which the object was deleted at once.
 
 | # | What | Test(s) | Proven on |
 |---|---|---|---|
-| W2-1 | KB122 and KB102 on a StatefulSet scale-down with `whenScaled: Delete`: through `/scale` (`kubectl scale`), through a patch, two steps down (both claims), a scale up says nothing, `whenScaled: Retain` is a warning without KB102; needs the word yes typed | `consequence` `TestStatefulSetScaleDown`; `blast` `TestStatefulSetScale` (ordinals.start, an unreadable StatefulSet or volume: data loss not ruled out); envtest `TestW2StatefulSetScaleDown`; kind `TestStatefulSetVolumes` 5a | unit, envtest; kind not run |
-| W2-2 | KB102 for a claim whose delete waits (`pvc-protection`) for a pod the write stops: `delete pod`, `delete statefulset` | `consequence` `TestPendingClaimOnDelete`; `blast` `TestPendingClaim` (a claim another pod still uses is not named); envtest `TestW2StorageClassAndFinalizers`; kind `TestStatefulSetVolumes` 5c | unit, envtest; kind not run |
+| W2-1 | KB122 and KB102 on a StatefulSet scale-down with `whenScaled: Delete`: through `/scale` (`kubectl scale`), through a patch, two steps down (both claims), a scale up says nothing, `whenScaled: Retain` is a warning without KB102; needs the word yes typed | `consequence` `TestStatefulSetScaleDown`; `blast` `TestStatefulSetScale` (ordinals.start, an unreadable StatefulSet or volume: data loss not ruled out); envtest `TestW2StatefulSetScaleDown`; kind `TestStatefulSetVolumes` 5a | unit, envtest, kind |
+| W2-2 | KB102 for a claim whose delete waits (`pvc-protection`) for a pod the write stops: `delete pod`, `delete statefulset` | `consequence` `TestPendingClaimOnDelete`; `blast` `TestPendingClaim` (a claim another pod still uses is not named); envtest `TestW2StorageClassAndFinalizers`; kind `TestStatefulSetVolumes` 5c | unit, envtest, kind |
 | W2-3 | KB126 a removed finalizer; the last one on a Terminating claim is judged as the delete it finishes (KB102, typed yes), and the API server really deleted the claim at once after the yes | `consequence` `TestFinalizerRemoved`; envtest `TestW2StorageClassAndFinalizers`, `TestGapCustomResourceStuckFinalizer` (a custom resource) | unit, envtest |
 | W2-4 | KB155 a delete of a custom resource, also deletecollection; counted as possible when the dry run fails | `consequence` `TestUnknownKindDelete`; envtest `TestGapCustomResourceStuckFinalizer` | unit, envtest |
 | W2-5 | KB123 (`latest`, no tag, registries with ports, digests), KB124 (a lowered memory limit; removed limits and requests; quantities compared as numbers), KB125 (`100%`, a number that covers the replicas, DaemonSets), with the real `kubectl set image`, `set resources`, `patch` | `consequence` `TestFloatingImage`, `TestResourcesLowered`, `TestRolloutAllAtOnce`; envtest `TestW2WorkloadRules` | unit, envtest |
