@@ -63,6 +63,37 @@ signs:
       - "${artifact}"
       - "--yes"
 
+# Homebrew cask in the tap andronaft/homebrew-tap (Casks/kube-belay.rb).
+# `homebrew_casks` is the section goreleaser v2.10+ uses for binaries; the
+# older `brews` (formulas) is deprecated there. The cask names each archive
+# with its sha256, the same sums as checksums.txt.
+#
+# The tap repository and its token are made by the maintainer by hand
+# (docs/packages.md). Until the secret HOMEBREW_TAP_TOKEN exists, the release
+# workflow passes an empty value, isEnvSet is false and the upload is
+# skipped: the cask is still written to dist/homebrew/ and nothing else
+# changes. A snapshot never publishes anything.
+homebrew_casks:
+  - name: kube-belay
+    ids: [kube-belay]
+    binaries: [kube-belay]
+    homepage: https://github.com/andronaft/kube-belay
+    description: Local proxy that dry-runs an AI agent's Kubernetes writes and holds them for your yes
+    caveats: |
+      kube-belay is not notarized. If macOS refuses to run it, see
+      https://github.com/andronaft/kube-belay#try-it-in-two-minutes
+      How to check the binary against the signed release: docs/verify.md in the repository.
+    directory: Casks
+    commit_msg_template: "kube-belay {{ .Tag }}"
+    skip_upload: '{{ if isEnvSet "HOMEBREW_TAP_TOKEN" }}false{{ else }}true{{ end }}'
+    repository:
+      owner: andronaft
+      name: homebrew-tap
+      branch: main
+      # goreleaser accepts only a single {{ .Env.X }} here, and reads it only
+      # after skip_upload said false, so an unset variable is never read.
+      token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
+
 snapshot:
   version_template: "{{ incpatch .Version }}-snapshot+{{ .ShortCommit }}"
 
