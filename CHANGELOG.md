@@ -18,12 +18,21 @@ Wave 2: prompts that say something new, and one command to see what kube-belay s
   hand under an autoscaler, KB129 a NetworkPolicy that denies everything, KB130 the default StorageClass, KB155 a
   delete of a custom resource. [docs/rules.md](docs/rules.md).
 
+### Not shipped
+
+- Not shipped: quiet mode (`serve --policy quiet`), which let a closed list of ordinary writes through without a
+  prompt on a cluster the person named. Three review rounds each proved a silent pass; it was cut, and `[r]` stays.
+  [docs/design.md](docs/design.md#tried-and-cut-quiet-mode); the code is on branch `feat/w3-quiet`.
+
 ### Changed
 
 - **KB102 (data loss, critical) fires in three more cases**: a StatefulSet scale-down with `whenScaled: Delete` (on
   kind, scale 3 → 2 destroyed a volume and the prompt said "no known risk"); a write that stops the last pod a claim
   already being deleted was waiting for; removing the last finalizer of such a claim.
 - **`[a]` ("yes to similar for 10 minutes") is removed.** A yes covers the request it answers. `[r]` stays for now.
+- KB128 says, at info, when the HorizontalPodAutoscalers could not be listed in full (an error, or more than one
+  page: until now a second page was not read and nothing was said). A loud `!!!` line is never dropped while a prompt
+  is open.
 - **KB154**: a Helm release record that follows a stored revision is compared with it. The same objects and hooks is
   info and passes on the release grant, so an ordinary `helm upgrade` asks once less (11 prompts for install, upgrade
   and uninstall of `helm create`'s chart, 12 before). An added object, an added or changed hook, a changed RBAC

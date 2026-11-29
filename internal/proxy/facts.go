@@ -38,9 +38,12 @@ func (s *Server) liveFacts(ctx context.Context, p *request, in *consequence.Inpu
 				}
 				in.Scale = s.Blast.ForStatefulSetScale(ctx, req.Namespace, req.Name, sts, from, to)
 			}
-			// When the autoscalers cannot be listed nothing is said: an
-			// autoscaler undoes a scale, it does not make it more dangerous.
-			in.Autoscalers, _ = s.Blast.Autoscalers(ctx, req.Namespace, classify.Singular(req.Resource), req.Name)
+			// When the autoscalers cannot be listed in full, KB128 says so at
+			// info: an autoscaler undoes a scale, it does not make it more
+			// dangerous.
+			var read bool
+			in.Autoscalers, read = s.Blast.Autoscalers(ctx, req.Namespace, classify.Singular(req.Resource), req.Name)
+			in.AutoscalersUnknown = !read
 		}
 	}
 	if req.Subresource != "" {

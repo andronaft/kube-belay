@@ -112,7 +112,7 @@ chart) and `helm uninstall` (ran a hook nobody saw), R4-C1. A simpler rule was c
 the writes the same connection made: Helm writes the record before the objects, so at the record's create there is
 nothing to check it against yet. What is left: kube-belay does not check that the objects later written match the
 record's list, and it does not dry-run the record's objects at once. envtest `TestR2HelmPromptCounts`: install, upgrade
-and uninstall of `helm create`'s chart, 12 prompts (11 with `[r]`; 10 and 9 before round 4); rollback 3. Hooks of kind
+and uninstall of `helm create`'s chart, 11 prompts (10 with `[r]`; 12 and 11 after round 4, 10 and 9 before it); rollback 2 (measured). Hooks of kind
 Job or Pod are not tested.
 
 ---
@@ -546,6 +546,55 @@ watch per object, or the audit log of the API server, would see more and is for 
 - resourceVersion / uid preconditions on the forwarded request (v0.1 re-reads right before forwarding instead).
 - A release: `.goreleaser.yaml` and a draft krew manifest are prepared (round 3), nothing is published; no Homebrew
   tap. Until then: `go install` or build from source.
+
+### Tried and cut: quiet mode
+
+Wave 3 built a quiet mode (`serve --policy quiet`, on contexts the person named) that let a closed list of ordinary
+changes through without a prompt, and three independent review rounds attacked it. It was cut before release. The
+code and its tests are on branch `feat/w3-quiet`, unmerged, with the round-3 proofs as skipped tests.
+
+**What it was.** A patch passed quietly only when its whole dry-run diff against the stored object was one of three
+shapes: an annotation under a domain the person named (or `kubernetes.io/change-cause`) on a Deployment or
+StatefulSet; more replicas on a Deployment no autoscaler targets, bounded per session; an image upgrade of the same
+repository and form on a Deployment. In the end the body also had to send only values the dry run changed (the
+body-leaf rule), only merge and strategic merge patches qualified (no update, no server-side apply, no JSON patch,
+no `$` directive but `$setElementOrder`), and after the write kube-belay compared the stored result with the dry run
+and said so loudly on a difference (the after-check).
+
+**What the reviews proved.**
+
+- Round 1: a JSON patch `copy` from an annotation into the image, raced from a second connection between the dry
+  run and the write, stored another registry's image logged as a tag bump; ConfigMap data is code (a mounted script
+  changed quietly, then run by a pod a quiet scale up started; the shape was dropped); scale ups unbounded in a loop,
+  and a no split into two steps; a quiet patch moved a field away from the person's server-side apply owner.
+- Round 2: a quiet "annotation" write that also re-sent `privileged: true` undid the person's `privileged: false`
+  made in the window (6 of 10 trials), unseen by the after-check because both sides held the old value; likewise
+  `replicas` after a scale to 0, and an apply with `--force-conflicts`; annotation keys tools act on passed
+  (`janitor/ttl` makes kube-janitor delete the object); downgrades and other builds passed as image changes; the
+  scale bound counted from a base above the current replicas; a large answer and a full console hid the write.
+- Round 3: a race on the very field the quiet write sets. The person set `nginx:1.27.2` in the few milliseconds
+  between kube-belay's dry run and its forwarded write; the quiet patch then stored `nginx:1.25.4`, logged as an
+  upgrade from `1.25.3`, with no `!!!` line (the after-check compared with a dry run that held the same value). The
+  same with replicas after the person's scale to 0. And `$setElementOrder/initContainers` in a quiet image write put
+  back the init container order the person had just changed, logged as "image tag".
+
+**What it saved.** On this repo's own list of 25 everyday actions (written by the author of quiet mode; reads
+included): 20 prompts without it; 10 with the first version, 16 after round 1, 14 after round 2. For Helm (install,
+upgrade, uninstall of `helm create`'s chart) nothing in the end: Helm 4 writes with server-side apply, which quiet
+mode had to ask.
+
+**Why it was cut, not fixed again.** Each round found a new class of silent pass, not a variant of the last one. The
+round-3 fix would have been to put the dry run's resourceVersion into the forwarded body, so that the API server
+refuses the write if anything changed in between; but then kube-belay forwards bytes that are not the agent's, which
+breaks the rule that what was dry-run and shown is exactly what is sent. For 6 of 20 prompts and none for Helm, that
+was not worth it. Because quiet mode was the plan's condition for removing `[r]` (yes to this and the rest), `[r]`
+and the batch review stay.
+
+**What might make it sound later.** A resourceVersion precondition on the forwarded write: kube-belay adds
+`metadata.resourceVersion` (the one its dry run ran on) to the patch it forwards, the API server answers 409 when the
+object changed, and the agent retries. It closes the window the three rounds raced through. Its cost is the one
+above: the bytes that reach the API server are no longer the agent's bytes, so the log, the shown request and the
+sent request differ by that field, and every client must cope with 409s it did not cause.
 
 ### Not built yet: `kube-belay run -- <agent>`
 

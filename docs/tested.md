@@ -262,6 +262,12 @@ fetches remote manifests and charts by itself, and a remote that does not answer
 Not proven in wave 2: `preview` on kind or a cloud cluster; `preview` with Helm hooks, `--wait` or `kubectl drain`
 (it stops the waiting client and says so; no test); `notify-send` on Linux; the new rules with a real agent.
 
+## Wave 3
+
+| # | What | Test(s) | Proven on |
+|---|---|---|---|
+| W3-cut | quiet mode was built, attacked in three review rounds, and cut before release ([design.md](design.md#tried-and-cut-quiet-mode)); its code and tests, with the round-3 proofs as skipped tests, are on branch `feat/w3-quiet`. Kept from that work: the HorizontalPodAutoscaler list is "not read in full" when it has more than one page, and KB128 then says at info that it could not check; a loud line (`!!!`) is never dropped while a prompt is open; `helm rollback` of `helm create`'s chart asks 2 times (the docs said 3) | `blast` `TestAutoscalersMoreThanOnePage`; `consequence` `TestAutoscalersUnknown`; `approve` `TestHeldConsoleKeepsLoudLines`; envtest `TestR2HelmPromptCounts` (rollback logged) | unit, envtest |
+
 ## Round 1: the first run (part B) and its tests
 
 | What | Test(s) | What is checked |

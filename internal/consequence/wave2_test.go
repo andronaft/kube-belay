@@ -341,3 +341,13 @@ func TestWave2ReviewFixes(t *testing.T) {
 	in := &Input{Req: rq("PUT", "/api/v1/namespaces/shop/finalize", "{}"), Sim: &simulate.Simulation{Err: errors.New("no dry run"), Untrusted: true}}
 	must(t, Evaluate(in, Config{}), "KB126", "namespace shop")
 }
+
+// The autoscalers could not be listed in full: KB128 says so, at info.
+func TestAutoscalersUnknown(t *testing.T) {
+	up := strings.Replace(deploy("nginx:1.27", res512, rolling), "replicas: 3", "replicas: 5", 1)
+	f := find(eval(t, "PATCH", dURL, deploy("nginx:1.27", res512, rolling), up, func(in *Input) { in.AutoscalersUnknown = true }), "KB128")
+	if f == nil || f.Severity != Info || !strings.Contains(f.Message, "could not list every HorizontalPodAutoscaler") {
+		t.Fatalf("%+v", f)
+	}
+	none(t, eval(t, "PATCH", dURL, deploy("nginx:1.27", res512, rolling), up), "KB128")
+}

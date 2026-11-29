@@ -159,6 +159,9 @@ type Input struct {
 	// Autoscalers are the HorizontalPodAutoscalers that target the workload
 	// whose replicas the write changes.
 	Autoscalers []blast.Autoscaler
+	// AutoscalersUnknown is set when the autoscalers were looked for and
+	// could not be listed in full (an error, more than one page).
+	AutoscalersUnknown bool
 	// Selected is the pods a NetworkPolicy being written, or a
 	// PodDisruptionBudget being deleted, selects.
 	Selected *blast.Selected

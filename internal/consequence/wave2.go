@@ -101,12 +101,18 @@ func nameList(names []string, n int) string {
 // ---- an autoscaler owns the replicas (KB128) ---------------------------------
 
 func (c *checker) autoscaled(before, after map[string]any) {
-	if len(c.in.Autoscalers) == 0 {
+	if len(c.in.Autoscalers) == 0 && !c.in.AutoscalersUnknown {
 		return
 	}
 	oldR, ok1 := kobj.Int(before, "spec", "replicas")
 	newR, ok2 := kobj.Int(after, "spec", "replicas")
 	if !ok1 || !ok2 || oldR == newR {
+		return
+	}
+	if len(c.in.Autoscalers) == 0 {
+		// Could not check: say so, at info (an autoscaler undoes a scale,
+		// it does not make it more dangerous).
+		c.addSev("KB128", Info, nil, "kube-belay could not list every HorizontalPodAutoscaler of namespace %s, so it cannot tell whether one sets the replicas of %s/%s again", safeText(c.in.Req.Namespace, 63), classify.Singular(c.in.Req.Resource), safeText(c.in.Req.Name, 120))
 		return
 	}
 	h := c.in.Autoscalers[0]
