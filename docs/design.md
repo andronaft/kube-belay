@@ -112,7 +112,7 @@ chart) and `helm uninstall` (ran a hook nobody saw), R4-C1. A simpler rule was c
 the writes the same connection made: Helm writes the record before the objects, so at the record's create there is
 nothing to check it against yet. What is left: kube-belay does not check that the objects later written match the
 record's list, and it does not dry-run the record's objects at once. envtest `TestR2HelmPromptCounts`: install, upgrade
-and uninstall of `helm create`'s chart, 11 prompts (10 in quiet mode; 12 after round 4, 10 and 9 before it, one less
+and uninstall of `helm create`'s chart, 11 prompts (in quiet mode too; 12 after round 4, 10 and 9 before it, one less
 with `[r]` until wave 3); rollback 2. Hooks of kind
 Job or Pod are not tested.
 

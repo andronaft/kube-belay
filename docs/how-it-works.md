@@ -38,7 +38,8 @@ agent ──kubectl / helm / client-go──▶ kube-belay on 127.0.0.1 (session
 With the built-in rules, reads pass, and the only writes that pass without you are ones whose dry run stores exactly
 the object that is already there, the agent's own dry runs, and, after you approve a release's record read, that
 client's reads of the release's records and its record writes that change only a record's status (all below). In
-quiet mode (`--policy quiet` on a context you name) three kinds of change pass too ([quiet.md](quiet.md)). Secret values, exec, port-forward and every other write wait for you, Helm record
+the experimental quiet mode (`--policy quiet` on a context you name) three narrow kinds of change pass too
+([quiet.md](quiet.md)). Secret values, exec, port-forward and every other write wait for you, Helm record
 writes that change what a release manages or runs included; token requests (TokenRequest, certificate approval,
 service-account and bootstrap token Secrets) and impersonation are refused.
 
@@ -148,8 +149,7 @@ the rest of the manifests' text. A forged revision with the same object names an
 info; your own `helm rollback` to that revision would apply it. Only genuine records (the name, the type, the namespace) reach Helm with their
 values: any other Secret is removed from the answer. The grant starts from nothing else: not from a chart object's
 annotation, a label, or the User-Agent. `helm install`, `upgrade` and `uninstall` of `helm create`'s chart
-(ServiceAccount, Service, Deployment, a test hook) ask **11 times** (10 in quiet mode, where the upgrade's scale up
-passes): each command's first record read,
+(ServiceAccount, Service, Deployment, a test hook) ask **11 times** (in quiet mode too): each command's first record read,
 the install's record create (the release-level review: it lists the chart's objects and hooks), the objects, and
 every delete. `helm rollback` asks 2 (the read and the Deployment). kube-belay does not
 check that a record's objects are the ones you approve one by one afterwards; you see the list once, in the record

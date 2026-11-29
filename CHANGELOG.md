@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-Wave 2: prompts that say something new, and one command to see what kube-belay says. Wave 3 (task 11): quiet mode,
-and `[r]` removed. Not released; `main` only.
+Wave 2: prompts that say something new, and one command to see what kube-belay says. Wave 3 (task 11): quiet mode
+(experimental), and `[r]` removed. Not released; `main` only.
 
 ### New
 
@@ -13,18 +13,18 @@ and `[r]` removed. Not released; `main` only.
   server's own rule); flags and environment variables that point the client elsewhere are refused or dropped;
   `-o json`, `--fail-on`. [docs/preview.md](docs/preview.md).
 - `serve --notify`: a desktop notification for every prompt (macOS `osascript`, Linux `notify-send`).
-- **Quiet mode**, `serve --policy quiet --quiet-context <context>`: on contexts named exactly (no wildcards; serve
-  refuses to start when the context, its kubeconfig cluster or its server host contains `prod`, or next to a policy
-  file in `~/.config`), a patch or update passes without a prompt when its own bytes fix what it stores (no JSON
-  patch, no strategic merge directive, an update with the resourceVersion that was dry-run) and its whole dry-run
-  diff against the stored object is one of three changes: an annotation outside service prefixes on a Deployment or
-  StatefulSet; more replicas on a Deployment no autoscaler targets (at most ×2 and +10 in all per session, not with
-  Recreate or a mounted claim); one version tag to another of the same repository on a Deployment. No finding above
-  info, nothing that could not be checked, no create, delete or subresource but `/scale`, no change to a server-side
-  apply owner, no no from the person to that object in the last hour. Each is printed on its own line with its
-  values and logged whole; the stored result is compared with the dry run afterwards. The plan's fourth shape,
-  ConfigMap data, was dropped after review round 1 (ConfigMap data is code). On this repo's own list of 25 everyday
-  actions: 16 prompts, 20 without it (the plan's target was 8). [docs/quiet.md](docs/quiet.md).
+- **Quiet mode (experimental)**, `serve --policy quiet --quiet-context <context> [--quiet-annotation-domain <domain>]`:
+  off unless a context is named exactly (no wildcards; serve refuses to start when a name contains `prod`, or next to
+  a policy file in `~/.config`). A merge or strategic merge patch passes without a prompt when its body sends only
+  what its dry run changes, the dry run ran on the object kube-belay read, and the whole diff is one of three
+  changes: an annotation under a domain you named (or `kubernetes.io/change-cause`) on a Deployment or StatefulSet;
+  more replicas on a Deployment no autoscaler targets (at most ×2 and +10 of the lower of first-seen and current,
+  per session; not with Recreate, a claim, a priority class or host ports); an image upgrade of the same repository
+  and form on a Deployment. Updates, server-side applies, JSON patches and directives other than `$setElementOrder`
+  ask. Each is printed on its own line with its values and logged whole; the stored result is compared afterwards;
+  more than 20 in a minute switch it off. Two review rounds each found a way through, closed by narrowing; the plan's
+  ConfigMap shape was dropped. On this repo's own list of 25 everyday actions: 14 prompts, 20 without it (the plan's
+  target was 8). [docs/quiet.md](docs/quiet.md).
 - Ten consequence rules for writes that had "no known risk": KB122 StatefulSet scale-down (the pods that stop, the
   claims its controller deletes), KB123 image tag `latest` or none, KB124 resources removed or a memory limit lowered,
   KB125 `maxUnavailable: 100%`, KB126 a finalizer removed, KB127 a PodDisruptionBudget deleted, KB128 replicas set by
@@ -39,7 +39,7 @@ and `[r]` removed. Not released; `main` only.
 - **`[a]` ("yes to similar for 10 minutes") is removed.** A yes covers the request it answers.
 - **`[r]` ("yes to this and the rest") is removed**, with the list of several waiting writes whose `y` approved the
   plain ones. Every write that asks is answered on its own: one `kubectl apply` of five ConfigMaps is five prompts.
-  Helm install, upgrade and uninstall of `helm create`'s chart: 11 prompts (10 with `[r]` before; 10 in quiet mode).
+  Helm install, upgrade and uninstall of `helm create`'s chart: 11 prompts (10 with `[r]` before), in quiet mode too.
 - **KB154**: a Helm release record that follows a stored revision is compared with it. The same objects and hooks is
   info and passes on the release grant, so an ordinary `helm upgrade` asks once less (11 prompts for install, upgrade
   and uninstall of `helm create`'s chart, 12 before). An added object, an added or changed hook, a changed RBAC

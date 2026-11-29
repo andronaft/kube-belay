@@ -67,7 +67,7 @@ Run your agent in another terminal with that KUBECONFIG. Approve here. Ctrl-C st
 
 The second `rules` line is printed only when the policy weakens nothing; a no-op and a dry run change nothing, and
 what a Helm release yes covers is in [how-it-works.md](how-it-works.md#what-passes-without-you). On a development
-cluster, `--policy quiet --quiet-context <that context>` lets three kinds of ordinary change through without a prompt
+cluster, the experimental `--policy quiet --quiet-context <that context>` lets three narrow kinds of ordinary change through without a prompt
 ([quiet.md](quiet.md)).
 Reads that pass are counted, not printed one by one (`N read(s) passed since …`); `kube-belay serve --show-reads`
 prints each one. Every read is in the log either way.
