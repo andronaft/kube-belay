@@ -43,6 +43,8 @@ type fake struct {
 	// onWrite, when set, changes a persisted (not dry-run) PATCH or PUT
 	// result before it is stored, as a webhook or a racing writer would.
 	onWrite func(map[string]any)
+	// failReal, when set, answers a persisted PATCH with that status.
+	failReal int
 }
 
 func newFake() *fake {
@@ -182,6 +184,10 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if dry {
 			write(200, next)
+			return
+		}
+		if f.failReal != 0 {
+			statusJSON(w, f.failReal, "conflict")
 			return
 		}
 		f.writes = append(f.writes, r.Method+" "+path+" "+string(body))

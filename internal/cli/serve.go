@@ -40,9 +40,11 @@ func Serve(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	kubeconfig := fs.String("kubeconfig", "", "kubeconfig with the real credentials (default: $KUBECONFIG or ~/.kube/config)")
 	kctx := fs.String("context", "", "kubeconfig context (default: the current one)")
-	policyPath := fs.String("policy", "", "policy file, \"builtin\" for the built-in defaults, or \"quiet\" for the built-in defaults with quiet mode on the contexts named with --quiet-context (default: ~/.config/kube-belay/belay.yaml, else the built-in defaults; ./belay.yaml is used only when named here)")
+	policyPath := fs.String("policy", "", "policy file, \"builtin\" for the built-in defaults, or \"quiet\" (EXPERIMENTAL) for the built-in defaults with quiet mode on the contexts named with --quiet-context (default: ~/.config/kube-belay/belay.yaml, else the built-in defaults; ./belay.yaml is used only when named here)")
 	var quietNames names
-	fs.Var(&quietNames, "quiet-context", "with --policy quiet: a kubeconfig context, by its exact name, where a write whose dry run is one of three recognised changes passes without asking you (repeat for more; no wildcards; a name with \"prod\" in it is refused)")
+	var quietDomains names
+	fs.Var(&quietDomains, "quiet-annotation-domain", "with --policy quiet (EXPERIMENTAL): a domain of your own whose annotation keys (domain/key) may change quietly on Deployments and StatefulSets (repeat for more; exact, no wildcards; a domain Kubernetes or a common tool acts on is refused)")
+	fs.Var(&quietNames, "quiet-context", "with --policy quiet (EXPERIMENTAL): a kubeconfig context, by its exact name, where a write whose dry run is one of three recognised changes passes without asking you (repeat for more; no wildcards; a name with \"prod\" in it is refused)")
 	observe := fs.Bool("observe", false, "OBSERVE MODE: block and hold nothing; still dry-run, explain and log every write, and print a summary and a suggested belay.yaml at the end. It protects nothing.")
 	notifyFlag := fs.Bool("notify", false, "also show a desktop notification when a request waits for you (macOS: osascript, Linux: notify-send); it names the request, never its content")
 	showReads := fs.Bool("show-reads", false, "print a line for every read that passes (by default reads are counted: one line at most every 10s, and before the next other line); every read is in the log either way")
@@ -93,6 +95,9 @@ func Serve(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	quietOn, quietLines, err := quietCheck(*policyPath, quietNames, *observe, up.Context, up.ClusterName, up.Server.Hostname())
+	if err == nil {
+		err = quietDomainCheck(*policyPath, quietDomains)
+	}
 	if err == nil {
 		err = quietPolicyFile(*policyPath, policy.UserFile())
 	}
@@ -156,6 +161,7 @@ func Serve(args []string, stdout, stderr io.Writer) int {
 	srv.SetObserve(*observe)
 	srv.SetShowReads(*showReads)
 	srv.SetQuiet(quietOn)
+	srv.SetQuietAnnotationDomains(quietDomains)
 
 	// Say loudly which rules are in force and everything in them that is
 	// weaker than the built-in defaults: a policy file the agent wrote must
@@ -163,7 +169,7 @@ func Serve(args []string, stdout, stderr io.Writer) int {
 	var rules string
 	switch {
 	case ppath == "" && *policyPath == policy.QuietName:
-		rules = "built-in defaults with quiet mode (--policy quiet): reads pass; Secret reads, exec and port-forward wait for you; writes wait for you unless quiet mode recognises them"
+		rules = "built-in defaults with EXPERIMENTAL quiet mode (--policy quiet): reads pass; Secret reads, exec and port-forward wait for you; writes wait for you unless quiet mode recognises them"
 	case ppath == "":
 		rules = "built-in defaults: reads pass; Secret reads, writes, exec and port-forward wait for you"
 	case *policyPath == "":
@@ -456,7 +462,7 @@ func quietCheck(policyFlag string, named []string, observe bool, ctx, cluster, h
 	if !on {
 		return false, []string{fmt.Sprintf("  quiet     OFF: context %q is not one you named with --quiet-context (%s); every write asks as with --policy builtin", ctx, strings.Join(named, ", "))}, nil
 	}
-	return true, []string{fmt.Sprintf("quiet mode on context %q: a write passes without you when kube-belay recognises its dry run as one of three changes and nothing else (an annotation outside the service prefixes on a Deployment or StatefulSet; more replicas on a Deployment no autoscaler targets, within ×2 and +10 this session; an image tag from one version to another of the same repository on a Deployment). Each is printed here and logged (docs/quiet.md)", ctx)}, nil
+	return true, []string{fmt.Sprintf("EXPERIMENTAL quiet mode on context %q: a write passes without you when kube-belay recognises its dry run as one of three changes and nothing else (an annotation under a domain you named on a Deployment or StatefulSet; more replicas on a Deployment no autoscaler targets, within ×2 and +10 this session; an image tag upgraded to a higher version of the same repository on a Deployment). Each is printed here and logged. Every review round so far found a way through it (docs/quiet.md)", ctx)}, nil
 }
 
 func quietNote(on bool, ctx string) string {
@@ -480,4 +486,18 @@ func quietPolicyFile(policyFlag, userFile string) error {
 		return nil
 	}
 	return fmt.Errorf("--policy quiet uses the built-in defaults only and would ignore your policy file %s and every rule in it. Move that file away to use quiet mode, or keep it with --policy %s (without quiet mode)", home(userFile), home(userFile))
+}
+
+// quietDomainCheck refuses an annotation domain that is not a plain domain
+// of the person's own: one Kubernetes, Helm or a common tool acts on.
+func quietDomainCheck(policyFlag string, domains []string) error {
+	if len(domains) > 0 && policyFlag != policy.QuietName {
+		return errors.New("--quiet-annotation-domain needs --policy quiet")
+	}
+	for _, d := range domains {
+		if why := consequence.ServiceDomain(d); why != "" {
+			return fmt.Errorf("--quiet-annotation-domain %q: refused, it %s", d, strings.TrimPrefix(why, "has the prefix "+d+", "))
+		}
+	}
+	return nil
 }

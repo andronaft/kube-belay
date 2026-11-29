@@ -30,13 +30,14 @@ import (
 // requests wait and are printed after the answer, so the last lines above
 // "Approve?" are always the box of the request it answers (R2-M1).
 type Console struct {
-	mu      sync.Mutex
-	out     io.Writer
-	raw     bool
-	prompt  string
-	held    bool
-	waiting []string
-	dropped int
+	mu           sync.Mutex
+	out          io.Writer
+	raw          bool
+	prompt       string
+	held         bool
+	waiting      []string
+	dropped      int
+	droppedQuiet int // of them, QUIET lines
 }
 
 // MaxWaitingLines is how many lines a held console keeps for after the
@@ -81,8 +82,14 @@ func (c *Console) Printf(f string, args ...any) {
 	defer c.mu.Unlock()
 	s := format(f, args)
 	if c.held {
-		if len(c.waiting) >= MaxWaitingLines {
+		// A loud line (!!!) is never dropped (review round 2 of quiet
+		// mode: a quiet write's mismatch line was lost behind 200 others);
+		// a dropped QUIET line is counted on its own.
+		if len(c.waiting) >= MaxWaitingLines && !strings.Contains(s, "  !!!  ") {
 			c.dropped++
+			if strings.Contains(s, "  QUIET  ") {
+				c.droppedQuiet++
+			}
 			return
 		}
 		c.waiting = append(c.waiting, s)
@@ -142,7 +149,10 @@ func (c *Console) Release() {
 	if c.dropped > 0 {
 		c.emit(fmt.Sprintf("  (and %d more lines while you answered; `kube-belay log` has every request)\n", c.dropped))
 	}
-	c.waiting, c.dropped = nil, 0
+	if c.droppedQuiet > 0 {
+		c.emit(fmt.Sprintf("  !!!  %d write(s) passed quietly while you answered and their lines are not shown above; `kube-belay log --writes` has each\n", c.droppedQuiet))
+	}
+	c.waiting, c.dropped, c.droppedQuiet = nil, 0, 0
 }
 
 // Bell rings the terminal bell.

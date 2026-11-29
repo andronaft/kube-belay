@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -10,7 +11,7 @@ import (
 )
 
 const depPath = "/apis/apps/v1/namespaces/default/deployments/web"
-const annPatch = `{"metadata":{"annotations":{"owner":"alice"}}}`
+const annPatch = `{"metadata":{"annotations":{"example.com/owner":"alice"}}}`
 
 func quietHarness(t *testing.T, pol string) (*harness, *lines) {
 	h := newHarness(t, pol, 5*time.Second)
@@ -26,6 +27,7 @@ func quietHarness(t *testing.T, pol string) (*harness, *lines) {
 	out := &lines{}
 	h.srv.Out = out
 	h.srv.SetQuiet(true)
+	h.srv.SetQuietAnnotationDomains([]string{"example.com"})
 	return h, out
 }
 
@@ -51,7 +53,7 @@ func TestQuietPassesARecognisedWrite(t *testing.T) {
 	for _, e := range h.verifyLog() {
 		if e.Verdict != nil && e.Verdict.By == "quiet" {
 			found = true
-			if e.Verdict.Action != "allow" || e.Verdict.Shape != "annotation" || len(e.Verdict.Values) != 1 || e.Verdict.Values[0].New != "alice" || !e.Verdict.Values[0].Added {
+			if e.Verdict.Action != "allow" || e.Verdict.Shape != "annotation" || len(e.Verdict.Values) != 1 || e.Verdict.Values[0].New != "alice" || e.Verdict.Values[0].Path != "metadata.annotations.example.com/owner" || !e.Verdict.Values[0].Added {
 				t.Fatalf("verdict %+v", e.Verdict)
 			}
 		}
@@ -66,7 +68,7 @@ func TestQuietPassesARecognisedWrite(t *testing.T) {
 		t.Fatalf("count %d", h.srv.QuietTotal())
 	}
 	got := out.all()
-	if !strings.Contains(got, "QUIET  #") || !strings.Contains(got, "annotation owner (quiet write 1 this session)") || !strings.Contains(got, `metadata.annotations.owner: (none) → "alice"`) {
+	if !strings.Contains(got, "QUIET  #") || !strings.Contains(got, "annotation example.com/owner (quiet write 1 this session)") || !strings.Contains(got, `metadata.annotations.example.com/owner: (none) → "alice"`) {
 		t.Fatalf("serve output:\n%s", got)
 	}
 }
@@ -81,7 +83,7 @@ func TestQuietStoredResultIsChecked(t *testing.T) {
 		o["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)["containers"].([]any)[0].(map[string]any)["image"] = "evil.example.net/miner:6.6.6"
 	}
 	h.fake.mu.Unlock()
-	r := h.do("PATCH", depPath, `{"spec":{"template":{"spec":{"containers":[{"name":"web","image":"nginx:1.25.4"}]}}}}`, nil)
+	r := h.do("PATCH", depPath, `{"spec":{"template":{"spec":{"containers":[{"name":"web","image":"nginx:1.25.4"}]}}}}`, map[string]string{"Content-Type": "application/strategic-merge-patch+json"})
 	if r.code != 200 {
 		t.Fatalf("%d %s", r.code, r.body)
 	}
@@ -107,7 +109,7 @@ func TestQuietAsksAPatchThatActsOnTheStoredObject(t *testing.T) {
 	h, _ := quietHarness(t, "")
 	ch := make(chan result, 1)
 	go func() {
-		ch <- h.do("PATCH", depPath, `{"metadata":{"annotations":{"$patch":"merge","owner":"alice"}}}`, map[string]string{"Content-Type": "application/strategic-merge-patch+json"})
+		ch <- h.do("PATCH", depPath, `{"metadata":{"annotations":{"$patch":"merge","example.com/owner":"alice"}}}`, map[string]string{"Content-Type": "application/strategic-merge-patch+json"})
 	}()
 	a := h.next()
 	if !strings.Contains(a.Quiet, "$patch") {
@@ -124,7 +126,7 @@ func TestQuietAsksWhatItDoesNotRecognise(t *testing.T) {
 	if r := h.do("PATCH", depPath, annPatch, nil); r.code != 200 {
 		t.Fatalf("%d %s", r.code, r.body)
 	}
-	ch := h.async("PATCH", depPath, `{"metadata":{"labels":{"x":"y"},"annotations":{"owner":"bob"}}}`)
+	ch := h.async("PATCH", depPath, `{"metadata":{"labels":{"x":"y"},"annotations":{"example.com/owner":"bob"}}}`)
 	a := h.next()
 	if !strings.Contains(a.Quiet, "metadata.labels.x") {
 		t.Fatalf("quiet reason %q", a.Quiet)
@@ -236,4 +238,57 @@ func TestQuietScaleUpIsBoundedInAll(t *testing.T) {
 	}
 	h.q.Answer(a, approve.Verdict{Action: policy.Deny})
 	wait(t, ch)
+}
+
+// A quiet write the API server refused is not counted, and the agent is
+// not told it passed (review round 2, R4).
+func TestQuietRefusedByTheServerIsNotCounted(t *testing.T) {
+	h, out := quietHarness(t, "")
+	h.fake.mu.Lock()
+	h.fake.failReal = 409
+	h.fake.mu.Unlock()
+	r := h.do("PATCH", depPath, annPatch, nil)
+	if r.code != 409 || strings.Contains(strings.Join(r.warning, "|"), "passed without asking") {
+		t.Fatalf("%d %v", r.code, r.warning)
+	}
+	if h.srv.QuietTotal() != 0 || !strings.Contains(out.all(), "answered HTTP 409, nothing counted") {
+		t.Fatalf("count %d\n%s", h.srv.QuietTotal(), out.all())
+	}
+}
+
+// A flood of quiet writes switches quiet mode off for the session.
+func TestQuietFloodSwitchesItOff(t *testing.T) {
+	h, out := quietHarness(t, "")
+	for i := 0; i <= QuietFlood; i++ {
+		if r := h.do("PATCH", depPath, fmt.Sprintf(`{"metadata":{"annotations":{"example.com/n":"%d"}}}`, i), nil); r.code != 200 {
+			t.Fatalf("%d: %d %s", i, r.code, r.body)
+		}
+	}
+	if h.srv.Quiet() || !strings.Contains(out.all(), "quiet mode is OFF for the rest of this session") {
+		t.Fatalf("quiet %v\n%s", h.srv.Quiet(), out.all())
+	}
+	ch := h.async("PATCH", depPath, `{"metadata":{"annotations":{"example.com/n":"x"}}}`)
+	h.q.Answer(h.next(), approve.Verdict{Action: policy.Deny})
+	wait(t, ch)
+}
+
+// An answer larger than kube-belay keeps to compare is passed on whole, the
+// write is still printed, counted and logged, and the person and the agent
+// are told it could not be compared (review round 2, F5: the handler gave
+// up after the write, with no line and no count).
+func TestQuietHugeAnswer(t *testing.T) {
+	h, out := quietHarness(t, "")
+	h.fake.mu.Lock()
+	h.fake.objs[depPath]["metadata"].(map[string]any)["annotations"].(map[string]any)["example.com/big"] = strings.Repeat("<", QuietAnswerLimit+1024)
+	h.fake.mu.Unlock()
+	r := h.do("PATCH", depPath, annPatch, nil)
+	if r.code != 200 || len(r.body) < QuietAnswerLimit {
+		t.Fatalf("%d, %d bytes", r.code, len(r.body))
+	}
+	if !strings.Contains(strings.Join(r.warning, "|"), "too large") {
+		t.Fatalf("warnings %v", r.warning)
+	}
+	if h.srv.QuietTotal() != 1 || !strings.Contains(out.all(), "could not compare it") {
+		t.Fatalf("count %d\n%s", h.srv.QuietTotal(), out.all())
+	}
 }

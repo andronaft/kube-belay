@@ -168,6 +168,9 @@ type Input struct {
 	// ups by them.
 	ScaleBase   int64
 	ScaleTarget map[string]any
+	// AnnotationDomains are the domains the person named for quiet
+	// annotations (serve --quiet-annotation-domain).
+	AnnotationDomains []string
 	// Selected is the pods a NetworkPolicy being written, or a
 	// PodDisruptionBudget being deleted, selects.
 	Selected *blast.Selected

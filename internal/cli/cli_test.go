@@ -379,3 +379,15 @@ func TestQuietRefusesWithAPolicyFile(t *testing.T) {
 		t.Fatalf("builtin: %v", err)
 	}
 }
+
+func TestQuietDomainCheck(t *testing.T) {
+	for d, ok := range map[string]bool{"example.com": true, "team.acme.io": true, "kubernetes.io": false, "x.k8s.io": false,
+		"argoproj.io": false, "*.example.com": false, "Example.com": false, "a/b": false, "": false, "helm.sh": false, "mykube.example.com": false} {
+		if err := quietDomainCheck("quiet", []string{d}); (err == nil) != ok {
+			t.Errorf("%q: %v", d, err)
+		}
+	}
+	if err := quietDomainCheck("builtin", []string{"example.com"}); err == nil {
+		t.Error("needs --policy quiet")
+	}
+}

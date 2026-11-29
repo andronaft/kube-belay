@@ -98,8 +98,14 @@ func Quiet(in *Input, findings []Finding) QuietVerdict {
 	case sim.Before == nil || sim.After == nil || r.Creates:
 		return asks("it would create an object")
 	}
-	if why := FixedByItsBytes(r, sim.BeforeRV); why != "" {
+	body, why := quietBody(r)
+	if why != "" {
 		return asks("%s", why)
+	}
+	// The dry run must have run on the object kube-belay read and compares
+	// with: a dry run answers with the stored resourceVersion.
+	if rv := kobj.Str(sim.After, "metadata", "resourceVersion"); rv == "" || rv != sim.BeforeRV {
+		return asks("the object changed between kube-belay's read and its dry run")
 	}
 	if kobj.Get(sim.Before, "metadata", "deletionTimestamp") != nil {
 		return asks("the object is being deleted")
@@ -135,6 +141,13 @@ func Quiet(in *Input, findings []Finding) QuietVerdict {
 	}
 	if len(rest) == 0 {
 		return asks("only kubectl's last-applied record changes")
+	}
+	// Every value the body sends must be one the write changes: a body that
+	// also sends the current value of another field would put it back if
+	// someone changed it between the dry run and the write (review round 2:
+	// a person's privileged: false undone by an "annotation" write).
+	if why := bodyOnlyChanges(r, body, sim.After, paths); why != "" {
+		return asks("%s", why)
 	}
 	v := shapeOf(in, gr, rest, findings)
 	if !v.Pass() {
@@ -182,58 +195,58 @@ func QuietStoredDiffers(r *classify.Request, dryRun, stored map[string]any) stri
 	return "it differs in " + describePaths(paths)
 }
 
-// FixedByItsBytes says why what a write stores is not fixed by its own
-// bytes ("" when it is). The decision is made on the dry run, and the
-// same bytes are then sent; between the two, the cluster can change. A
-// JSON patch can copy or move a value from elsewhere in the object
-// ({"op":"copy","from":"/metadata/annotations/x","path":".../image"}), so
-// what it stores depends on the object at write time (round 1 of the
-// review of quiet mode: an image from another registry, logged as a tag
-// bump). A strategic merge patch's $-directives ($patch, $retainKeys,
-// $deleteFromPrimitiveList, $setElementOrder) act on what is stored. An
-// update without the resourceVersion that was dry-run replaces whatever is
-// stored then. A merge patch, a strategic merge patch without directives
-// and a server-side apply set literal values.
-func FixedByItsBytes(r *classify.Request, dryRunRV string) string {
+// quietBody reads the body of a patch quiet mode may judge, or says why it
+// asks. The decision is made on the dry run, and the same bytes are sent
+// after it; in between, the cluster can change, so only bodies that set
+// literal values pass:
+//
+//   - a JSON patch asks: its operations act on what is stored when it
+//     arrives (round 1 of the review: a copy from an annotation into the
+//     image);
+//   - an update (PUT) and a server-side apply ask: their body sends every
+//     field it holds, so a field someone changed in between is put back
+//     (round 2: an apply with --force-conflicts took a field back);
+//   - a strategic merge patch asks for every $-directive except
+//     $setElementOrder/<list> whose entries carry only the merge key name:
+//     on the API server it takes no value from the stored object and
+//     deletes nothing (round 2), and kubectl set image sends it;
+//   - a merge patch and a strategic merge patch without other directives
+//     may pass, if bodyOnlyChanges agrees.
+func quietBody(r *classify.Request) (map[string]any, string) {
 	ct := r.ContentType
 	if i := strings.IndexByte(ct, ';'); i >= 0 {
 		ct = ct[:i]
 	}
 	ct = strings.TrimSpace(strings.ToLower(ct))
-	switch r.Verb {
-	case "update":
-		var o map[string]any
-		if json.Unmarshal(r.Body, &o) != nil {
-			return "an update whose body kube-belay cannot read"
-		}
-		if rv := kobj.Str(o, "metadata", "resourceVersion"); rv == "" || rv != dryRunRV {
-			return "an update without the resourceVersion that was dry-run replaces whatever is stored when it arrives"
-		}
-		return ""
-	case "patch":
-		switch ct {
-		case "application/merge-patch+json":
-			return ""
-		case "application/apply-patch+yaml", "application/apply-patch+cbor":
-			return ""
-		case "application/strategic-merge-patch+json":
-			var o any
-			if json.Unmarshal(r.Body, &o) != nil {
-				return "a patch whose body kube-belay cannot read"
-			}
-			if d := directive(o); d != "" {
-				return "a strategic merge patch with the directive " + d + ", which acts on what is stored when it arrives"
-			}
-			return ""
-		case "application/json-patch+json":
-			return "a JSON patch: its operations act on what is stored when it arrives (copy, move, test, indexes), not only on what was dry-run"
-		}
-		return "a patch of type " + ct + ", which kube-belay does not read"
+	if r.Verb == "update" {
+		return nil, "an update sends the whole object, so it would put back any field changed since the dry run"
 	}
-	return "not a patch or an update"
+	var body map[string]any
+	switch ct {
+	case "application/merge-patch+json":
+	case "application/strategic-merge-patch+json":
+	case "application/json-patch+json":
+		return nil, "a JSON patch: its operations act on what is stored when it arrives (copy, move, test, indexes), not only on what was dry-run"
+	case "application/apply-patch+yaml", "application/apply-patch+cbor":
+		return nil, "a server-side apply sends every field its manager owns, so it would put back any field changed since the dry run"
+	default:
+		return nil, "a patch of type " + ct + ", which kube-belay does not read"
+	}
+	if json.Unmarshal(r.Body, &body) != nil || body == nil {
+		return nil, "a patch whose body kube-belay cannot read"
+	}
+	if ct == "application/strategic-merge-patch+json" {
+		if d := directive(body); d != "" {
+			return nil, "a strategic merge patch with the directive " + d + ", which acts on what is stored when it arrives"
+		}
+	} else if d := anyDollar(body); d != "" {
+		return nil, "a merge patch with the key " + d
+	}
+	return body, ""
 }
 
-// directive is the first $-key in a strategic merge patch ("" for none).
+// directive is the first $-key in a strategic merge patch that is not an
+// allowed $setElementOrder ("" for none).
 func directive(v any) string {
 	switch c := v.(type) {
 	case map[string]any:
@@ -244,6 +257,9 @@ func directive(v any) string {
 		sort.Strings(keys)
 		for _, k := range keys {
 			if strings.HasPrefix(k, "$") {
+				if strings.HasPrefix(k, "$setElementOrder/") && len(k) > len("$setElementOrder/") && orderOnly(c[k]) {
+					continue
+				}
 				return k
 			}
 			if d := directive(c[k]); d != "" {
@@ -255,6 +271,125 @@ func directive(v any) string {
 			if d := directive(e); d != "" {
 				return d
 			}
+		}
+	}
+	return ""
+}
+
+// orderOnly reports whether a $setElementOrder list holds only entries
+// with the merge key name and nothing else.
+func orderOnly(v any) bool {
+	l, ok := v.([]any)
+	if !ok {
+		return false
+	}
+	for _, e := range l {
+		m, ok := e.(map[string]any)
+		if !ok || len(m) != 1 {
+			return false
+		}
+		if _, ok := m["name"].(string); !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// anyDollar is the first key starting with $ anywhere ("" for none).
+func anyDollar(v any) string {
+	switch c := v.(type) {
+	case map[string]any:
+		for k, x := range c {
+			if strings.HasPrefix(k, "$") {
+				return k
+			}
+			if d := anyDollar(x); d != "" {
+				return d
+			}
+		}
+	case []any:
+		for _, e := range c {
+			if d := anyDollar(e); d != "" {
+				return d
+			}
+		}
+	}
+	return ""
+}
+
+// bodyOnlyChanges says why a patch body sends a value the dry run does not
+// change ("" when every value it sends is changed). Each leaf of the body
+// is mapped to its path in the object: maps key by key; in a strategic
+// merge patch, an entry of spec.template.spec.containers or
+// initContainers by its merge key name (the name itself is the address,
+// not a value); every other list, and every null, is a leaf as a whole.
+// $setElementOrder lists send no value.
+func bodyOnlyChanges(r *classify.Request, body, after map[string]any, changed []qpath) string {
+	strategic := strings.HasPrefix(strings.ToLower(r.ContentType), "application/strategic-merge-patch+json")
+	want := map[string]bool{}
+	for _, p := range changed {
+		want[p.key()] = true
+	}
+	var leaves []qpath
+	why := ""
+	var walk func(v any, path qpath)
+	walk = func(v any, path qpath) {
+		if why != "" {
+			return
+		}
+		switch c := v.(type) {
+		case map[string]any:
+			for k, x := range c {
+				if strategic && strings.HasPrefix(k, "$setElementOrder/") {
+					continue
+				}
+				walk(x, append(append(qpath{}, path...), k))
+			}
+		case []any:
+			if strategic && len(path) == 4 && path[0] == "spec" && path[1] == "template" && path[2] == "spec" && (path[3] == "containers" || path[3] == "initContainers") {
+				stored, _ := qget(after, path)
+				list, _ := stored.([]any)
+				for _, e := range c {
+					m, ok := e.(map[string]any)
+					name, _ := m["name"].(string)
+					if !ok || name == "" {
+						why = "an entry of " + path.String() + " without a name"
+						return
+					}
+					idx := -1
+					for i, x := range list {
+						if kobj.Str(x, "name") == name {
+							idx = i
+						}
+					}
+					if idx < 0 {
+						why = "an entry of " + path.String() + " that the dry run does not have"
+						return
+					}
+					for k, x := range m {
+						if k == "name" {
+							continue
+						}
+						walk(x, append(append(qpath{}, path...), strconv.Itoa(idx), k))
+					}
+				}
+				return
+			}
+			leaves = append(leaves, append(qpath{}, path...))
+		default:
+			leaves = append(leaves, append(qpath{}, path...))
+		}
+	}
+	walk(body, nil)
+	if why != "" {
+		return why
+	}
+	if len(leaves) == 0 {
+		return "the body sends no value"
+	}
+	for _, l := range leaves {
+		if !want[l.key()] {
+			return "the body also sends " + l.String() + ", which this write does not change; if someone changed it since the dry run, the write would put the old value back"
 		}
 	}
 	return ""
@@ -272,7 +407,7 @@ func shapeOf(in *Input, gr string, paths []qpath, findings []Finding) QuietVerdi
 		}
 		var keys []string
 		for _, p := range paths {
-			if why := ServiceAnnotation(p[2]); why != "" {
+			if why := QuietAnnotation(p[2], in.AnnotationDomains); why != "" {
 				return asks("annotation %s %s", p[2], why)
 			}
 			keys = append(keys, p[2])
@@ -284,8 +419,11 @@ func shapeOf(in *Input, gr string, paths []qpath, findings []Finding) QuietVerdi
 		}
 		from, ok1 := kobj.Int(before, "spec", "replicas")
 		to, ok2 := kobj.Int(after, "spec", "replicas")
+		// The bound is against the lower of the replicas the session first
+		// saw and those of now (review round 2: after an approved 11 → 1,
+		// 1 → 20 passed against 11).
 		base := in.ScaleBase
-		if base == 0 {
+		if base == 0 || from < base {
 			base = from
 		}
 		d := before
@@ -311,6 +449,10 @@ func shapeOf(in *Input, gr string, paths []qpath, findings []Finding) QuietVerdi
 			return asks("the Deployment has strategy Recreate")
 		case mountsClaim(d):
 			return asks("the Deployment's pods mount a PersistentVolumeClaim: a second pod may write the same volume")
+		case kobj.Str(d, "spec", "template", "spec", "priorityClassName") != "":
+			return asks("the Deployment's pods have a priorityClassName: more of them can preempt other pods")
+		case kobj.Get(d, "spec", "template", "spec", "hostNetwork") == true || hostPort(d):
+			return asks("the Deployment's pods use the node's network or a hostPort: more of them clash on ports")
 		}
 		v = QuietVerdict{Shape: ShapeScaleUp, What: fmt.Sprintf("replicas %d → %d", from, to)}
 	case all(paths, imagePath):
@@ -339,6 +481,21 @@ func shapeOf(in *Input, gr string, paths []qpath, findings []Finding) QuietVerdi
 		}
 	}
 	return v
+}
+
+// hostPort reports whether a container of a Deployment's pod template
+// asks for a port on the node.
+func hostPort(d map[string]any) bool {
+	for _, list := range []string{"containers", "initContainers"} {
+		for _, c := range kobj.Slice(d, "spec", "template", "spec", list) {
+			for _, p := range kobj.Slice(c, "ports") {
+				if n, ok := kobj.Int(p, "hostPort"); ok && n != 0 {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // mountsClaim reports whether a Deployment's pod template mounts a
@@ -672,8 +829,47 @@ var inertAnnotations = map[string]bool{"kubernetes.io/change-cause": true}
 // the DaemonSet controller (DaemonSets are asked anyway).
 var actedOnKeys = map[string]bool{"deprecated.daemonset.template.generation": true, "k8s-sidecar-target-directory": true}
 
-// ServiceAnnotation says why an annotation key is not quiet ("" when it
-// is outside every service prefix kube-belay knows).
+// QuietAnnotation says why an annotation key is not quiet ("" when it
+// is). The list is closed (review round 2: janitor/ttl, which kube-janitor
+// acts on by deleting the object, litmuschaos.io/chaos and
+// polaris.fairwinds.com/exempt passed a list of prefixes to refuse):
+// kubernetes.io/change-cause, and keys whose prefix (before the /) is
+// exactly one of the domains the person named with
+// --quiet-annotation-domain. Unprefixed keys ask.
+func QuietAnnotation(key string, domains []string) string {
+	if inertAnnotations[key] {
+		return ""
+	}
+	if !annotationKey.MatchString(key) {
+		return "is not a plain annotation key"
+	}
+	prefix, _, found := strings.Cut(key, "/")
+	if !found {
+		return "has no domain prefix; quiet mode lets through only keys under a domain you named with --quiet-annotation-domain"
+	}
+	for _, d := range domains {
+		if prefix == d {
+			return ""
+		}
+	}
+	return "has the prefix " + prefix + ", which is not a domain you named with --quiet-annotation-domain"
+}
+
+// ServiceDomain says why a domain may not be named with
+// --quiet-annotation-domain ("" when it may): it is, or is under, a domain
+// Kubernetes, Helm or a common tool acts on, or contains such a tool's
+// word, or is not a plain lower-case domain.
+func ServiceDomain(domain string) string {
+	if strings.ContainsAny(domain, "*?[]/") || domain == "" || !annotationKey.MatchString(domain+"/x") || strings.ToLower(domain) != domain {
+		return "not a plain domain (no wildcards, no slash, lower case)"
+	}
+	return ServiceAnnotation(domain + "/x")
+}
+
+// ServiceAnnotation says why an annotation key looks like one a service
+// acts on ("" when kube-belay knows none that does). Quiet mode uses it
+// only to refuse a domain the person names; the annotation shape itself
+// takes a closed list (QuietAnnotation).
 func ServiceAnnotation(key string) string {
 	if inertAnnotations[key] {
 		return ""
@@ -748,7 +944,42 @@ func sameRepoPinned(old, cur string) string {
 	case to == tn:
 		return "the tag does not change"
 	}
-	return ""
+	return upgrade(to, tn)
+}
+
+var versionParts = regexp.MustCompile(`^(v?)([0-9]+(?:\.[0-9]+)+)(.*)$`)
+
+// upgrade says why tag cur is not a higher version than old with the same
+// form ("" when it is): the same v prefix, the same suffix after the
+// numbers (1.25.4-alpine to 1.25.5-alpine, never to -debug or
+// -windowsservercore), and the numbers strictly greater, compared one by
+// one (a missing number counts as 0). Review round 2: a downgrade and
+// other builds passed as "a tag change".
+func upgrade(old, cur string) string {
+	o, c := versionParts.FindStringSubmatch(old), versionParts.FindStringSubmatch(cur)
+	if o == nil || c == nil {
+		return "not a version kube-belay can compare"
+	}
+	if o[1] != c[1] || o[3] != c[3] {
+		return "another form of tag (" + old + " → " + cur + "): another prefix or suffix is another build"
+	}
+	on, cn := strings.Split(o[2], "."), strings.Split(c[2], ".")
+	for i := 0; i < len(on) || i < len(cn); i++ {
+		a, b := 0, 0
+		if i < len(on) {
+			a, _ = strconv.Atoi(on[i])
+		}
+		if i < len(cn) {
+			b, _ = strconv.Atoi(cn[i])
+		}
+		switch {
+		case b > a:
+			return ""
+		case b < a:
+			return "a lower version (" + old + " → " + cur + ")"
+		}
+	}
+	return "the same version written another way"
 }
 
 // ---- namespaces and ConfigMaps ----------------------------------------------

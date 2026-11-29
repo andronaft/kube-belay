@@ -871,6 +871,7 @@ func (s *Server) forward(w http.ResponseWriter, p *request, v audit.Verdict, war
 	}
 	if req.Class == classify.Write {
 		s.through(p)
+		s.resetScaleBase(p) // a change of replicas that did not pass quietly
 	}
 	rec := &statusRecorder{ResponseWriter: w}
 	label := "pass"
