@@ -82,9 +82,9 @@ func TestW3ReviewHolesRunNothing(t *testing.T) {
 
 	cmds := map[string]string{
 		// F1: a flag in front of the subcommand moved it.
-		"kubectl --helm-command apply kustomize kz --enable-helm --helm-command=./evil": "subcommand comes first",
+		"kubectl --helm-command apply kustomize kz --enable-helm --helm-command=./evil": "may come before the subcommand",
 		"kubectl apply -k kz --enable-helm --helm-command=./evil":                       "not a flag kube-belay knows",
-		"kubectl --api-prefix apply proxy --www=/ --port=" + fmt.Sprint(port):           "subcommand comes first",
+		"kubectl --api-prefix apply proxy --www=/ --port=" + fmt.Sprint(port):           "may come before the subcommand",
 		// F3: kubectl runs kubectl-create-<x> for an unknown create child.
 		"kubectl create cfg x": "does not run kubectl create cfg",
 		"kubectl zz":           "does not run kubectl zz",
@@ -95,8 +95,8 @@ func TestW3ReviewHolesRunNothing(t *testing.T) {
 		"kubectl create -f inj.yaml --edit":                 "starts your editor",
 	}
 	if _, err := exec.LookPath("helm"); err == nil {
-		cmds["helm --version install plugin install ./plg"] = "subcommand comes first"
-		cmds["helm --keyring install dependency update ch"] = "subcommand comes first"
+		cmds["helm --version install plugin install ./plg"] = "may come before the subcommand"
+		cmds["helm --keyring install dependency update ch"] = "may come before the subcommand"
 		cmds["helm install x ./ch --dependency-update"] = "--dependency-update"
 	}
 	// An agent-writable PATH entry with the plugins in it: the hook's
@@ -257,4 +257,84 @@ func TestW3PreviewFlagTableMatchesClients(t *testing.T) {
 	close(ch)
 	wg.Wait()
 	t.Logf("%d flags measured on %v", len(jobs), clients)
+}
+
+// The namespace and context flags may come before the subcommand. For each
+// allowed form, the subcommand the real client runs (the path in the
+// "Usage:" of its --help) is the one the checker read; the refused forms,
+// the reviewer's F1 commands with a prefix added among them, are refused.
+func TestW3PrefixFormsRunTheCheckedSubcommand(t *testing.T) {
+	need(t)
+	home := t.TempDir()
+	env := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "KUBECONFIG=" + filepath.Join(home, "none"), "KUBECTL_KUBERC=false",
+		"HELM_CACHE_HOME=" + home, "HELM_CONFIG_HOME=" + home, "HELM_DATA_HOME=" + home}
+	bins := map[string]string{"kubectl": filepath.Join(assetDir, "kubectl")}
+	if h, err := exec.LookPath("helm"); err == nil {
+		bins["helm"] = h
+	}
+	runs := func(argv []string) string {
+		cmd := exec.Command(bins[argv[0]], append(argv[1:], "--help")...)
+		cmd.Env, cmd.Dir = env, home
+		out, _ := cmd.CombinedOutput()
+		lines := strings.Split(string(out), "\n")
+		for i, l := range lines {
+			if strings.TrimSpace(l) == "Usage:" && i+1 < len(lines) {
+				var path []string
+				for _, w := range strings.Fields(lines[i+1])[1:] {
+					if strings.HasPrefix(w, "-") || strings.Trim(w, "abcdefghijklmnopqrstuvwxyz-") != "" {
+						break
+					}
+					path = append(path, w)
+				}
+				return strings.Join(path, " ")
+			}
+		}
+		return "(no usage: " + strings.TrimSpace(string(out)) + ")"
+	}
+	accepted := []string{
+		"kubectl -n x delete ns y", "kubectl --namespace x delete ns y", "kubectl --namespace=x delete ns y",
+		"kubectl --context e delete ns y", "kubectl --context=e delete ns y", "kubectl -n a --context e -n b apply -f x",
+		"kubectl -n x create secret generic s", "kubectl --namespace=x rollout restart deploy/web",
+		"kubectl -n x create -f x.yaml", "kubectl -n shop get pods",
+		"helm -n x uninstall web", "helm --namespace x upgrade web ./ch", "helm --namespace=x install web ./ch",
+		"helm --kube-context e -n x get values web", "helm --kube-context=e un web", "helm -n x rollback web 1",
+	}
+	refused := []string{
+		"kubectl -n x --helm-command apply kustomize kz --enable-helm --helm-command=./evil",
+		"kubectl -n x --api-prefix apply proxy --www=/", "kubectl --context e --filename get delete",
+		"helm -n x --version install plugin install ./plg", "helm -n x --keyring install dependency update ch",
+		"kubectl -n x apply kustomize kz", // stricter than kubectl: a word after apply must be its child
+		"kubectl -n apply proxy --www=/", "kubectl -n proxy apply -f x", "kubectl -n kustomize apply -f x", "kubectl -n -h delete ns x",
+		"kubectl --namespace=plugin apply -f x", "kubectl -nshop delete ns x", "kubectl -A get pods",
+		"helm -n plugin install ./plg", "helm -n dependency update ch", "helm -n -h uninstall web", "helm --kube-context=install upgrade x ./ch",
+	}
+	n := 0
+	for _, c := range accepted {
+		argv := strings.Fields(c)
+		if bins[argv[0]] == "" {
+			continue
+		}
+		path, err := cli.PreviewCheckPath(argv, true)
+		if err != nil {
+			t.Errorf("%q: refused: %v", c, err)
+			continue
+		}
+		if real := runs(argv); real != path {
+			t.Errorf("%q: the checker read %q, the client runs %q", c, path, real)
+		}
+		n++
+	}
+	for _, c := range refused {
+		argv := strings.Fields(c)
+		if bins[argv[0]] == "" {
+			continue
+		}
+		if path, err := cli.PreviewCheckPath(argv, true); err == nil {
+			t.Errorf("%q: accepted as %q; the client runs %q", c, path, runs(argv))
+		} else {
+			t.Logf("%q: refused; the client would run %q", c, runs(argv))
+		}
+		n++
+	}
+	t.Logf("%d prefix forms compared with the real clients", n)
 }

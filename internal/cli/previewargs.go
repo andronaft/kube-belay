@@ -207,10 +207,14 @@ func parseClient(argv []string, allowContext bool) (*clientCommand, error) {
 	if len(words) == 0 {
 		return nil, fmt.Errorf("%s has no subcommand; preview runs: %s", client, known(""))
 	}
-	if strings.HasPrefix(words[0], "-") {
-		return nil, fmt.Errorf("%s %s: in a preview the subcommand comes first (%s <subcommand> [flags]): a flag in front of it can change which subcommand runs", client, words[0], client)
+	prefix, i, err := readPrefix(client, words, forbidden)
+	if err != nil {
+		return nil, err
 	}
-	path, i := "", 0
+	if i >= len(words) {
+		return nil, fmt.Errorf("%s has no subcommand; preview runs: %s", client, known(""))
+	}
+	path := ""
 	for {
 		kids, hasKids := spec.children[path]
 		if !hasKids {
@@ -240,7 +244,7 @@ func parseClient(argv []string, allowContext bool) (*clientCommand, error) {
 	if !ok {
 		return nil, fmt.Errorf("preview does not run %s %s", client, path)
 	}
-	cmd := &clientCommand{client: client, path: path, args: append([]string{}, words...)}
+	cmd := &clientCommand{client: client, path: path, args: append([]string{}, words...), flags: prefix}
 	rest := words[i:]
 	base := i // rest[j] is args[base+j]
 	// Anything that looks like a forbidden flag is refused wherever it is
@@ -326,6 +330,90 @@ func parseClient(argv []string, allowContext bool) (*clientCommand, error) {
 		}
 	}
 	return cmd, nil
+}
+
+// readPrefix reads what comes before the subcommand: only the namespace
+// and the context, in exactly these forms (-n V, --namespace V,
+// --namespace=V, and the same for the client's context flag), root flags
+// whose arity cobra and this checker read the same way. Their value must
+// be a plain name that is not a subcommand's (cobra's lookup of the
+// subcommand is cruder than its flag parsing). It returns the flags and
+// the index of the subcommand.
+func readPrefix(client string, words []string, forbidden map[string]string) ([]flagUse, int, error) {
+	var prefix []flagUse
+	i := 0
+	for i < len(words) && strings.HasPrefix(words[i], "-") {
+		name, value, n := "", "", 1
+		a := words[i]
+		switch {
+		case a == "-n" || a == "--namespace" || a == "--"+contextFlag[client]:
+			name = strings.TrimLeft(a, "-")
+			if i+1 < len(words) {
+				value, n = words[i+1], 2
+			}
+		case strings.HasPrefix(a, "--namespace=") || strings.HasPrefix(a, "--"+contextFlag[client]+"="):
+			name, value, _ = strings.Cut(a[2:], "=")
+		default:
+			return nil, 0, fmt.Errorf("%s %s: in a preview only -n, --namespace and --%s may come before the subcommand (%s [-n NS] <subcommand> [flags]): another flag in front of it can change which subcommand runs", client, a, contextFlag[client], client)
+		}
+		if name == "n" {
+			name = "namespace"
+		}
+		if value == "" || strings.HasPrefix(value, "-") || commandWords(client)[value] {
+			return nil, 0, fmt.Errorf("%s %s %q: in front of the subcommand the value must be a plain name, not empty, not starting with -, and not a subcommand's name", client, a, value)
+		}
+		if why, bad := forbidden[name]; bad {
+			return nil, 0, fmt.Errorf("%s --%s is not allowed in a preview: %s", client, name, why)
+		}
+		prefix = append(prefix, flagUse{name, value, i, n})
+		i += n
+	}
+	return prefix, i, nil
+}
+
+// rootCommands are the top-level subcommands of kubectl 1.34 and Helm 4.3
+// (with their short names), runnable by preview or not.
+var rootCommands = map[string][]string{
+	"kubectl": {"create", "expose", "run", "set", "explain", "get", "edit", "delete", "rollout", "scale", "autoscale", "certificate",
+		"cluster-info", "top", "cordon", "uncordon", "drain", "taint", "describe", "logs", "attach", "exec", "port-forward", "proxy",
+		"cp", "auth", "debug", "events", "diff", "apply", "patch", "replace", "wait", "kustomize", "label", "annotate", "completion",
+		"api-resources", "api-versions", "config", "plugin", "version", "options", "alpha", "help"},
+	"helm": {"completion", "create", "dependency", "dep", "dependencies", "env", "get", "help", "history", "hist", "install", "lint",
+		"list", "ls", "package", "plugin", "pull", "fetch", "push", "registry", "repo", "rollback", "search", "show", "inspect", "status",
+		"template", "test", "uninstall", "delete", "del", "un", "upgrade", "verify", "version"},
+}
+
+// commandWords are every subcommand and child name of a client, at any
+// level, that kube-belay knows.
+func commandWords(client string) map[string]bool {
+	spec := previewClients[client]
+	m := set(rootCommands[client]...)
+	for _, kids := range spec.children {
+		for _, k := range kids {
+			m[k] = true
+		}
+	}
+	for _, kids := range spec.notRun {
+		for _, k := range kids {
+			m[k] = true
+		}
+	}
+	for _, al := range spec.aliases {
+		for a := range al {
+			m[a] = true
+		}
+	}
+	return m
+}
+
+// PreviewCheckPath is the command path the checker reads in argv, for the
+// envtest test that compares it with what the real client runs.
+func PreviewCheckPath(argv []string, allowContext bool) (string, error) {
+	c, err := parseClient(argv, allowContext)
+	if err != nil {
+		return "", err
+	}
+	return c.path, nil
 }
 
 func contains(list []string, w string) bool {

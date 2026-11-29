@@ -399,11 +399,18 @@ var hookReads = map[string]struct {
 
 // isRead reports whether a kubectl or helm command only reads: its first
 // argument is a read subcommand (and, where it has children, its second a
-// read child). Nothing may come before the subcommand: a flag there can
-// change which subcommand cobra runs (review of the hook, F1/F2), so such
-// a command is not a read. There is no --help shortcut: `-h` may be a
+// read child). Before the subcommand only -n, --namespace and the context
+// flag may come: another flag there can change which subcommand cobra runs
+// (review of the hook, F1/F2), so such a command is not a read. There is no --help shortcut: `-h` may be a
 // flag's value (`kubectl delete -f -h`).
 func isRead(client string, args []string) bool {
+	// Only -n/--namespace and the context flag may come first, read as
+	// preview reads them.
+	_, i, err := readPrefix(client, args, nil)
+	if err != nil {
+		return false
+	}
+	args = args[i:]
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
 		return false
 	}

@@ -293,19 +293,20 @@ func TestHookRefusesWithoutRunning(t *testing.T) {
 		"kubectl apply -f -":                                                      "standard input",
 		"helm upgrade web ./chart -f -":                                           "standard input",
 		"kubectl delete ns shop --context a --context b":                          "more than once",
-		"kubectl --context delete ns shop":                                        "subcommand comes first",
-		"kubectl --context prod delete ns shop":                                   "subcommand comes first",
-		"kubectl -n shop delete ns shop":                                          "subcommand comes first",
+		"kubectl --context delete ns shop":                                        "must be a plain name",
+		"kubectl -n apply proxy --www=/":                                          "must be a plain name",
+		"kubectl -n x --helm-command apply kustomize kz":                          "may come before the subcommand",
+		"helm -n x --keyring install dependency update ch":                        "may come before the subcommand",
 		"kubectl create zzz":                                                      "does not run kubectl create zzz",
 		"kubectl apply edit-last-applied deploy/web":                              "does not run kubectl apply edit-last-applied",
 		"kubectl create -f x.yaml --edit":                                         "starts your editor",
 		"kubectl apply -f x.yaml --frobnicate":                                    "not a flag kube-belay knows",
 		// Review round 1, F1: each of these ran another subcommand than the
 		// one checked, and got "the command sent no write".
-		"kubectl --helm-command apply kustomize kz --enable-helm --helm-command=./evil": "subcommand comes first",
-		"helm --version install plugin install ./plg":                                   "subcommand comes first",
-		"helm --keyring install dependency update ch":                                   "subcommand comes first",
-		"kubectl --api-prefix apply proxy --www=/ --port=18998":                         "subcommand comes first",
+		"kubectl --helm-command apply kustomize kz --enable-helm --helm-command=./evil": "may come before the subcommand",
+		"helm --version install plugin install ./plg":                                   "may come before the subcommand",
+		"helm --keyring install dependency update ch":                                   "may come before the subcommand",
+		"kubectl --api-prefix apply proxy --www=/ --port=18998":                         "may come before the subcommand",
 	} {
 		d := decideCmd(t, t.TempDir(), cmd)
 		if d.decision != "ask" || !strings.Contains(d.reason, want) || !strings.Contains(d.reason, "Nothing was run") || d.ran {
@@ -324,7 +325,7 @@ func TestHookSilentForReadsAndOtherCommands(t *testing.T) {
 	_, marker := fakeClients(t)
 	calls := fakePreview(t, nil)
 	for _, cmd := range []string{
-		"kubectl get pods -A", "kubectl get deploy web -n shop -o yaml", "kubectl describe pod web", "kubectl logs deploy/web --tail 50",
+		"kubectl get pods -A", "kubectl get deploy web -n shop -o yaml", "kubectl -n shop get pods", "kubectl --namespace=shop logs web", "kubectl --context prod -n shop rollout status deploy/web", "helm -n shop list", "helm --kube-context prod status web", "kubectl describe pod web", "kubectl logs deploy/web --tail 50",
 		"kubectl rollout status deploy/web", "kubectl rollout history deploy/web", "kubectl auth can-i delete pods", "kubectl top pods",
 		"kubectl config current-context", "kubectl diff -f x.yaml", "kubectl version", "kubectl get pods --kubeconfig /x",
 		"helm list -A", "helm status web -n shop", "helm get values web", "helm template web ./chart", "helm repo list",
@@ -342,7 +343,7 @@ func TestHookSilentForReadsAndOtherCommands(t *testing.T) {
 	// F2), are not reads either.
 	for _, cmd := range []string{"kubectl rollout restart deploy/web", "kubectl auth reconcile -f rbac.yaml", "kubectl rollout -n status restart deploy/web",
 		"kubectl delete -f -h", "kubectl apply -f ns.yaml --field-manager -h", "helm uninstall --description -h web -n default", "kubectl --filename get delete",
-		"kubectl -n shop get pods", "kubectl --help delete ns x", "helm -h uninstall web"} {
+		"kubectl -n proxy get pods", "kubectl --help delete ns x", "helm -h uninstall web", "kubectl -n -h get pods"} {
 		if isRead("kubectl", strings.Fields(cmd)[1:]) {
 			t.Errorf("%q is taken for a read", cmd)
 		}
@@ -355,9 +356,10 @@ func TestHookContextGoesToPreview(t *testing.T) {
 	fakeClients(t)
 	calls := fakePreview(t, map[string]string{
 		"kubectl delete namespace shop":                        "delete-data-loss.report.json",
+		"kubectl -n x delete namespace shop":                   "delete-data-loss.report.json",
 		"helm upgrade web ./chart -n shop --set image.tag=1.2": "helm-upgrade.report.json",
 	})
-	for _, cmd := range []string{"kubectl delete --context prod namespace shop", "kubectl delete namespace shop --context=prod", "helm upgrade web ./chart -n shop --kube-context prod --set image.tag=1.2"} {
+	for _, cmd := range []string{"kubectl delete --context prod namespace shop", "kubectl delete namespace shop --context=prod", "kubectl --context prod delete namespace shop", "kubectl -n x --context=prod delete namespace shop", "helm upgrade web ./chart -n shop --kube-context prod --set image.tag=1.2"} {
 		n := len(*calls)
 		d := decideCmd(t, t.TempDir(), cmd)
 		if d.decision != "ask" || len(*calls) != n+1 {

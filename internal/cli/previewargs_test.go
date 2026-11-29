@@ -27,6 +27,11 @@ func TestPreviewCommandAllowed(t *testing.T) {
 		{"helm uninstall web -n shop", "helm", "uninstall", "uninstall web -n shop"},
 		{"helm un web --description -h", "helm", "uninstall", "un web --description -h"},
 		{"helm get values web", "helm", "get values", "get values web"},
+		{"kubectl -n shop delete ns x", "kubectl", "delete", "-n shop delete ns x --wait=false"},
+		{"kubectl --namespace shop -n other apply -f x", "kubectl", "apply", "--namespace shop -n other apply -f x"},
+		{"kubectl --namespace=shop create secret generic s", "kubectl", "create secret generic", "--namespace=shop create secret generic s"},
+		{"helm -n shop uninstall web", "helm", "uninstall", "-n shop uninstall web"},
+		{"helm --namespace shop get values web", "helm", "get values", "--namespace shop get values web"},
 		{"helm install web ./chart --wait --dry-run", "helm", "install", "install web ./chart --wait --dry-run"},
 	} {
 		client, path, args, _, err := previewCommand(strings.Fields(c.in))
@@ -44,7 +49,7 @@ func TestPreviewCommandAllowed(t *testing.T) {
 // refused before anything starts.
 func TestPreviewCommandRefused(t *testing.T) {
 	for in, want := range map[string]string{
-		"kubectl --kubeconfig /home/me/.kube/config delete ns shop": "subcommand comes first",
+		"kubectl --kubeconfig /home/me/.kube/config delete ns shop": "may come before the subcommand",
 		"kubectl delete ns shop --kubeconfig=/home/me/.kube/config": "--kubeconfig",
 		"kubectl delete ns shop --server https://10.0.0.1":          "--server",
 		"kubectl delete ns shop -s https://10.0.0.1":                "-s",
@@ -75,7 +80,7 @@ func TestPreviewCommandRefused(t *testing.T) {
 		"kubectl myplugin delete":                                   "does not run kubectl myplugin",
 		"kubectl config view --raw":                                 "does not run kubectl config",
 		"kubectl":                                                   "no subcommand",
-		"kubectl -n shop":                                           "subcommand comes first",
+		"kubectl -n shop":                                           "no subcommand",
 		"helm plugin install x":                                     "does not run helm plugin",
 		"helm myplugin":                                             "does not run helm myplugin",
 		"sh -c kubectl":                                             "kubectl or helm",
@@ -84,12 +89,28 @@ func TestPreviewCommandRefused(t *testing.T) {
 		// Review of the hook, round 1, F1: a flag in front of the
 		// subcommand that cobra takes as having a value moves the
 		// subcommand. Each of these ran something else than was checked.
-		"kubectl --helm-command apply kustomize kz --enable-helm --helm-command=./evil": "subcommand comes first",
-		"helm --version install plugin install ./plg":                                   "subcommand comes first",
-		"helm --keyring install dependency update ch":                                   "subcommand comes first",
-		"kubectl --api-prefix apply proxy --www=/ --port=18998":                         "subcommand comes first",
-		"kubectl --filename get delete":                                                 "subcommand comes first",
-		"kubectl -n shop delete ns x":                                                   "subcommand comes first",
+		"kubectl --helm-command apply kustomize kz --enable-helm --helm-command=./evil": "may come before the subcommand",
+		"helm --version install plugin install ./plg":                                   "may come before the subcommand",
+		"helm --keyring install dependency update ch":                                   "may come before the subcommand",
+		"kubectl --api-prefix apply proxy --www=/ --port=18998":                         "may come before the subcommand",
+		"kubectl --filename get delete":                                                 "may come before the subcommand",
+		// Only -n, --namespace and the context, with a plain value that is
+		// not a subcommand's name, may come first.
+		"kubectl -n x --helm-command apply kustomize kz":   "may come before the subcommand",
+		"helm -n x --version install plugin install ./plg": "may come before the subcommand",
+		"kubectl -n x --api-prefix apply proxy --www=/":    "may come before the subcommand",
+		"kubectl -n apply proxy --www=/":                   "must be a plain name",
+		"kubectl -n proxy apply -f x":                      "must be a plain name",
+		"kubectl --namespace=kustomize apply -f x":         "must be a plain name",
+		"helm -n plugin install ./plg":                     "must be a plain name",
+		"helm -n dependency update ch":                     "must be a plain name",
+		"kubectl -n -h delete ns x":                        "must be a plain name",
+		"kubectl -n":                                       "must be a plain name",
+		"kubectl --namespace= delete ns x":                 "must be a plain name",
+		"kubectl -nshop delete ns x":                       "may come before the subcommand",
+		"kubectl --context prod delete ns x":               "--context is not allowed", // preview has its own --context
+		"helm --kube-context prod uninstall web":           "--kube-context is not allowed",
+		"kubectl -A get pods":                              "may come before the subcommand",
 		// Unknown flags are refused, not guessed.
 		"kubectl apply -k kz --enable-helm --helm-command=./evil": "--enable-helm is not a flag kube-belay knows",
 		"kubectl delete ns x --frobnicate":                        "--frobnicate is not a flag kube-belay knows",
