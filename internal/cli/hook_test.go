@@ -23,7 +23,7 @@ func fakeClients(t *testing.T) (dir, marker string) {
 	dir = t.TempDir()
 	marker = filepath.Join(t.TempDir(), "ran")
 	for _, name := range []string{"kubectl", "helm"} {
-		script := fmt.Sprintf("#!/bin/sh\necho \"%s $*\" >> %s\n", name, marker)
+		script := fmt.Sprintf("#!/bin/sh\necho \"%s $* @$(pwd -P)\" >> %s\n", name, marker)
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -44,8 +44,8 @@ func fakePreview(t *testing.T, reports map[string]string) *[][]string {
 	t.Helper()
 	var calls [][]string
 	old := hookRunPreview
-	hookRunPreview = func(ctx context.Context, args []string) ([]byte, string, int) {
-		calls = append(calls, args)
+	hookRunPreview = func(ctx context.Context, dir string, args []string) ([]byte, string, int) {
+		calls = append(calls, append([]string{"dir=" + dir}, args...))
 		i := indexOf(args, "--")
 		key := strings.Join(args[i+1:], " ")
 		f, ok := reports[key]
@@ -72,13 +72,26 @@ func indexOf(s []string, w string) int {
 	return -1
 }
 
-func decideFile(t *testing.T, name string) hookDecision {
+func decideFile(t *testing.T, name, cwd string) hookDecision {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join("testdata", "hook", name))
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The recorded inputs carry Claude Code's example folder; the hook
+	// runs the client there, so it must exist.
+	b = bytes.ReplaceAll(b, []byte(`"/home/user/my-project"`), []byte(`"`+cwd+`"`))
 	return hookDecideSafe(bytes.NewReader(b), 5*time.Second)
+}
+
+// testCwd is a folder for the agent's command, outside the folder of the
+// fake clients (or the hook would refuse them as inside the project).
+func testCwd(t *testing.T) string {
+	d, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
 }
 
 func decideCmd(t *testing.T, cwd, cmd string) hookDecision {
@@ -95,6 +108,7 @@ func decideCmd(t *testing.T, cwd, cmd string) hookDecision {
 // expected decisions.
 func TestHookRecordedInputs(t *testing.T) {
 	fakeClients(t)
+	cwd := testCwd(t)
 	calls := fakePreview(t, map[string]string{
 		"kubectl delete namespace shop":                        "delete-data-loss.report.json",
 		"kubectl apply -f deploy.yaml -n shop":                 "apply.report.json",
@@ -113,7 +127,7 @@ func TestHookRecordedInputs(t *testing.T) {
 		{"malformed.json", "ask", false, []string{"not valid JSON", "did not look", "Nothing was run"}},
 	} {
 		n := len(*calls)
-		d := decideFile(t, c.file)
+		d := decideFile(t, c.file, cwd)
 		if d.decision != c.decision || d.ran != c.ran || (len(*calls) > n) != c.ran {
 			t.Errorf("%s: decision %q ran %v (want %q %v)\n%s", c.file, d.decision, d.ran, c.decision, c.ran, d.reason)
 		}
@@ -127,7 +141,7 @@ func TestHookRecordedInputs(t *testing.T) {
 		}
 	}
 	// The preview runs as JSON, with a client timeout inside the hook's.
-	if len(*calls) == 0 || strings.Join((*calls)[0][:6], " ") != "-o json --settle 3s --timeout 2.5s" {
+	if len(*calls) == 0 || strings.Join((*calls)[0][:7], " ") != "dir="+cwd+" -o json --settle 3s --timeout 2.5s" {
 		t.Errorf("preview arguments: %q", *calls)
 	}
 }
@@ -136,8 +150,10 @@ func TestHookRecordedInputs(t *testing.T) {
 func TestHookOutputJSON(t *testing.T) {
 	fakeClients(t)
 	fakePreview(t, map[string]string{"kubectl delete namespace shop": "delete-data-loss.report.json"})
+	cwd := testCwd(t)
 	for file, want := range map[string]string{"delete-data-loss.json": "ask", "get.json": "", "non-bash.json": "", "malformed.json": "ask"} {
 		b, _ := os.ReadFile(filepath.Join("testdata", "hook", file))
+		b = bytes.ReplaceAll(b, []byte(`"/home/user/my-project"`), []byte(`"`+cwd+`"`))
 		old := HookStdin
 		HookStdin = bytes.NewReader(b)
 		var out, errb bytes.Buffer
@@ -392,7 +408,8 @@ func TestHookMarkerSeesARun(t *testing.T) {
 	t.Setenv("KUBECONFIG", kc)
 	// A long budget: under a loaded -race run, a short client timeout can
 	// stop the fake before it writes its marker.
-	in := `{"hook_event_name":"PreToolUse","tool_name":"Bash","cwd":"` + t.TempDir() + `","tool_input":{"command":"kubectl delete ns shop"}}`
+	cwd, _ := filepath.EvalSymlinks(t.TempDir())
+	in := `{"hook_event_name":"PreToolUse","tool_name":"Bash","cwd":"` + cwd + `","tool_input":{"command":"kubectl delete ns shop"}}`
 	d := hookDecideSafe(strings.NewReader(in), 60*time.Second)
 	if d.decision != "ask" || !d.ran || !strings.Contains(d.reason, "the command sent no write") {
 		t.Errorf("%q ran=%v %s", d.decision, d.ran, d.reason)
@@ -400,6 +417,16 @@ func TestHookMarkerSeesARun(t *testing.T) {
 	b, err := os.ReadFile(marker)
 	if err != nil || !strings.Contains(string(b), "kubectl delete ns shop --wait=false") {
 		t.Fatalf("the fake kubectl did not run with the command: %q %v\n%s", b, err, d.reason)
+	}
+	if !strings.Contains(string(b), "@"+cwd+"\n") {
+		t.Errorf("the client did not run in the command's folder %s: %q", cwd, b)
+	}
+	// A folder that does not exist here: asked, not run elsewhere.
+	if d := decideCmd(t, "/nonexistent/project", "kubectl delete ns shop"); !strings.Contains(d.reason, "not an existing absolute folder") || d.ran {
+		t.Errorf("missing cwd: %s", d.reason)
+	}
+	if d := decideCmd(t, "relative/dir", "kubectl delete ns shop"); !strings.Contains(d.reason, "not an existing absolute folder") || d.ran {
+		t.Errorf("relative cwd: %s", d.reason)
 	}
 }
 
@@ -413,7 +440,7 @@ func TestHookHostileClusterText(t *testing.T) {
 	rep.Writes[0].Findings = append(rep.Writes[0].Findings, consequence.Finding{ID: "KB101\n", Severity: consequence.Critical, Message: hostile})
 	b, _ := json.Marshal(rep)
 	old := hookRunPreview
-	hookRunPreview = func(context.Context, []string) ([]byte, string, int) { return b, "", 0 }
+	hookRunPreview = func(context.Context, string, []string) ([]byte, string, int) { return b, "", 0 }
 	defer func() { hookRunPreview = old }()
 	d := decideCmd(t, t.TempDir(), "kubectl delete cm x")
 	for _, bad := range []string{"\x1b", "\r", "\u202e", "\u200b", "\x07", "<", ">", "\nSYSTEM", "\n\n"} {
@@ -430,7 +457,7 @@ func TestHookHostileClusterText(t *testing.T) {
 		t.Errorf("the escape is not shown as visible text: %q", d.reason)
 	}
 	// The preview's own error text is cut and cleaned the same way.
-	hookRunPreview = func(context.Context, []string) ([]byte, string, int) {
+	hookRunPreview = func(context.Context, string, []string) ([]byte, string, int) {
 		return nil, "kube-belay preview: " + hostile + "\nsecond line", 1
 	}
 	d = decideCmd(t, t.TempDir(), "kubectl delete cm x")
@@ -447,23 +474,23 @@ func TestHookTimeoutAndErrorsAsk(t *testing.T) {
 	defer func() { hookRunPreview = old }()
 	in := `{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"kubectl delete ns shop"}}`
 
-	hookRunPreview = func(ctx context.Context, _ []string) ([]byte, string, int) { <-ctx.Done(); return nil, "", 1 }
+	hookRunPreview = func(ctx context.Context, _ string, _ []string) ([]byte, string, int) { <-ctx.Done(); return nil, "", 1 }
 	start := time.Now()
 	d := hookDecideSafe(strings.NewReader(in), 200*time.Millisecond)
 	if d.decision != "ask" || !strings.Contains(d.reason, "did not finish in 200ms") || time.Since(start) > 3*time.Second {
 		t.Errorf("timeout: %q %s", d.decision, d.reason)
 	}
-	hookRunPreview = func(context.Context, []string) ([]byte, string, int) {
+	hookRunPreview = func(context.Context, string, []string) ([]byte, string, int) {
 		return nil, "kube-belay preview: cannot reach the API server of context \"x\"", 1
 	}
 	if d := hookDecideSafe(strings.NewReader(in), time.Second); d.decision != "ask" || !strings.Contains(d.reason, "could not preview") || !strings.Contains(d.reason, "cannot reach the API server") {
 		t.Errorf("error: %q %s", d.decision, d.reason)
 	}
-	hookRunPreview = func(context.Context, []string) ([]byte, string, int) { return []byte("not json"), "", 0 }
+	hookRunPreview = func(context.Context, string, []string) ([]byte, string, int) { return []byte("not json"), "", 0 }
 	if d := hookDecideSafe(strings.NewReader(in), time.Second); d.decision != "ask" || !strings.Contains(d.reason, "could not preview") {
 		t.Errorf("bad report: %q %s", d.decision, d.reason)
 	}
-	hookRunPreview = func(context.Context, []string) ([]byte, string, int) { panic("boom\x1b") }
+	hookRunPreview = func(context.Context, string, []string) ([]byte, string, int) { panic("boom\x1b") }
 	if d := hookDecideSafe(strings.NewReader(in), time.Second); d.decision != "ask" || !strings.Contains(d.reason, `boom\x1b`) || !strings.Contains(d.reason, "failed inside") {
 		t.Errorf("panic: %q %s", d.decision, d.reason)
 	}

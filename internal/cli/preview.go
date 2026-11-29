@@ -80,12 +80,14 @@ type previewReport struct {
 
 // Preview runs `kube-belay preview`.
 func Preview(args []string, stdout, stderr io.Writer) int {
-	return preview(args, PreviewStdin, stdout, stderr)
+	return preview(args, PreviewStdin, "", stdout, stderr)
 }
 
-// preview is Preview with the client's standard input given (the Claude
-// Code hook gives it none: its own standard input is the hook's JSON).
-func preview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+// preview is Preview with the client's standard input and folder given
+// (the Claude Code hook gives it no input, since its own standard input is
+// the hook's JSON, and the folder the agent's command would run in; ""
+// is the current one).
+func preview(args []string, stdin io.Reader, workDir string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("preview", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() { fmt.Fprint(stderr, previewUsage); fs.PrintDefaults() }
@@ -176,6 +178,7 @@ func preview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	cmd.Env = previewEnv(os.Environ(), kc, noPlugins)
 	cmd.Stdin = stdin
+	cmd.Dir = workDir
 	var cout, cerr tail
 	cmd.Stdout, cmd.Stderr = &cout, &cerr
 	cmd.WaitDelay = 2 * time.Second

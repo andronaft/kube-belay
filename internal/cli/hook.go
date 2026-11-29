@@ -35,11 +35,11 @@ import (
 var HookStdin io.Reader = os.Stdin
 
 // hookRunPreview runs a preview with the given arguments and returns its
-// stdout, stderr and exit code. Unit tests replace it; ctx is cancelled
-// when the hook gives up waiting.
-var hookRunPreview = func(ctx context.Context, args []string) ([]byte, string, int) {
+// stdout, stderr and exit code; the client runs in dir. Unit tests
+// replace it; ctx is cancelled when the hook gives up waiting.
+var hookRunPreview = func(ctx context.Context, dir string, args []string) ([]byte, string, int) {
 	var out, errb bytes.Buffer
-	code := preview(args, strings.NewReader(""), &out, &errb)
+	code := preview(args, strings.NewReader(""), dir, &out, &errb)
 	return out.Bytes(), errb.String(), code
 }
 
@@ -165,6 +165,13 @@ func hookDecide(in io.Reader, budget time.Duration) hookDecision {
 	if why := hookRefuses(client, cargs); why != "" {
 		return ask("kube-belay did not preview this command: " + why + ". Nothing was run.")
 	}
+	// The client runs where the agent's command would: relative -f paths
+	// and chart folders mean the same.
+	if hin.Cwd != "" {
+		if st, err := os.Stat(hin.Cwd); err != nil || !st.IsDir() || !filepath.IsAbs(hin.Cwd) {
+			return ask("kube-belay did not preview this command: the folder it would run in (" + hookText(hin.Cwd, 120) + ") is not an existing absolute folder here. Nothing was run.")
+		}
+	}
 	if why := clientBinary(client, hin.Cwd); why != "" {
 		return ask("kube-belay did not preview this command: " + why + ". Nothing was run.")
 	}
@@ -189,7 +196,7 @@ func hookDecide(in io.Reader, budget time.Duration) hookDecision {
 				ch <- result{nil, "kube-belay's hook failed inside: " + fmt.Sprint(r), 1}
 			}
 		}()
-		o, e, c := run(ctx, pargs)
+		o, e, c := run(ctx, hin.Cwd, pargs)
 		ch <- result{o, e, c}
 	}()
 	var r result

@@ -101,7 +101,12 @@ kubeconfig, before you have agreed to anything**. That is the dangerous part. Wh
 - **A fixed binary.** The hook finds `kubectl`/`helm` on the hook's `PATH` (Claude Code's environment, not the Bash
   tool's), with Go's lookup, which refuses a relative entry such as `.` or `bin` that would resolve in the current
   folder. It also refuses a binary (or the target of its symlink) inside the folder the command runs in (`cwd` from
-  the hook input) or inside `$CLAUDE_PROJECT_DIR`, because the agent can write there.
+  the hook input) or inside `$CLAUDE_PROJECT_DIR`, because the agent can write there. If you start Claude Code in
+  your home folder, a `kubectl` in `~/bin` or `~/.local/bin` is refused for that reason: the hook then asks with
+  "did not preview" for every write.
+- **The client runs where the command would.** The preview's kubectl or helm runs in `cwd` from the hook input (the
+  Bash tool's folder after a `cd`), so a relative `-f deploy.yaml` or `./chart` means the same file. A `cwd` that is
+  not an existing absolute folder is refused.
 - **The client's output is not shown.** The reason is built from preview's JSON report only, never from what
   kubectl or helm printed: an error that quotes a file the agent pointed `-f` at does not reach the prompt (or the
   agent, in `-p` runs where Claude reads the reason).
