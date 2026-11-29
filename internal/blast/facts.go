@@ -113,7 +113,9 @@ type Autoscaler struct {
 }
 
 // Autoscalers lists the HorizontalPodAutoscalers in ns whose target is the
-// workload kind/name. ok is false when they could not be listed.
+// workload kind/name. ok is false when they could not be listed in full
+// (an error, or more than one page: the first page's matches are still
+// returned).
 func (c *Calculator) Autoscalers(ctx context.Context, ns, kind, name string) (out []Autoscaler, ok bool) {
 	ctx, cancel := context.WithTimeout(ctx, c.budget())
 	defer cancel()
@@ -134,7 +136,8 @@ func (c *Calculator) Autoscalers(ctx context.Context, ns, kind, name string) (ou
 		out = append(out, Autoscaler{Name: kobj.Name(h), Min: lo, Max: hi})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-	return out, true
+	// More than one page: an autoscaler that is not listed could target it.
+	return out, l.GetContinue() == ""
 }
 
 // Selected is the pods a label selector picks in a namespace.

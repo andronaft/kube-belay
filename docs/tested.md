@@ -262,6 +262,54 @@ fetches remote manifests and charts by itself, and a remote that does not answer
 Not proven in wave 2: `preview` on kind or a cloud cluster; `preview` with Helm hooks, `--wait` or `kubectl drain`
 (it stops the waiting client and says so; no test); `notify-send` on Linux; the new rules with a real agent.
 
+## Wave 3
+
+### `preview` hardening, and the hook that was not shipped (29.11.2026)
+
+On a branch after wave 2, not released. Tests: unit (`internal/…`) and envtest (a real kube-apiserver v1.34.1, the
+real kubectl v1.34.1, Helm 4.3.1 on this machine; Helm is compared with the flag table only when it is 4.3). What
+ships is the hardening of `kube-belay preview`. It came out of seven review rounds of a Claude Code hook over
+preview, which is not shipped ([design.md](design.md#tried-not-shipped-a-claude-code-hook-over-preview)); the
+round that found each thing is named.
+
+| # | What | Found in | Test(s) | Proven on |
+|---|---|---|---|---|
+| W3-P1 | the subcommand comes first; in front of it only `-n V`, `--namespace V`, `--namespace=V` with a plain value that is not a subcommand's name; for 17 accepted forms the subcommand the real kubectl and Helm 4.3 run (their `--help` usage) is the one the checker read, and 19 other forms (the reviewers' commands with `-n x` added, `-n apply`, `-n -h`, `-A`, `--context`) are refused | round 1 (F1, critical) and its follow-up | `cli` `TestPreviewCommandRefused`, `TestPreviewCommandAllowed`; envtest `TestW3PrefixFormsRunTheCheckedSubcommand` | unit, envtest |
+| W3-P2 | built-in children only (`create zzz` would run a `kubectl-create-zzz` plugin; `create token`, `apply edit-last-applied` are not run); `create -f`/`apply -f` take no other word; with an agent-writable folder of plugins first on `PATH`, the reviewers' commands (`--helm-command apply kustomize …`, `--api-prefix apply proxy …`, `helm --version install plugin install`, `helm --keyring install dependency update`) are refused, no agent program runs (marker, with a control run), no URL is fetched, nothing listens | rounds 1 (F1, F3, F7), 2 (N1) | envtest `TestW3PreviewHolesRunNothing` | envtest |
+| W3-P3 | every flag known for its command, with its arity, from a table measured on kubectl 1.34 and Helm 4.3 (`scripts/gen_preview_flags.py`, which stops on a help format it cannot read); unknown flags refused; the 2599 flags measured again on the clients the tests use | rounds 1, 2 | `cli` `TestPreviewFlagTable`; envtest `TestW3PreviewFlagTableMatchesClients` | unit, envtest |
+| W3-P4 | `--` is no flag's value; a bare `--` only for `run` and `create deployment\|job\|cronjob` | round 2 (N1) | `cli` `TestPreviewCommandRefused`; envtest `TestW3PreviewHolesRunNothing` | unit, envtest |
+| W3-P5 | refused: `--edit`, `--cache-dir`, `--profile*`, Helm `--output-dir`, `--dependency-update`, `--enable-dns` | rounds 1 (F7), 2 (N3) | `cli` `TestPreviewCommandRefused`; envtest `TestW3PreviewHolesRunNothing` | unit, envtest |
+| W3-P6 | the path agreement, seeded: 1500 accepted argument lists from the flag table, prefixes, child names, `--` and `-h`, run with `--help` on kubectl 1.34.1 and Helm 4.3.1: each runs the checked subcommand or is refused by the client, 0 mismatches (the round-3 reviewer's one-off run: 16,800 lists, 0) | round 3 | envtest `TestW3PathAgreementFuzz` | envtest |
+| W3-P7 | the client's `PATH` is the system folders only; no `KUBECTL_*`, `EDITOR`, `VISUAL`; the client looked up once, its symlinks resolved, run by that path; the report names its path and version, with a WARNING for another version than the table's; the version probe has an allowlisted environment and keeps its 5 s limit when a child holds its output | rounds 1 (F3), 2, 3 (R3-3, R3-4, R3-6), 5 (R5-3) | `cli` `TestPreviewEnv`, `TestPreviewRunsTheResolvedClient`, `TestVersionProbeLimit` | unit |
+| W3-P8 | the client's process group is killed when the preview stops it and when it ends: a child of the client does not outlive the preview | round 1 (R3) | `cli` `TestPreviewKillsTheClientsProcessGroup` | unit |
+| W3-P9 | the client's discovery cache goes to the preview's folder (`KUBECACHEDIR`): a preview leaves nothing in a fresh home | round 3 (R3-5) | envtest `TestW3PreviewNothingInHome` | envtest |
+| W3-P10 | requests kube-belay refuses to send are reported (`refusedRequests`, `--fail-on` exit 3) and a failed client reads "FAILED … does NOT know" | round 1 (F5) | envtest `TestW3ReviewRefusedRequestsAreReported`; `cli` `TestPreviewTextSaysWhatItDidNotSee` | envtest, unit |
+| W3-P11 | KB151 quotes the API server's words, defused (an agent-written name that spoke as kube-belay); words of the command in refusals quoted and defused, look-alike characters escaped | rounds 1 (F6), 4 (N8), 5 (R5-5) | envtest `TestW3PreviewWritesAndServerWords`; `cli` `TestQuotedLookAlikes` | envtest, unit |
+| W3-P12 | a file named `-h` is a file (`kubectl delete -f -h` previews the delete, KB101; the namespace stays) | round 1 (F2) | envtest `TestW3PreviewWritesAndServerWords` | envtest |
+| W3-P13 | `--user` is the subject on `create rolebinding`, `create clusterrolebinding`, `set subject` | round 7 (B1) | `cli` `TestPreviewCommandAllowed` | unit |
+| W3-H | a Claude Code hook over preview (`kube-belay hook claude-code`) was built and attacked in seven review rounds; each proved a hole; it is not shipped (code and tests on the branch `feat/w3-hook`; [design.md](design.md#tried-not-shipped-a-claude-code-hook-over-preview)) | rounds 1-7 | (on `feat/w3-hook`) | not shipped |
+
+### Rule fixes, and quiet mode that was not shipped (29.11.2026)
+
+| # | What | Test(s) | Proven on |
+|---|---|---|---|
+| W3-Q1 | quiet mode was built, attacked in seven review rounds, and not shipped ([design.md](design.md#tried-not-shipped-quiet-mode)); its code and tests are on branch `feat/w3-quiet` | there | |
+| W3-Q2 | KB125 resolves a Deployment's `maxSurge` and `maxUnavailable` as the controller does (surge rounds up, unavailable down, both default 25%, both 0 makes unavailable 1) and fires when the resolved unavailable count is at least the replicas: replicas 1, `maxSurge: 0`, `maxUnavailable: 25%` fires; the default strategy with one replica does not | `consequence` `TestFenceposts` | unit |
+| W3-Q3 | a write that unpauses a Deployment says, at info (KB116), that it rolls out whatever was changed while it was paused | `consequence` `TestResumeSaysWhatItReleases` | unit |
+| W3-Q4 | the HorizontalPodAutoscaler list is "not read in full" when it has more than one page, and KB128 then says at info that it could not check | `blast` `TestAutoscalersMoreThanOnePage`; `consequence` `TestAutoscalersUnknown` | unit |
+| W3-Q5 | a loud line (`!!!`: a policy file that changed, a change made around kube-belay) is never dropped while a prompt is open | `approve` `TestHeldConsoleKeepsLoudLines` | unit |
+| W3-Q6 | `helm rollback` of `helm create`'s chart asks 2 times (the docs said 3); install, upgrade and uninstall 11 (10 with `[r]`) | envtest `TestR2HelmPromptCounts` (logs each command) | envtest |
+
+### Homebrew, krew and the sandbox recipe (29.11.2026)
+
+| What | Checked | Not checked |
+|---|---|---|
+| Homebrew cask in `.goreleaser.yaml` | Keys read against goreleaser's `homebrew_casks` documentation and the v2.20.2 source of its cask step: `skip_upload` is decided before the token is read, `isEnvSet` is false for an empty secret, the token field takes only `{{ .Env.X }}`; the file parses as YAML | `goreleaser check` and a snapshot build (goreleaser is not installed on the author's machine; the `snapshot` job in `release.yml` runs both on a pull request); a release with the token; `brew install` on a clean Mac |
+| krew manifest for v0.2.0 | Each sha256 equals its line in the release's `checksums.txt` and the digest GitHub shows for the asset; read against krew's manifest rules and naming guide; `belay` is not in krew-index | `kubectl krew install --manifest` (krew is not installed); the cosign signature of that `checksums.txt` on this machine (cosign is not installed; the release workflow verified it); krew-index's validation bot; the archives' contents (read from `.goreleaser.yaml` and the README's `tar` line, not listed) |
+| [sandbox.md](sandbox.md) | Every setting name against Claude Code's sandboxing, settings and permissions pages of 29.11.2026; `/usr/bin/sandbox-exec` exists; Claude Code 2.1.282 on this machine | **The recipe has not been run.** None of the check list's steps; whether `kubectl` works inside the sandbox (TLS, the connection to `127.0.0.1`); Linux (the documentation says the host's localhost is not reachable from its sandbox) |
+
+The person runs the [check list](sandbox.md#the-check-list-you-run-by-hand) and writes each step's result here.
+
 ## Round 1: the first run (part B) and its tests
 
 | What | Test(s) | What is checked |

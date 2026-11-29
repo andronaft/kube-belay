@@ -82,7 +82,9 @@ func (c *Console) Printf(f string, args ...any) {
 	defer c.mu.Unlock()
 	s := format(f, args)
 	if c.held {
-		if len(c.waiting) >= MaxWaitingLines {
+		// A loud line (!!!: a policy file that changed, a change made
+		// around kube-belay) is never dropped.
+		if len(c.waiting) >= MaxWaitingLines && !strings.Contains(s, "  !!!  ") {
 			c.dropped++
 			return
 		}

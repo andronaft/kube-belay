@@ -341,3 +341,49 @@ func TestWave2ReviewFixes(t *testing.T) {
 	in := &Input{Req: rq("PUT", "/api/v1/namespaces/shop/finalize", "{}"), Sim: &simulate.Simulation{Err: errors.New("no dry run"), Untrusted: true}}
 	must(t, Evaluate(in, Config{}), "KB126", "namespace shop")
 }
+
+// The autoscalers could not be listed in full: KB128 says so, at info.
+func TestAutoscalersUnknown(t *testing.T) {
+	up := strings.Replace(deploy("nginx:1.27", res512, rolling), "replicas: 3", "replicas: 5", 1)
+	f := find(eval(t, "PATCH", dURL, deploy("nginx:1.27", res512, rolling), up, func(in *Input) { in.AutoscalersUnknown = true }), "KB128")
+	if f == nil || f.Severity != Info || !strings.Contains(f.Message, "could not list every HorizontalPodAutoscaler") {
+		t.Fatalf("%+v", f)
+	}
+	none(t, eval(t, "PATCH", dURL, deploy("nginx:1.27", res512, rolling), up), "KB128")
+}
+
+// The fenceposts as the Deployment controller resolves them, and KB125 on
+// them: replicas 1, maxSurge 0, maxUnavailable 25% stops the only pod.
+func TestFenceposts(t *testing.T) {
+	dep := func(replicas, strategy string) map[string]any {
+		return obj(t, "apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: w, namespace: shop}\nspec:\n  replicas: "+replicas+"\n  strategy: "+strategy+"\n")
+	}
+	for _, c := range []struct {
+		replicas, strategy string
+		surge, unavail     int64
+	}{
+		{"1", "{type: RollingUpdate}", 1, 0},
+		{"1", "{type: RollingUpdate, rollingUpdate: {maxSurge: 0, maxUnavailable: \"25%\"}}", 0, 1},
+		{"1", "{type: RollingUpdate, rollingUpdate: {maxSurge: \"0%\", maxUnavailable: \"1%\"}}", 0, 1},
+		{"4", "{type: RollingUpdate, rollingUpdate: {maxSurge: \"25%\", maxUnavailable: \"25%\"}}", 1, 1},
+		{"10", "{type: RollingUpdate, rollingUpdate: {maxSurge: \"25%\", maxUnavailable: \"25%\"}}", 3, 2},
+		{"3", "{type: Recreate}", 0, 3},
+	} {
+		s, u, ok := Fenceposts(dep(c.replicas, c.strategy))
+		if !ok || s != c.surge || u != c.unavail {
+			t.Errorf("%s %s: %d %d %v", c.replicas, c.strategy, s, u, ok)
+		}
+	}
+	one := "apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web, namespace: shop}\nspec:\n  replicas: 1\n  strategy: {type: RollingUpdate, rollingUpdate: {maxSurge: 0, maxUnavailable: \"25%\"}}\n  template:\n    spec:\n      containers: [{name: web, image: \"nginx:1.25.3\"}]\n"
+	must(t, eval(t, "PATCH", dURL, one, strings.Replace(one, "1.25.3", "1.999", 1)), "KB125", "resolves to 1 of 1 pod(s)")
+	// The default strategy with one replica surges first: no KB125.
+	def := strings.Replace(one, "  strategy: {type: RollingUpdate, rollingUpdate: {maxSurge: 0, maxUnavailable: \"25%\"}}\n", "", 1)
+	none(t, eval(t, "PATCH", dURL, def, strings.Replace(def, "1.25.3", "1.999", 1)), "KB125")
+}
+
+// Resuming a paused Deployment says what it releases.
+func TestResumeSaysWhatItReleases(t *testing.T) {
+	d := deploy("nginx:1.27", res512, rolling)
+	paused := strings.Replace(d, "replicas: 3", "replicas: 3\n  paused: true", 1)
+	must(t, eval(t, "PATCH", dURL, paused, d), "KB116", "rolls out whatever was changed in its pod template while it was paused")
+}

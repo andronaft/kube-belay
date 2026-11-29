@@ -29,7 +29,7 @@ PATCH  service/web in shop
 
 ## Try it in two minutes
 
-**The release binary** (macOS and Linux, amd64 and arm64):
+**The release binary** (macOS and Linux, amd64 and arm64; no Homebrew tap or krew plugin [yet](docs/packages.md)):
 
 ```bash
 V=0.2.0; A=kube-belay_${V}_darwin_arm64.tar.gz     # or linux, amd64
@@ -98,8 +98,9 @@ volume) go does not name it. A dry run shows what the API server would store, no
 
 - **A seat belt for cooperative agents, not a wall.** An agent that runs as your OS user can read your other
   kubeconfigs, mint credentials with `aws`/`gcloud`/`az`, or stop kube-belay. `kube-belay doctor` lists the easy ways
-  around it on your machine; for a wall, run the agent as a separate user, container or VM that holds only kube-belay's
-  kubeconfig. See the [threat model](docs/threat-model.md) and [docs/bypasses.md](docs/bypasses.md).
+  around it on your machine; for a wall, give only kube-belay's kubeconfig to an agent in a separate user, container
+  or VM ([Claude Code's sandbox](docs/sandbox.md) is a partial step on macOS, not yet tried). See the
+  [threat model](docs/threat-model.md) and [docs/bypasses.md](docs/bypasses.md).
 - **Not RBAC, not a GitOps gate, not an admission controller.** It sees only traffic sent through it, from one machine.
 - **Kubernetes only.** For shell, database and Terraform commands, other tools exist: [related work](docs/related-work.md).
 

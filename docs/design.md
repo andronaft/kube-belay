@@ -112,7 +112,7 @@ chart) and `helm uninstall` (ran a hook nobody saw), R4-C1. A simpler rule was c
 the writes the same connection made: Helm writes the record before the objects, so at the record's create there is
 nothing to check it against yet. What is left: kube-belay does not check that the objects later written match the
 record's list, and it does not dry-run the record's objects at once. envtest `TestR2HelmPromptCounts`: install, upgrade
-and uninstall of `helm create`'s chart, 12 prompts (11 with `[r]`; 10 and 9 before round 4); rollback 3. Hooks of kind
+and uninstall of `helm create`'s chart, 11 prompts (10 with `[r]`; 12 and 11 after round 4, 10 and 9 before it); rollback 2 (measured). Hooks of kind
 Job or Pod are not tested.
 
 ---
@@ -547,6 +547,57 @@ watch per object, or the audit log of the API server, would see more and is for 
 - A release: `.goreleaser.yaml` and a draft krew manifest are prepared (round 3), nothing is published; no Homebrew
   tap. Until then: `go install` or build from source.
 
+### Tried, not shipped: quiet mode
+
+Wave 3 built a quiet mode (`serve --policy quiet`) that let a closed list of ordinary changes through without a
+prompt, and seven independent review rounds attacked it. It is not in this release. The code, its tests and its own
+documentation are on branch `feat/w3-quiet`.
+
+**What it was, at the end.** Off unless the person named a kubeconfig context and the namespaces exactly (no
+wildcards; `prod` in any name, or a `prod` context pointing at the same server, refused at start; never next to a
+policy file). A merge or strategic merge patch passed only when its whole dry-run diff against the stored object was
+one of three shapes: an annotation under a domain the person named on a Deployment or StatefulSet; more replicas on a
+Deployment (from 2, at most ×2 and +10 against the lower of the first-seen and the current replicas, 20 pods a
+session in all, no autoscaler, a settled rollout); one container's image upgraded within its major version, same
+repository and form, on a Deployment that was not paused. Around both Deployment shapes, every key of the spec and
+pod template had to be on an allowlist built from the API types, and every volume pod-local. The body had to send
+only values the dry run changed (the body-leaf rule). The write was dry-run and forwarded with the resourceVersion
+kube-belay had read (a precondition), and the stored result was compared with the dry run afterwards (the
+after-check), which switched quiet mode off on any difference. A flood limit, a no that blocked the object for an
+hour, and accounting that printed every quiet write on its own line came with it.
+
+**What each round proved.**
+
+- Round 1: a JSON patch `copy` raced another registry's image in after the dry run; ConfigMap data was a script a pod
+  then ran; scale ups had no bound in total, and a no could be split in two; a quiet patch took a field from the
+  person's server-side apply owner.
+- Round 2: an "annotation" write that also re-sent `privileged: true` undid the person's hardening made in the
+  window; annotation keys tools act on passed (`janitor/ttl` deletes the object); downgrades passed; the scale bound
+  counted from a base above the current replicas.
+- Round 3: a race on the very field the quiet write set (the person's newer image, stored in the ~5 ms between dry
+  run and write, was overwritten), and `$setElementOrder` undid the person's reorder of init containers.
+- Round 4: no silent harmful pass; counting and wording faults.
+- Round 5: data volumes other than claims (postgres on NFS); a rollout that stops the only pod (replicas 1,
+  `maxSurge: 0`, `maxUnavailable: 25%`, also a KB125 bug outside quiet mode); a paused Deployment's image change that
+  rolled out at an approved `rollout resume`.
+- Round 6: the template around the diff was checked against a deny list, so privileged pods, host namespaces, the
+  control plane, shared resource claims, old ReplicaSets during a rollout, migration init containers and
+  unlisted tooling namespaces passed.
+- Round 7: with `?timeout=` of about a millisecond the API server answered 504 and stored the write; quiet mode
+  counted it as not stored and gave the pods back.
+
+**What it saved.** On this repo's own list of 25 everyday actions (written by the author of quiet mode, reads
+included): 20 prompts without it, 14 with it at the end (10 with the first version, 16 after round 1). Nothing for
+Helm, which writes with server-side apply. On a real cluster fewer still, while rollouts settle and ReplicaSets
+differ.
+
+**The lesson.** Every guard that was a list of what to refuse fell to what the list did not name; only allowlists
+held. A pass decided on a dry run needs a precondition on the real write, or someone else's change in between is
+overwritten. Accounting must treat every ambiguous answer as possibly stored.
+
+**Why `[r]` stays.** The plan removed `[r]` ("yes to this and the rest") only once quiet mode existed; without it,
+`[r]` and the batch review stay as they are.
+
 ### Not built yet: `kube-belay run -- <agent>`
 
 The proposal from the round-3 real-agent report, written down here and deliberately **not built in round 3**: it adds
@@ -583,6 +634,54 @@ second terminal connects to `serve` over a unix socket.
 
 **Why not in v0.1.** Each of these is a place where a small mistake hands the agent its own approvals, which is worse
 than the honest seat belt v0.1 is. It gets built with tests for each point above and reviewed as its own round.
+
+### Tried, not shipped: a Claude Code hook over preview
+
+**What it was, at the end.** `kube-belay hook claude-code`, a PreToolUse hook for Claude Code's Bash tool. For one
+plain kubectl write (or `helm uninstall` / `helm rollback`) it ran `preview` on the agent's command before the
+permission prompt and put the findings in it, as "ask"; it never answered "allow". By round 7 it refused any shell
+metacharacter, rendered no chart, copied the `-f` files into a private folder, ran the client found once and checked
+(not in a folder the agent can write, not a script or shim, the right version), pinned your kubeconfig's credential
+plugin and ran it under a supervisor in an empty folder with an allowlisted environment, handed the client its token
+through a pipe, previewed only your current context, and counted as "the agent's" every folder Claude Code's
+settings let it write.
+
+**What each review round proved** (each was an independent reviewer with probes on envtest, 29.11.2026):
+
+1. A flag in front of the subcommand moved it: `kubectl --helm-command apply kustomize …` ran the agent's program,
+   in `preview` too (7 holes).
+2. `--` as a flag's value moved it again; a chart the agent wrote read your files and kubeconfig into the prompt and
+   fetched a host (3).
+3. A comma in `-f` and a symlinked folder read files outside the project; a second lookup of kubectl raced with the
+   agent; a version-manager shim chose another kubectl by folder (6).
+4. Your credential plugin, a bare `aws`, was found on an agent-writable `PATH` and run before consent; one joined
+   file stream hid a cluster-admin binding the real command applied; paths were compared by text (8).
+5. A case-insensitive temporary folder let one copied file overwrite another; the session token was on disk while a
+   preview ran; `BASH_ENV` from Claude Code's environment ran agent code in your plugin (5).
+6. With `~/.kube` writable (the sandbox page's own example), a poisoned discovery cache made `delete cm x` a
+   Namespace delete, and the agent's program named in your kubeconfig ran; the token file had a name for a moment (3).
+7. An `Edit(~/.kube/**)` allow rule grants the same write access as `allowWrite`, and both round-6 holes came back (1).
+   The round-6 fixes held everywhere else.
+
+**Lessons.**
+
+- A hook runs the agent's text before you agree. So every program it starts, every file it reads, the cache and
+  kubeconfig its clients use, every environment variable it passes and every settings rule that decides what the
+  agent can write is attack surface: the agent only has to reach one of them.
+- "The preview equals the real run" is only as true as every input the two runs share: the binary, the discovery
+  cache, the kubeconfig and its plugin, the environment, the files. Each round found one more input that differed.
+- "What can the agent write" is defined by Claude Code's settings in more places than one (`allowWrite`,
+  `additionalDirectories`, `Edit` allow rules, the sandbox's temp folder, managed settings, `--add-dir`), and a hook
+  that re-reads them will be one step behind.
+
+**What would have to be true to ship it.** The agent cannot write anything the hook or the preview reads or runs
+(Claude Code's settings and environment, `~/.kube`, the credential plugin and its folder, kubectl, helm,
+kube-belay), and the hook can learn that from Claude Code itself instead of re-reading its settings; the sandbox is
+on (without it any approved Bash command can write `~/.kube`); and the previewed run and the real run share every
+input or the hook refuses. Until then, `preview` is for a person at a terminal and `serve` is the gate.
+
+The code and its tests, with round 7's fix, are on the branch `feat/w3-hook`. What shipped from the work is the
+hardening of `preview` itself ([preview.md](preview.md#what-the-command-may-be), [tested.md](tested.md#wave-3)).
 
 ### Out of scope
 

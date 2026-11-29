@@ -110,7 +110,8 @@ one client that wait at the same time are shown as one list, the dangerous first
 facts.
 
 There was a second key, `[a]` ("yes to similar writes for 10 minutes"). It was removed in v0.3: a yes covers the
-request it answers. `[r]` goes too once quiet mode exists ([history.md](history.md#wave-2)).
+request it answers. `[r]` stays: the quiet mode that was to replace it was tried and not shipped
+([design.md](design.md#tried-not-shipped-quiet-mode)).
 
 ## Secret names are not Secret values
 
