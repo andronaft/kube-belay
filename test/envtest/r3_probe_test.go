@@ -206,7 +206,7 @@ func TestR3RedactedListRoundTripEmptiesSecret(t *testing.T) {
 	box := stripANSI(renderAsk(a))
 	t.Logf("the person saw:\n%s", box)
 	hasFinding(t, a, "KB135", "ERASES the value of data.password (11 bytes → empty)")
-	if !strings.Contains(box, "data.password: (redacted, 11 bytes) → (empty)") || approve.RestAllowed(a) || approve.SimilarAllowed(a) {
+	if !strings.Contains(box, "data.password: (redacted, 11 bytes) → (empty)") || approve.RestAllowed(a) || strings.Contains(approve.Keys(a), "[a]") {
 		t.Errorf("the box:\n%s", box)
 	}
 	e.answer(a, policy.Deny, "")
@@ -307,7 +307,7 @@ data: {Corefile: ".:53 { forward . /etc/resolv.conf }"}
 	if held == nil {
 		t.Fatal("first write not asked")
 	}
-	if approve.RestAllowed(held) || approve.SimilarAllowed(held) {
+	if approve.RestAllowed(held) || strings.Contains(approve.Keys(held), "[a]") {
 		t.Error("[r] or [a] offered in kube-system")
 	}
 	for name, patch := range map[string]string{

@@ -388,10 +388,6 @@ func (s *Server) handle(w http.ResponseWriter, p *request, repeat string) {
 		}
 		repeat = fmt.Sprintf("a person approved %s, but what it does is not what they saw any more", g.AskID)
 	}
-	if approve.SimilarCovers(req, p.findings) && s.Grants.Similar(approve.SimilarKey(t, req, p.findings)) {
-		s.forward(w, p, audit.Verdict{Action: "allow", By: "grant", Grant: "similar (10 min)"}, nil)
-		return
-	}
 	batch := p.r.RemoteAddr + "\x00" + req.UserAgent
 	if g, ok := s.Grants.TakeRest(batch, req, p.sim, p.findings); ok {
 		s.forward(w, p, audit.Verdict{Action: "allow", By: "grant", Grant: fmt.Sprintf("the rest of %s's command (%d of at most %d)", g.AskID, g.Count, approve.RestMaxCount)},
@@ -483,9 +479,6 @@ func (s *Server) handle(w http.ResponseWriter, p *request, repeat string) {
 		s.Grants.AddRest(batch, a.ID, req.Namespace)
 	}
 	s.helmApproved(p, a.ID)
-	if v.Similar && approve.SimilarCovers(req, p.findings) {
-		s.Grants.AddSimilar(approve.SimilarKey(t, req, p.findings))
-	}
 	if req.Class == classify.Connect {
 		// kubectl tries exec and port-forward over WebSocket first and falls
 		// back to SPDY with the same URL when the server does not take it.
@@ -535,7 +528,7 @@ func (s *Server) pause() string {
 	defer s.floodMu.Unlock()
 	s.pausedUntil = s.now().Add(approve.PauseFor)
 	until := s.pausedUntil.Format("15:04:05")
-	s.printf("%s  PAUSED the agent until %s: requests that would ask you are refused, and the agent is told to stop. It ends by itself then; there is no key to end it sooner (stop and start kube-belay serve for that). Grants you gave before ([r], [a], a Helm release, a late yes) still let their requests through.", s.clock(), until)
+	s.printf("%s  PAUSED the agent until %s: requests that would ask you are refused, and the agent is told to stop. It ends by itself then; there is no key to end it sooner (stop and start kube-belay serve for that). Grants you gave before ([r], a Helm release, a late yes) still let their requests through.", s.clock(), until)
 	return until
 }
 
@@ -622,9 +615,6 @@ func (s *Server) late(a *approve.Ask, v approve.Verdict) {
 	}
 	if v.Action == policy.Allow {
 		s.Grants.AddOneShot(approve.OneShot{AskID: a.ID, Fingerprint: a.Fingerprint, Reviewed: a.Reviewed})
-		if v.Similar && approve.SimilarCovers(a.Req, a.Findings) {
-			s.Grants.AddSimilar(approve.SimilarKey(a.Target, a.Req, a.Findings))
-		}
 		verdict = &audit.Verdict{Action: "allow", By: "person", Grant: "one-shot, for the exact retry"}
 	}
 	s.logEvent(audit.Event{Event: "decision", Req: a.ID, Context: a.Target.Context, Method: a.Req.Method, Path: a.Req.Path,

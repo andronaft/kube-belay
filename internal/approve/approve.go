@@ -92,8 +92,6 @@ func (a *Ask) Done() <-chan struct{} { return a.cancelled }
 type Verdict struct {
 	Action policy.Action // Allow or Deny
 	Note   string        // the person's note to the agent (deny with a note)
-	// Similar asks for a grant that lets similar writes pass for a while.
-	Similar bool
 	// Rest asks for "yes to the rest of this command".
 	Rest bool
 	// Pause (with Deny) pauses the agent for PauseFor: every request that
@@ -352,11 +350,11 @@ type OneShot struct {
 	Expires     time.Time
 }
 
-// Grants stores one-shot and "similar" grants.
+// Grants stores what an earlier yes or no still covers: one-shot grants for
+// an exact retry, the rest of a command, a Helm release, a no to a retry.
 type Grants struct {
 	mu       sync.Mutex
 	oneShots map[string]OneShot
-	similar  map[string]time.Time
 	rest     map[string]*Rest
 	helm     map[string]*Helm
 	denies   map[string]Deny
@@ -365,7 +363,7 @@ type Grants struct {
 
 // NewGrants returns an empty store.
 func NewGrants() *Grants {
-	return &Grants{oneShots: map[string]OneShot{}, similar: map[string]time.Time{}, rest: map[string]*Rest{}, helm: map[string]*Helm{}, denies: map[string]Deny{}, now: time.Now}
+	return &Grants{oneShots: map[string]OneShot{}, rest: map[string]*Rest{}, helm: map[string]*Helm{}, denies: map[string]Deny{}, now: time.Now}
 }
 
 // Rest is "yes to the rest of this command": the plain writes that follow
@@ -515,7 +513,7 @@ var plainResources = map[string]bool{
 const PlainKinds = "new ConfigMaps, ServiceAccounts, Events and ClusterIP Services without externalIPs, none named like the cluster's own (kubernetes, kube-dns, kube-root-ca.crt, default)"
 
 // ProtectedNamespace reports whether writes in ns are always shown one by
-// one: [r], [a] and a batch yes never cover them.
+// one: [r] and a batch yes never cover them.
 func ProtectedNamespace(ns string) bool {
 	return ns == "kube-system" || ns == "kube-public" || ns == "kube-node-lease"
 }
@@ -556,7 +554,7 @@ var reservedNames = map[string]bool{
 	"configmaps/kube-root-ca.crt": true, "serviceaccounts/default": true,
 }
 
-// riskyResources are never covered by "yes to similar" either: one more
+// riskyResources are never covered by [r] or a batch yes: one more
 // write of these can hand out the cluster, or move a Service's traffic
 // (EndpointSlices, Endpoints, Gateway API objects: R4-M2 of the round-4
 // review).
@@ -571,9 +569,6 @@ func riskyResource(r *classify.Request) bool {
 
 // OneShotTTL is how long a late approval waits for its retry.
 const OneShotTTL = 15 * time.Minute
-
-// SimilarTTL is how long "yes to similar" lasts.
-const SimilarTTL = 10 * time.Minute
 
 // AddOneShot stores a late approval.
 func (g *Grants) AddOneShot(o OneShot) {
@@ -600,14 +595,6 @@ func (g *Grants) TakeOneShot(fp string) (OneShot, bool) {
 	return o, true
 }
 
-// SimilarKey groups requests a "similar" grant covers: same context, verb,
-// resource, subresource, namespace and user agent, and the same set of
-// finding ids (H5 of the round-1 review: a grant given on a label patch
-// covered a scale to zero).
-func SimilarKey(t policy.Target, r *classify.Request, findings []consequence.Finding) string {
-	return t.Context + "\x00" + r.Verb + "\x00" + r.GroupResource() + "\x00" + r.Subresource + "\x00" + r.Namespace + "\x00" + r.UserAgent + "\x00" + FindingSet(findings)
-}
-
 // FindingSet is the sorted, comma-separated finding ids ("" for none).
 func FindingSet(fs []consequence.Finding) string {
 	seen := map[string]bool{}
@@ -620,35 +607,4 @@ func FindingSet(fs []consequence.Finding) string {
 	}
 	sort.Strings(ids)
 	return strings.Join(ids, ",")
-}
-
-// SimilarCovers reports whether a "similar" grant may cover a request at
-// all: a write, not a delete, not RBAC, admission, CRDs, APIServices,
-// certificates, nodes or namespaces, not in kube-system, kube-public or
-// kube-node-lease, with no finding at or above high.
-func SimilarCovers(r *classify.Request, findings []consequence.Finding) bool {
-	return r.Class == classify.Write && r.Verb != "delete" && r.Verb != "deletecollection" && !riskyResource(r) &&
-		!ProtectedNamespace(r.Namespace) && r.Aggregated == "" && consequence.MaxSeverity(findings).Rank() < consequence.High.Rank()
-}
-
-// AddSimilar stores a "similar" grant.
-func (g *Grants) AddSimilar(key string) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.similar[key] = g.now().Add(SimilarTTL)
-}
-
-// Similar reports whether a "similar" grant covers the key.
-func (g *Grants) Similar(key string) bool {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	exp, ok := g.similar[key]
-	if !ok {
-		return false
-	}
-	if g.now().After(exp) {
-		delete(g.similar, key)
-		return false
-	}
-	return true
 }

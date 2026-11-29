@@ -258,8 +258,6 @@ func (t *TTY) answer(q *Queue, a *Ask) (stop bool, err error) {
 		c.Now("  → REJECTED %s: %s", a.ID, v.Note)
 	case v.Action == policy.Allow && v.Rest:
 		c.Now("  → APPROVED %s by you, and up to %d more plain creates in %s from this connection ([r])", a.ID, RestMaxCount, consequence.SafeText(a.Req.Namespace, 63))
-	case v.Action == policy.Allow && v.Similar:
-		c.Now("  → APPROVED %s by you, and for 10 minutes: %s", a.ID, SimilarScope(a))
 	case v.Action == policy.Allow:
 		c.Now("  → APPROVED %s by you", a.ID)
 	case v.Pause:
@@ -359,10 +357,6 @@ func (t *TTY) ask(a *Ask) (Verdict, error) {
 			return Verdict{Action: policy.Allow, At: time.Now()}, nil
 		case 'n', 'N':
 			return Verdict{Action: policy.Deny, At: time.Now()}, nil
-		case 'a', 'A':
-			if SimilarAllowed(a) {
-				return Verdict{Action: policy.Allow, Similar: true, At: time.Now()}, nil
-			}
 		case 'r', 'R':
 			if RestAllowed(a) {
 				return Verdict{Action: policy.Allow, Rest: true, At: time.Now()}, nil

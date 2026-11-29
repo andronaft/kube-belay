@@ -10,8 +10,8 @@ import (
 
 // R4-M3: [r] and a batch yes never cover a new object with a name the
 // cluster gives meaning to. R4-M2: EndpointSlices, Endpoints and Gateway
-// API objects are never covered by [r], [a] or a batch yes.
-func TestR4RestAndSimilarExclusions(t *testing.T) {
+// API objects are never covered by [r] or a batch yes.
+func TestR4RestExclusions(t *testing.T) {
 	post := func(path string) *classify.Request {
 		return classify.Classify(httptest.NewRequest("POST", path, nil), []byte("{}"))
 	}
@@ -34,12 +34,6 @@ func TestR4RestAndSimilarExclusions(t *testing.T) {
 	} {
 		if got := RestCovers(post(c.path), newObj(c.kind, c.name), nil); got != c.want {
 			t.Errorf("RestCovers %s %s: %v, want %v", c.kind, c.name, got, c.want)
-		}
-	}
-	for _, path := range []string{"/api/v1/namespaces/shop/endpoints", "/apis/discovery.k8s.io/v1/namespaces/shop/endpointslices",
-		"/apis/gateway.networking.k8s.io/v1/namespaces/shop/gateways", "/apis/gateway.networking.k8s.io/v1/namespaces/shop/httproutes"} {
-		if SimilarCovers(post(path), nil) {
-			t.Errorf("[a] covers %s", path)
 		}
 	}
 }

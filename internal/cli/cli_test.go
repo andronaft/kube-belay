@@ -282,7 +282,7 @@ func TestR2LogSummary(t *testing.T) {
 			t.Fatalf("%s: %d %s", flag, code, errs)
 		}
 		for _, want := range []string{"Session s1: 6 request(s)", "passed without asking you: 1", "asked you: 3 (approved 1, rejected 1, unanswered when the agent was told to wait 1",
-			"earlier yes of yours ([r], [a], a Helm release, a late yes): 1", "denied by a rule, nobody asked: 1", "changes NOT through kube-belay seen: 1", "namespace demo was deleted NOT through kube-belay"} {
+			"earlier yes of yours ([r], a Helm release, a late yes): 1", "denied by a rule, nobody asked: 1", "changes NOT through kube-belay seen: 1", "namespace demo was deleted NOT through kube-belay"} {
 			if !strings.Contains(out, want) {
 				t.Errorf("%s: summary misses %q:\n%s", flag, want, out)
 			}
@@ -305,7 +305,7 @@ func TestW1ObserveBannerIsTruthful(t *testing.T) {
 		t.Errorf("observe banner hides a weaker rule:\n%s", obs)
 	}
 	gate := strings.Join(rulesLines(false, nil, 100*time.Second), "\n")
-	if !strings.Contains(gate, "a write that changes something waits for you, unless your [r], [a] or Helm yes covers it") || strings.Contains(gate, "passes without you") || !strings.Contains(gate, "a held request waits 1m40s") {
+	if !strings.Contains(gate, "a write that changes something waits for you, unless your [r] or Helm yes covers it") || strings.Contains(gate, "passes without you") || !strings.Contains(gate, "a held request waits 1m40s") {
 		t.Errorf("gate banner:\n%s", gate)
 	}
 	if gate := strings.Join(rulesLines(false, []string{"writes: allow"}, time.Second), "\n"); strings.Contains(gate, gateLine) {
