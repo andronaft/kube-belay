@@ -25,6 +25,8 @@ import (
 	"github.com/andronaft/kube-belay/internal/session"
 	"github.com/andronaft/kube-belay/internal/textsafe"
 	"github.com/andronaft/kube-belay/internal/upstream"
+
+	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
 
 // PreviewWrap, when set (tests only), wraps the transport to the API server
@@ -101,7 +103,13 @@ type previewOpts struct {
 	stdin   io.Reader
 	workDir string
 	bin     string
+	// version is the client's version when the caller read it already
+	// (the hook reads it once: review round 4).
+	version string
 	hook    bool
+	// check is called on the kubeconfig before anything in it runs (the
+	// hook's check of the credential plugin: review round 4, N1).
+	check func(cfg *clientcmdapi.Config, name string) error
 }
 
 // preview is Preview with the client's standard input and folder given
@@ -144,7 +152,10 @@ func preview(parent context.Context, args []string, opts previewOpts, stdout, st
 			return 1
 		}
 	}
-	cver, verr := clientVersion(client, bin, opts.workDir)
+	cver, verr := opts.version, error(nil)
+	if cver == "" {
+		cver, verr = clientVersion(client, bin, opts.workDir)
+	}
 	vwarn := ""
 	switch {
 	case verr != nil:
@@ -154,7 +165,7 @@ func preview(parent context.Context, args []string, opts previewOpts, stdout, st
 	}
 
 	// Every transport to the API server carries reads and dry runs only.
-	up, err := upstream.LoadWrapped(*kubeconfig, *kctx, PreviewWrap, proxy.DryRunOnly)
+	up, err := upstream.LoadChecked(*kubeconfig, *kctx, opts.check, PreviewWrap, proxy.DryRunOnly)
 	if err != nil {
 		fmt.Fprintln(stderr, "kube-belay preview:", err)
 		return 1

@@ -15,6 +15,7 @@ import (
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
+	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
 
 // Upstream is one API server with the human's credentials.
@@ -50,6 +51,16 @@ func Load(kubeconfig, context string) (*Upstream, error) {
 // clients) wrapped by each of wrap, the first innermost. preview wraps them
 // in a guard that carries reads and dry runs only.
 func LoadWrapped(kubeconfig, context string, wrap ...func(http.RoundTripper) http.RoundTripper) (*Upstream, error) {
+	return LoadChecked(kubeconfig, context, nil, wrap...)
+}
+
+// LoadChecked is LoadWrapped with check called on the kubeconfig before
+// anything in it is used: check gets the whole config and the name of the
+// context that will be used, may refuse it, and may change it (the Claude
+// Code hook pins the context's exec credential plugin to the absolute path
+// it checked, and gives it a PATH of its own). Nothing in the kubeconfig
+// runs before check returns.
+func LoadChecked(kubeconfig, context string, check func(cfg *clientcmdapi.Config, name string) error, wrap ...func(http.RoundTripper) http.RoundTripper) (*Upstream, error) {
 	rules := clientcmd.NewDefaultClientConfigLoadingRules()
 	if kubeconfig != "" {
 		rules.ExplicitPath = kubeconfig
@@ -86,6 +97,12 @@ func LoadWrapped(kubeconfig, context string, wrap ...func(http.RoundTripper) htt
 	}
 	if _, ok := raw.Contexts[name]; !ok {
 		return nil, fmt.Errorf("context %q is not in the kubeconfig", name)
+	}
+	if check != nil {
+		if err := check(&raw, name); err != nil {
+			return nil, err
+		}
+		cc = clientcmd.NewNonInteractiveClientConfig(raw, name, &clientcmd.ConfigOverrides{CurrentContext: name}, nil)
 	}
 	cfg, err := cc.ClientConfig()
 	if err != nil {

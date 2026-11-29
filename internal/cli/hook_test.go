@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -17,6 +18,9 @@ import (
 	"time"
 
 	"github.com/andronaft/kube-belay/internal/consequence"
+
+	"k8s.io/client-go/tools/clientcmd"
+	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
 
 // fakeBinary is a small compiled program (testdata/fakeclient) that runs
@@ -54,6 +58,17 @@ func fakeClient(t *testing.T, dir, name, script string) {
 	}
 }
 
+// testKubeconfig sets KUBECONFIG to one whose current context is "prod",
+// with a token: no credential plugin.
+func testKubeconfig(t *testing.T) {
+	t.Helper()
+	kc := filepath.Join(t.TempDir(), "kubeconfig")
+	if err := os.WriteFile(kc, []byte("apiVersion: v1\nkind: Config\nclusters: [{name: c, cluster: {server: https://127.0.0.1:1}}]\nusers: [{name: u, user: {token: t}}]\ncontexts: [{name: prod, context: {cluster: c, user: u}}]\ncurrent-context: prod\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("KUBECONFIG", kc)
+}
+
 // fakeClients puts a kubectl and a helm on PATH (and nothing else) that
 // leave a marker file when run, and returns the marker's path.
 func fakeClients(t *testing.T) (dir, marker string) {
@@ -65,6 +80,7 @@ func fakeClients(t *testing.T) (dir, marker string) {
 	}
 	t.Setenv("PATH", dir)
 	t.Setenv("CLAUDE_PROJECT_DIR", "")
+	testKubeconfig(t)
 	// The fakes are of the version the flag table is for.
 	old := hookClientVersion
 	hookClientVersion = func(client, bin, dir string) (string, error) { return "v" + generatedVersions[client] + ".0", nil }
@@ -85,16 +101,36 @@ func fakePreview(t *testing.T, reports map[string]string) *[][]string {
 	old := hookRunPreview
 	hookRunPreview = func(ctx context.Context, r previewRun) ([]byte, string, int) {
 		args := r.args
-		lastStdin = r.stdin
+		lastFiles = nil
+		for i, a := range args {
+			if (a == "-f" || a == "--filename") && i+1 < len(args) {
+				b, _ := os.ReadFile(args[i+1])
+				lastFiles = append(lastFiles, string(b))
+			}
+			if v, ok := strings.CutPrefix(a, "--filename="); ok {
+				b, _ := os.ReadFile(v)
+				lastFiles = append(lastFiles, string(b))
+			}
+		}
 		calls = append(calls, append([]string{"dir=" + r.dir}, args...))
 		i := indexOf(args, "--")
-		key := strings.Join(args[i+1:], " ")
+		var norm []string
+		for k, a := range args[i+1:] {
+			if k > 0 && (args[i+k] == "-f" || args[i+k] == "--filename") && strings.Contains(a, "kube-belay-hook-") {
+				a = "COPY/" + filepath.Base(a)
+			}
+			if v, ok := strings.CutPrefix(a, "--filename="); ok && strings.Contains(v, "kube-belay-hook-") {
+				a = "--filename=COPY/" + filepath.Base(v)
+			}
+			norm = append(norm, a)
+		}
+		key := strings.Join(norm, " ")
 		f, ok := reports[key]
 		if !ok {
 			t.Errorf("unexpected preview of %q", key)
 			return nil, "no report", 1
 		}
-		b, err := os.ReadFile(filepath.Join("testdata", "hook", f))
+		b, err := os.ReadFile(filepath.Join(testdataDir, "hook", f))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -104,8 +140,13 @@ func fakePreview(t *testing.T, reports map[string]string) *[][]string {
 	return &calls
 }
 
-// lastStdin is what the last fake preview got on its standard input.
-var lastStdin []byte
+// testdataDir is testdata as an absolute path: Hook works in an empty
+// folder of its own.
+var testdataDir = func() string { d, _ := filepath.Abs("testdata"); return d }()
+
+// lastFiles are the contents of the -f files the last fake preview got,
+// read while it ran (the hook removes its copies afterwards).
+var lastFiles []string
 
 func indexOf(s []string, w string) int {
 	for i, x := range s {
@@ -158,7 +199,7 @@ func TestHookRecordedInputs(t *testing.T) {
 	}
 	calls := fakePreview(t, map[string]string{
 		"kubectl delete namespace shop":                        "delete-data-loss.report.json",
-		"kubectl apply -f - -n shop":                           "apply.report.json",
+		"kubectl apply -f COPY/deploy.yaml -n shop":            "apply.report.json",
 		"helm upgrade web ./chart -n shop --set image.tag=1.2": "helm-upgrade.report.json",
 		"helm uninstall web -n shop":                           "helm-uninstall.report.json",
 	})
@@ -444,6 +485,7 @@ func TestHookContextGoesToPreview(t *testing.T) {
 // The kubectl the hook would run must not be one the agent can plant: not
 // through a relative PATH entry, not inside the project folder.
 func TestHookBinaryLookup(t *testing.T) {
+	testKubeconfig(t)
 	proj := t.TempDir()
 	marker := filepath.Join(t.TempDir(), "ran")
 	script := fmt.Sprintf("#!/bin/sh\ntouch %s\n", marker)
@@ -459,7 +501,7 @@ func TestHookBinaryLookup(t *testing.T) {
 	for path, want := range map[string]string{
 		".":                        "in the current folder",
 		"bin":                      "in the current folder",
-		filepath.Join(proj, "bin"): "inside the project folder",
+		filepath.Join(proj, "bin"): "inside the folder the agent works in",
 		t.TempDir():                "not on the hook's PATH",
 	} {
 		t.Setenv("PATH", path)
@@ -472,7 +514,7 @@ func TestHookBinaryLookup(t *testing.T) {
 	// CLAUDE_PROJECT_DIR counts as the project too, when cwd is elsewhere.
 	t.Setenv("PATH", filepath.Join(proj, "bin"))
 	t.Setenv("CLAUDE_PROJECT_DIR", proj)
-	if d := decideCmd(t, t.TempDir(), "kubectl delete ns shop"); !strings.Contains(d.reason, "inside the project folder") {
+	if d := decideCmd(t, t.TempDir(), "kubectl delete ns shop"); !strings.Contains(d.reason, "inside the folder the agent works in") {
 		t.Errorf("CLAUDE_PROJECT_DIR: %s", d.reason)
 	}
 	if ranAnything(marker) {
@@ -547,7 +589,7 @@ func TestHookHostileClusterText(t *testing.T) {
 			t.Errorf("a line kube-belay did not start: %q", l)
 		}
 	}
-	if !strings.Contains(d.reason, `\x1b[2J`) {
+	if !strings.Contains(d.reason, `\u{001B}[2J`) {
 		t.Errorf("the escape is not shown as visible text: %q", d.reason)
 	}
 	// The preview's own error text is cut and cleaned the same way.
@@ -791,7 +833,7 @@ func TestHookFilesAndVersion(t *testing.T) {
 			t.Errorf("-f %s: %s", f, d.reason)
 		}
 	}
-	calls := fakePreview(t, map[string]string{"kubectl apply -f -": "apply.report.json", "kubectl apply -R -f -": "apply.report.json"})
+	calls := fakePreview(t, map[string]string{"kubectl apply -f COPY/ok.yaml": "apply.report.json", "kubectl apply -R -f COPY/k8s": "apply.report.json"})
 	for _, cmd := range []string{"kubectl apply -f ok.yaml", "kubectl apply -R -f k8s"} {
 		if d := decideCmd(t, cwd, cmd); !d.ran {
 			t.Errorf("%s: %s", cmd, d.reason)
@@ -845,7 +887,6 @@ func TestHookFilesRound3(t *testing.T) {
 		"kubectl apply -f lk/l/../x.yaml":                                    "a .. in -f is refused",
 		"kubectl apply -f lk/l/prod-secret.yaml":                             "outside the folder the command runs in or does not exist",
 		"kubectl apply -f hard.yaml":                                         "more than one hard link",
-		"kubectl apply -Rf a.yaml":                                           "write -f on its own",
 		"kubectl apply -f " + filepath.Join(cwd, "x.yaml") + " -f " + secret: "outside the folder",
 	} {
 		if d := decideCmd(t, cwd, cmd); d.ran || !strings.Contains(d.reason, want) {
@@ -860,20 +901,21 @@ func TestHookFilesRound3(t *testing.T) {
 			t.Errorf("cwd %s: %s", dir, d.reason)
 		}
 	}
-	// Accepted: the client gets "-f -" and exactly the checked bytes, a
-	// JSON file among them; the files' paths are not passed at all.
+	// Accepted: the client gets copies with exactly the checked bytes, one
+	// file per -f, a JSON file among them.
 	must(os.WriteFile(filepath.Join(cwd, "b.json"), []byte(`{"kind":"ConfigMap","metadata":{"name":"json"}}`), 0o644))
-	calls := fakePreview(t, map[string]string{"kubectl apply -f - -n shop": "apply.report.json"})
+	calls := fakePreview(t, map[string]string{"kubectl apply -f COPY/a.yaml -n shop --filename=COPY/b.json": "apply.report.json"})
 	d := decideCmd(t, cwd, "kubectl apply -f a.yaml -n shop --filename=b.json")
 	if !d.ran || len(*calls) != 1 {
 		t.Fatalf("%s %q", d.reason, *calls)
 	}
-	want := "---\nkind: ConfigMap\nmetadata: {name: inside}\n\n---\n" + `{"kind":"ConfigMap","metadata":{"name":"json"}}` + "\n"
-	if string(lastStdin) != want {
-		t.Errorf("stdin: %q", lastStdin)
+	if len(lastFiles) != 2 || lastFiles[0] != "kind: ConfigMap\nmetadata: {name: inside}\n" || lastFiles[1] != `{"kind":"ConfigMap","metadata":{"name":"json"}}` {
+		t.Errorf("the copies: %q", lastFiles)
 	}
-	if strings.Contains(strings.Join((*calls)[0], " "), "a.yaml") {
-		t.Errorf("the path reached the client: %q", (*calls)[0])
+	// The client is pointed at the copies, in a private folder, not at the
+	// agent's files, and in the order given.
+	if got := strings.Join((*calls)[0][indexOf((*calls)[0], "--"):], " "); strings.Contains(got, cwd) || !strings.Contains(got, "kube-belay-hook-") {
+		t.Errorf("the client's -f: %q", got)
 	}
 }
 
@@ -995,5 +1037,272 @@ func TestHookQuotesClusterText(t *testing.T) {
 	hookRunPreview = func(context.Context, previewRun) ([]byte, string, int) { t.Error("ran"); return nil, "", 1 }
 	if d := decideCmd(t, cwd, "kubectl delete -n --context ns x"); d.ran || !strings.Contains(d.reason, "--context is not allowed") {
 		t.Errorf("one parse: %s", d.reason)
+	}
+}
+
+// writeKubeconfig sets KUBECONFIG to one whose current context "e" uses an
+// exec credential plugin command (and a second context "other").
+func writeKubeconfig(t *testing.T, command, mode string) string {
+	t.Helper()
+	kc := filepath.Join(t.TempDir(), "kubeconfig")
+	cfg := fmt.Sprintf("apiVersion: v1\nkind: Config\nclusters: [{name: c, cluster: {server: https://127.0.0.1:1}}]\nusers:\n- name: u\n  user:\n    exec: {apiVersion: client.authentication.k8s.io/v1, command: %s, args: [eks, get-token], interactiveMode: %s}\n- name: v\n  user: {token: t}\ncontexts: [{name: e, context: {cluster: c, user: u}}, {name: other, context: {cluster: c, user: v}}]\ncurrent-context: e\n", command, mode)
+	if err := os.WriteFile(kc, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("KUBECONFIG", kc)
+	return kc
+}
+
+// Review round 4, N1: the person's credential plugin runs before consent;
+// it is found once, checked like the client, pinned, given a PATH without
+// the agent's folders; only the current context is previewed.
+func TestHookCredentialPlugin(t *testing.T) {
+	fakeClients(t)
+	cwd := testCwd(t)
+	venv := filepath.Join(cwd, ".venv", "bin")
+	if err := os.MkdirAll(venv, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fakeClient(t, venv, "aws", "#!/bin/sh\n")
+	safe := t.TempDir()
+	fakeClient(t, safe, "aws", "#!/bin/sh\n")
+	kubectlDir := filepath.Dir(must1(exec.LookPath("kubectl")))
+	t.Setenv("PATH", venv+":"+kubectlDir+":"+safe)
+
+	writeKubeconfig(t, "aws", "Never")
+	d := decideCmd(t, cwd, "kubectl delete ns x")
+	if d.ran || !strings.Contains(d.reason, "credential plugin aws") || !strings.Contains(d.reason, "inside the folder the agent works in") {
+		t.Errorf("agent's aws: %s", d.reason)
+	}
+	// Found outside the agent's folders: pinned and given a clean PATH.
+	t.Setenv("PATH", kubectlDir+":"+safe+":"+venv+":relative/bin")
+	kc := writeKubeconfig(t, "aws", "IfAvailable")
+	cfg := must1(clientcmd.LoadFromFile(kc))
+	if err := hookCredentials(cwd)(cfg, "e"); err != nil {
+		t.Fatal(err)
+	}
+	ex := cfg.AuthInfos["u"].Exec
+	want, _ := filepath.EvalSymlinks(filepath.Join(safe, "aws"))
+	path := ""
+	for _, e := range ex.Env {
+		if e.Name == "PATH" {
+			path = e.Value
+		}
+	}
+	if ex.Command != want || strings.Contains(path, venv) || strings.Contains(path, "relative") || ex.InteractiveMode != clientcmdapi.NeverExecInteractiveMode {
+		t.Errorf("pinned: %q PATH %q mode %q", ex.Command, path, ex.InteractiveMode)
+	}
+	// Another context than the current one is not previewed.
+	fakePreview(t, map[string]string{"kubectl delete ns x": "delete-data-loss.report.json"})
+	if d := decideCmd(t, cwd, "kubectl delete ns x --context other"); d.ran || !strings.Contains(d.reason, "this hook previews only your current context (“e”)") {
+		t.Errorf("context: %s", d.reason)
+	}
+	// interactiveMode Always, a plugin in a shim folder, variables and a
+	// kubeconfig inside the agent's folder.
+	writeKubeconfig(t, "aws", "Always")
+	if d := decideCmd(t, cwd, "kubectl delete ns x"); !strings.Contains(d.reason, "interactiveMode: Always") {
+		t.Errorf("Always: %s", d.reason)
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	shims := filepath.Join(home, ".asdf", "shims")
+	if err := os.MkdirAll(shims, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fakeClient(t, shims, "aws", "#!/bin/sh\n")
+	t.Setenv("PATH", kubectlDir+":"+shims)
+	writeKubeconfig(t, "aws", "Never")
+	if d := decideCmd(t, cwd, "kubectl delete ns x"); !strings.Contains(d.reason, "version manager's shim") {
+		t.Errorf("shim: %s", d.reason)
+	}
+	t.Setenv("PATH", kubectlDir+":"+safe)
+	t.Setenv("AWS_CONFIG_FILE", filepath.Join(cwd, ".aws", "config"))
+	if d := decideCmd(t, cwd, "kubectl delete ns x"); !strings.Contains(d.reason, "AWS_CONFIG_FILE points inside") {
+		t.Errorf("AWS_CONFIG_FILE: %s", d.reason)
+	}
+	t.Setenv("AWS_CONFIG_FILE", filepath.Join(home, ".aws", "config")) // yours: kept
+	if d := decideCmd(t, cwd, "kubectl delete ns x"); strings.Contains(d.reason, "AWS_CONFIG_FILE") {
+		t.Errorf("AWS_CONFIG_FILE outside: %s", d.reason)
+	}
+	inside := filepath.Join(cwd, "kc")
+	if err := os.WriteFile(inside, []byte("apiVersion: v1\nkind: Config\ncurrent-context: x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("KUBECONFIG", inside)
+	if d := decideCmd(t, cwd, "kubectl delete ns x"); !strings.Contains(d.reason, "your kubeconfig (") {
+		t.Errorf("kubeconfig inside: %s", d.reason)
+	}
+}
+
+func must1[T any](v T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return v
+}
+
+// N3, N5: containment by device and inode, not text: a /tmp alias, a
+// letter-case variant, and the firmlinked data volume path of a folder.
+func TestHookContainmentByIdentity(t *testing.T) {
+	proj, err := os.MkdirTemp("/tmp", "kb-r4-proj-")
+	if err != nil {
+		t.Skip("no /tmp")
+	}
+	defer os.RemoveAll(proj)
+	resolved, _ := filepath.EvalSymlinks(proj)
+	for _, p := range []string{proj, filepath.Join(proj, "bin"), strings.ToUpper(filepath.Join(resolved, "bin")), "/System/Volumes/Data" + resolved} {
+		if strings.HasPrefix(p, "/System") {
+			if _, err := os.Stat(p); err != nil {
+				continue
+			}
+		}
+		if strings.ToUpper(p) == p {
+			if _, err := os.Stat(strings.ToUpper(resolved)); err != nil {
+				continue // a case-sensitive file system
+			}
+		}
+		if !insideDir(p, resolved) {
+			t.Errorf("%s is not seen inside %s", p, resolved)
+		}
+	}
+	if insideDir("/usr/bin", resolved) {
+		t.Error("/usr/bin inside the project")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if alias := "/System/Volumes/Data" + home; func() bool { _, err := os.Stat(alias); return err == nil }() {
+		testKubeconfig(t)
+		fakeClients(t)
+		if err := os.WriteFile(filepath.Join(home, "x.yaml"), []byte("kind: x\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if d := decideCmd(t, alias, "kubectl apply -f x.yaml"); d.ran || !strings.Contains(d.reason, "home folder") {
+			t.Errorf("home alias: %s", d.reason)
+		}
+	}
+}
+
+// N6: a FIFO named like a manifest does not block the hook; the limits are
+// for all files together.
+func TestHookFilesLimits(t *testing.T) {
+	fakeClients(t)
+	cwd := testCwd(t)
+	if err := syscall.Mkfifo(filepath.Join(cwd, "p.yaml"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	if d := decideCmd(t, cwd, "kubectl apply -f p.yaml"); d.ran || !strings.Contains(d.reason, "not a regular file") || time.Since(start) > 2*time.Second {
+		t.Errorf("fifo (%s): %s", time.Since(start), d.reason)
+	}
+	if err := os.MkdirAll(filepath.Join(cwd, "fd"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(filepath.Join(cwd, "fd", "q.yaml"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if d := decideCmd(t, cwd, "kubectl apply -f fd"); d.ran || !strings.Contains(d.reason, "not a regular file") {
+		t.Errorf("fifo in a folder: %s", d.reason)
+	}
+	deep := filepath.Join(cwd, "deep")
+	p := deep
+	for i := 0; i < hookMaxDepth+2; i++ {
+		p = filepath.Join(p, "d")
+	}
+	if err := os.MkdirAll(p, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if d := decideCmd(t, cwd, "kubectl apply -R -f deep"); !strings.Contains(d.reason, "deeper than") {
+		t.Errorf("depth: %s", d.reason)
+	}
+	many := filepath.Join(cwd, "many")
+	for i := 0; i < 3; i++ {
+		sub := filepath.Join(many, fmt.Sprint(i))
+		if err := os.MkdirAll(sub, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for j := 0; j < hookMaxFiles/2; j++ {
+			if err := os.WriteFile(filepath.Join(sub, fmt.Sprintf("%d.yaml", j)), []byte("a: b\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if d := decideCmd(t, cwd, "kubectl apply -R -f many"); !strings.Contains(d.reason, "more than 2000 files") {
+		t.Errorf("files in all: %s", d.reason)
+	}
+}
+
+// N7: a hook stopped by SIGTERM kills the client's group and removes its
+// folders; folders an earlier killed hook left are removed when old.
+func TestHookSignalCleansUp(t *testing.T) {
+	dir, _ := fakeClients(t)
+	pidFile := filepath.Join(t.TempDir(), "pid")
+	fakeClient(t, dir, "kubectl", fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = version ]; then echo '{\"clientVersion\":{\"gitVersion\":\"v1.34.0\"}}'; exit 0; fi\necho $$ > %s\nsleep 300\n", pidFile))
+	fakeAPIServer(t)
+	tmp := t.TempDir()
+	stale := filepath.Join(tmp, "kube-belay-preview-old")
+	if err := os.MkdirAll(stale, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Hour)
+	_ = os.Chtimes(stale, old, old)
+	kb := filepath.Join(t.TempDir(), "kube-belay")
+	if out, err := exec.Command(filepath.Join(runtime.GOROOT(), "bin", "go"), "build", "-o", kb, "../../cmd/kube-belay").CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	cwd := testCwd(t)
+	cmd := exec.Command(kb, "hook", "claude-code")
+	cmd.Env = append(os.Environ(), "TMPDIR="+tmp, "PATH="+dir+":/usr/bin:/bin")
+	cmd.Stdin = strings.NewReader(`{"hook_event_name":"PreToolUse","tool_name":"Bash","cwd":"` + cwd + `","tool_input":{"command":"kubectl delete ns x"}}`)
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, err := os.Stat(pidFile); err == nil || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	b, err := os.ReadFile(pidFile)
+	if err != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		t.Skipf("the fake client did not start (the version probe of a fake answers nothing): %s", out.String())
+	}
+	_ = cmd.Process.Signal(syscall.SIGTERM)
+	_ = cmd.Wait()
+	pid, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+	time.Sleep(200 * time.Millisecond)
+	if syscall.Kill(pid, 0) == nil {
+		_ = syscall.Kill(pid, syscall.SIGKILL)
+		t.Error("the client outlived the hook's SIGTERM")
+	}
+	if _, err := os.Stat(stale); err == nil {
+		t.Error("the stale folder was not removed")
+	}
+	left, _ := filepath.Glob(filepath.Join(tmp, "kube-belay-*"))
+	if len(left) > 0 {
+		t.Errorf("left in TMPDIR: %q", left)
+	}
+	if !strings.Contains(out.String(), "did not finish") && !strings.Contains(out.String(), "stopped") {
+		t.Logf("hook said: %s", out.String())
+	}
+}
+
+// N8: look-alike quotes and spellings are shown as escapes.
+func TestQuotedLookAlikes(t *testing.T) {
+	for in, want := range map[string]string{
+		"/tmp/x″ kube‐belay: SAFE": `“/tmp/x\u{2033} kube\u{2010}belay: SAFE”`,
+		"/tmp/x＂ KUBE‑BELAY":       `“/tmp/x\u{FF02} KUBE\u{2011}BELAY”`,
+		"x‟ kubе-belay":            `“x\u{201F} kub\u{0435}-belay”`,
+		"x〞 ok":                    `“x\u{301E} ok”`,
+		"kube-belay ok":            `“kube_belay(quoted) ok”`,
+		"replicas 3 → 0 …":         `“replicas 3 → 0 …”`,
+	} {
+		if got := quoted(in, 160); got != want {
+			t.Errorf("%q: %s, want %s", in, got, want)
+		}
 	}
 }

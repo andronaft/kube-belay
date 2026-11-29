@@ -22,9 +22,11 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -39,16 +41,15 @@ var HookStdin io.Reader = os.Stdin
 // (found and checked once), the bytes of the files -f named (the client
 // reads them on its standard input), and preview's arguments.
 type previewRun struct {
-	dir, bin string
-	stdin    []byte
-	args     []string
+	dir, bin, version string
+	args              []string
 }
 
 // hookRunPreview runs a preview and returns its stdout, stderr and exit
 // code. Unit tests replace it; ctx is cancelled when the hook gives up.
 var hookRunPreview = func(ctx context.Context, r previewRun) ([]byte, string, int) {
 	var out, errb bytes.Buffer
-	code := preview(ctx, r.args, previewOpts{stdin: bytes.NewReader(r.stdin), workDir: r.dir, bin: r.bin, hook: true}, &out, &errb)
+	code := preview(ctx, r.args, previewOpts{stdin: strings.NewReader(""), workDir: r.dir, bin: r.bin, version: r.version, hook: true, check: hookCredentials(r.dir)}, &out, &errb)
 	return out.Bytes(), errb.String(), code
 }
 
@@ -84,6 +85,28 @@ func Hook(args []string, stdout, stderr io.Writer) int {
 	if *printSettings {
 		return hookPrintSettings(stdout, stderr, *budget)
 	}
+	// SIGTERM, SIGINT and SIGHUP end the preview: the client's group is
+	// killed and the temporary folders removed before the hook exits
+	// (review round 4, N7). SIGKILL cannot be caught: what stays then is
+	// in docs/claude-code-hook.md. Folders an earlier, killed hook left are
+	// removed here.
+	cleanStale(10 * time.Minute)
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
+	defer stop()
+	hookParent = ctx
+	defer func() { hookParent = context.Background() }()
+	// kube-belay itself runs in an empty folder of its own: the person's
+	// credential plugin, which kube-belay's connection to the cluster runs,
+	// reads nothing from the agent's folder (.tool-versions, .envrc, .aws/:
+	// N1). The client and the version probe get the command's folder
+	// explicitly.
+	if empty, err := os.MkdirTemp("", "kube-belay-hook-cwd-"); err == nil {
+		if old, err := os.Getwd(); err == nil && os.Chdir(empty) == nil {
+			defer func() { _ = os.Chdir(old); _ = os.RemoveAll(empty) }()
+		} else {
+			_ = os.RemoveAll(empty)
+		}
+	}
 	d := hookDecideSafe(HookStdin, *budget)
 	if d.decision == "" {
 		return 0 // no decision: Claude Code's own permission flow applies
@@ -102,6 +125,28 @@ func Hook(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "%s\n", b)
 	return 0
 }
+
+// cleanStale removes the temporary folders of earlier previews and hooks
+// of this user that are older than age (a hook killed with SIGKILL leaves
+// its folder: the session kubeconfig of a proxy that is gone, and copies of
+// -f files).
+func cleanStale(age time.Duration) {
+	for _, pat := range []string{"kube-belay-preview-*", "kube-belay-hook-*"} {
+		list, _ := filepath.Glob(filepath.Join(os.TempDir(), pat))
+		for _, d := range list {
+			st, err := os.Lstat(d)
+			if err != nil || !st.IsDir() || time.Since(st.ModTime()) < age || !ownedByMe(st) {
+				continue
+			}
+			_ = os.RemoveAll(d)
+		}
+	}
+}
+
+// hookParent is the context the hook's preview runs under: Hook makes it
+// end on SIGTERM, SIGINT or SIGHUP, so that the client's group is killed and
+// the temporary folders removed (review round 4, N7).
+var hookParent = context.Background()
 
 // hookDecideSafe is hookDecide that turns a panic into "ask": an internal
 // error must never read as approval.
@@ -194,12 +239,16 @@ func hookDecide(in io.Reader, budget time.Duration) hookDecision {
 	if why := hookRefuses(c); why != "" {
 		return ask("kube-belay did not preview this command: " + why + ". Nothing was run.")
 	}
-	// What -f names is read here, through the command's folder only, and
-	// handed to the client on its standard input: the client reads exactly
-	// the bytes that were checked (review round 3, R3-1 and R3-2).
-	stdin, argv, why := hookFiles(c, hin.Cwd)
+	// What -f names is copied here, through the command's folder only,
+	// into a private folder; the client reads the copies (review rounds 3
+	// and 4: R3-1, R3-2, N2).
+	deadline := time.Now().Add(budget)
+	copies, argv, why := hookFiles(c, hin.Cwd, deadline)
 	if why != "" {
 		return ask("kube-belay did not preview this command: " + why + ". Nothing was run.")
+	}
+	if copies != "" {
+		defer os.RemoveAll(copies)
 	}
 	if c, err = parseClient(argv, true); err != nil {
 		return ask("kube-belay did not preview this command: " + hookText(err.Error(), 300) + ". Nothing was run.")
@@ -211,6 +260,17 @@ func hookDecide(in io.Reader, budget time.Duration) hookDecision {
 	// The check preview itself will make, on exactly what it will get.
 	if _, _, _, _, err := previewCommand(append([]string{client}, cargs...)); err != nil {
 		return ask("kube-belay did not preview this command: " + hookText(err.Error(), 300) + ". Nothing was run.")
+	}
+	// Your kubeconfig: only its current context (the agent choosing a
+	// context would be the agent choosing which credential plugin runs
+	// before you agree), and that context's plugin checked like the
+	// client (review round 4, N1).
+	cur, why := hookKubeconfig(hin.Cwd)
+	if why != "" {
+		return ask("kube-belay did not preview this command: " + why + ". Nothing was run.")
+	}
+	if kctx != "" && kctx != cur {
+		return ask("kube-belay did not preview this command: the command names context " + quoted(kctx, 60) + "; this hook previews only your current context (" + quoted(cur, 60) + "). Nothing was run.")
 	}
 	// The client is found once; that file is checked, probed and run.
 	bin, why := clientBinary(client, hin.Cwd)
@@ -233,7 +293,7 @@ func hookDecide(in io.Reader, budget time.Duration) hookDecision {
 		pargs = append(pargs, "--context", kctx)
 	}
 	pargs = append(append(pargs, "--", client), cargs...)
-	ctx, cancel := context.WithTimeout(context.Background(), budget)
+	ctx, cancel := context.WithTimeout(hookParent, budget)
 	defer cancel()
 	type result struct {
 		out  []byte
@@ -242,7 +302,7 @@ func hookDecide(in io.Reader, budget time.Duration) hookDecision {
 	}
 	ch := make(chan result, 1)
 	run := hookRunPreview
-	pr := previewRun{dir: hin.Cwd, bin: bin, stdin: stdin, args: pargs}
+	pr := previewRun{dir: hin.Cwd, bin: bin, version: version, args: pargs}
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
@@ -533,9 +593,6 @@ var hookLocalFlags = map[string]map[string]string{
 	},
 }
 
-// hookMaxFiles bounds the files of a -f folder the hook checks.
-const hookMaxFiles = 2000
-
 // hookRefuses says why the hook does not run a command preview accepts.
 func hookRefuses(c *clientCommand) string {
 	for _, a := range c.args {
@@ -570,28 +627,34 @@ func hookRefuses(c *clientCommand) string {
 	return ""
 }
 
-// hookMaxBytes bounds what the hook reads for -f.
-const hookMaxBytes = 8 << 20
+// hookMaxBytes, hookMaxFiles and hookMaxDepth bound what the hook copies
+// for -f, in all.
+const (
+	hookMaxBytes = 8 << 20
+	hookMaxFiles = 2000
+	hookMaxDepth = 16
+)
 
-// manifestExt are the files kubectl reads from a folder given to -f.
-var manifestExt = set(".json", ".yaml", ".yml")
-
-// hookFiles reads what -f names and returns those bytes, with the command
-// changed to read them from standard input (`-f -`). The client then reads
-// exactly what was checked, not a path the agent can change after the check
-// (review round 3, R3-2).
+// hookFiles copies what -f names into a private folder and returns the
+// command with each -f pointing at its copy, in the same order (review
+// round 4, N2). The client then reads files the agent cannot change after
+// the check, and reads them as it reads any: one stream per file (a file
+// that fails does not hide the next, a UTF-16 file keeps its byte-order
+// mark), a folder walked by kubectl itself in its own order with its own
+// extension rules (N4). The caller removes the folder.
 //
 // The files are opened through os.Root on the command's folder, which
 // refuses any path that leaves it, by "..", an absolute path or a symlink
-// anywhere on the way (R3-2: `lk/l/../x.yaml` with lk/l a symlink out).
-// Each must be a regular file with one link (a hard link to a file outside
-// is the same file). A -f value with a comma is refused: kubectl splits
-// it into several paths (R3-1: `-f a.yaml,/outside/secret.yaml` read the
-// second). A folder is read as kubectl reads it: its .json, .yaml and .yml
-// files, and its subfolders only with -R; a symlink in it is refused. When
-// the command's folder is / or your home folder or above it, "inside the
-// command's folder" means nothing, so -f is not previewed at all.
-func hookFiles(c *clientCommand, cwd string) ([]byte, []string, string) {
+// anywhere on the way (R3-2). Each is checked with Lstat before it is
+// opened (a FIFO would block an open: N6), opened non-blocking, checked
+// again on the open file (a regular file, the same file, one hard link: a
+// hard link to a file outside is that file), and read up to the bytes left
+// of the limit. A folder is copied with its regular files and folders; a
+// symlink or anything else in it is refused. A -f value with a comma is
+// refused (kubectl splits it: R3-1), so is a "..", and -f at all when the
+// command's folder is / or your home folder or above it (compared by
+// device and inode: N3, N5). Everything stops at the deadline.
+func hookFiles(c *clientCommand, cwd string, deadline time.Time) (tmp string, argv []string, why string) {
 	var files []flagUse
 	for _, f := range c.flags {
 		if f.name == "filename" {
@@ -599,57 +662,81 @@ func hookFiles(c *clientCommand, cwd string) ([]byte, []string, string) {
 		}
 	}
 	if len(files) == 0 || c.client != "kubectl" {
-		return nil, append([]string{c.client}, c.args...), ""
+		return "", append([]string{c.client}, c.args...), ""
 	}
 	home, _ := os.UserHomeDir()
-	if cwd == "/" || home != "" && within(filepath.Clean(home), filepath.Clean(cwd)) {
-		return nil, nil, "-f is previewed only for files inside the folder the command runs in, and that folder (" + hookText(cwd, 80) + ") is / or your home folder or above it"
+	if sameDir(cwd, "/") || home != "" && insideDir(home, cwd) {
+		return "", nil, "-f is previewed only for files inside the folder the command runs in, and that folder (" + hookText(cwd, 80) + ") is / or your home folder or above it"
 	}
 	root, err := os.OpenRoot(cwd)
 	if err != nil {
-		return nil, nil, "the command's folder cannot be opened"
+		return "", nil, "the command's folder cannot be opened"
 	}
 	defer root.Close()
-	recursive := c.has("recursive")
-	var docs [][]byte
-	total := 0
-	read := func(rel string) string {
-		f, err := root.Open(rel)
+	tmp, err = os.MkdirTemp("", "kube-belay-hook-")
+	if err != nil {
+		return "", nil, "no temporary folder"
+	}
+	fail := func(s string) (string, []string, string) { os.RemoveAll(tmp); return "", nil, s }
+	nfiles, nbytes := 0, 0
+	copyFile := func(rel string) string {
+		if time.Now().After(deadline) {
+			return "the hook's time ran out while it read the files"
+		}
+		nfiles++
+		if nfiles > hookMaxFiles {
+			return fmt.Sprintf("-f names more than %d files", hookMaxFiles)
+		}
+		lst, err := root.Lstat(rel)
+		if err != nil || !lst.Mode().IsRegular() {
+			return hookText(rel, 80) + " is not a regular file"
+		}
+		f, err := root.OpenFile(rel, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 		if err != nil {
-			return hookText(rel, 80) + " cannot be read inside the command's folder (" + hookText(err.Error(), 80) + ")"
+			return hookText(rel, 80) + " cannot be read inside the command's folder"
 		}
 		defer f.Close()
 		st, err := f.Stat()
-		if err != nil || !st.Mode().IsRegular() {
-			return hookText(rel, 80) + " is not a regular file"
+		if err != nil || !st.Mode().IsRegular() || !os.SameFile(st, lst) {
+			return hookText(rel, 80) + " changed while it was read"
 		}
 		if n, ok := linkCount(st); ok && n != 1 {
 			return hookText(rel, 80) + " has more than one hard link (it may be a file outside the folder)"
 		}
-		total += int(st.Size())
-		if total > hookMaxBytes {
-			return fmt.Sprintf("the files -f names are larger than %d bytes", hookMaxBytes)
-		}
-		b, err := io.ReadAll(io.LimitReader(f, hookMaxBytes+1))
+		left := hookMaxBytes - nbytes
+		b, err := io.ReadAll(io.LimitReader(f, int64(left)+1))
 		if err != nil {
 			return hookText(rel, 80) + " cannot be read"
 		}
-		docs = append(docs, b)
+		nbytes += len(b)
+		if nbytes > hookMaxBytes {
+			return fmt.Sprintf("the files -f names are larger than %d bytes", hookMaxBytes)
+		}
+		dst := filepath.Join(tmp, rel)
+		if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+			return "the copy cannot be written"
+		}
+		if err := os.WriteFile(dst, b, 0o600); err != nil {
+			return "the copy cannot be written"
+		}
 		return ""
 	}
 	var walk func(rel string, depth int) string
 	walk = func(rel string, depth int) string {
+		if depth > hookMaxDepth {
+			return fmt.Sprintf("the folders -f names are deeper than %d", hookMaxDepth)
+		}
 		d, err := root.Open(rel)
 		if err != nil {
 			return hookText(rel, 80) + " cannot be read inside the command's folder"
 		}
-		entries, err := d.ReadDir(-1)
+		entries, err := d.ReadDir(hookMaxFiles + 1)
 		d.Close()
-		if err != nil {
+		if err != nil && err != io.EOF {
 			return hookText(rel, 80) + " cannot be listed"
 		}
-		if len(entries) > hookMaxFiles {
-			return fmt.Sprintf("%s holds more than %d entries", hookText(rel, 80), hookMaxFiles)
+		if err := os.MkdirAll(filepath.Join(tmp, rel), 0o700); err != nil {
+			return "the copy cannot be written"
 		}
 		for _, e := range entries {
 			p := filepath.Join(rel, e.Name())
@@ -657,48 +744,45 @@ func hookFiles(c *clientCommand, cwd string) ([]byte, []string, string) {
 			case e.Type()&os.ModeSymlink != 0:
 				return "the folder holds a symlink (" + hookText(p, 80) + "); the hook reads only regular files"
 			case e.IsDir():
-				if recursive {
-					if why := walk(p, depth+1); why != "" {
-						return why
-					}
-				}
-			case manifestExt[strings.ToLower(filepath.Ext(e.Name()))]:
-				if !e.Type().IsRegular() {
-					return hookText(p, 80) + " is not a regular file"
-				}
-				if why := read(p); why != "" {
+				if why := walk(p, depth+1); why != "" {
 					return why
 				}
+			case e.Type().IsRegular():
+				if why := copyFile(p); why != "" {
+					return why
+				}
+			default:
+				return hookText(p, 80) + " is not a regular file"
 			}
 		}
 		return ""
 	}
-	drop := map[int]bool{}
-	insertAt := -1
+	args := append([]string{}, c.args...)
 	for _, f := range files {
 		v := f.value
 		if strings.Contains(v, ",") {
-			return nil, nil, "-f " + hookText(v, 80) + ": a comma in -f is refused, because kubectl reads it as several paths"
+			return fail("-f " + hookText(v, 80) + ": a comma in -f is refused, because kubectl reads it as several paths")
 		}
 		if v == "" {
-			return nil, nil, "-f has no value"
+			return fail("-f has no value")
 		}
 		for _, part := range strings.Split(filepath.ToSlash(v), "/") {
 			if part == ".." {
-				return nil, nil, "-f " + hookText(v, 80) + ": a .. in -f is refused"
+				return fail("-f " + hookText(v, 80) + ": a .. in -f is refused")
 			}
 		}
 		rel := v
 		if filepath.IsAbs(v) {
 			r, err := filepath.Rel(cwd, v)
 			if err != nil || !within(filepath.Clean(v), filepath.Clean(cwd)) {
-				return nil, nil, "-f " + hookText(v, 80) + ": it is outside the folder the command runs in; the hook reads only files there"
+				return fail("-f " + hookText(v, 80) + ": it is outside the folder the command runs in; the hook reads only files there")
 			}
 			rel = r
 		}
+		rel = filepath.Clean(rel)
 		st, err := root.Lstat(rel)
 		if err != nil {
-			return nil, nil, "-f " + hookText(v, 80) + ": it is outside the folder the command runs in or does not exist (" + hookText(err.Error(), 80) + ")"
+			return fail("-f " + hookText(v, 80) + ": it is outside the folder the command runs in or does not exist (" + hookText(err.Error(), 80) + ")")
 		}
 		var why string
 		switch {
@@ -707,42 +791,28 @@ func hookFiles(c *clientCommand, cwd string) ([]byte, []string, string) {
 		case st.IsDir():
 			why = walk(rel, 0)
 		default:
-			why = read(rel)
+			why = copyFile(rel)
 		}
 		if why != "" {
-			return nil, nil, "-f " + hookText(v, 80) + ": " + why
+			return fail("-f " + hookText(v, 80) + ": " + why)
 		}
-		// Only -f X, --filename X, --filename=X, -f=X and -fX are
-		// rewritten; -f inside a cluster of letters (-Rf) is refused.
-		a := c.args[f.at]
-		if !(a == "-f" || a == "--filename" || strings.HasPrefix(a, "--filename=") || strings.HasPrefix(a, "-f")) {
-			return nil, nil, "write -f on its own (not inside " + hookText(a, 20) + ")"
-		}
-		for k := 0; k < f.n; k++ {
-			drop[f.at+k] = true
-		}
-		if insertAt < 0 {
-			insertAt = f.at
-		}
-	}
-	var args []string
-	for i, a := range c.args {
-		if i == insertAt {
-			args = append(args, "-f", "-")
-		}
-		if !drop[i] {
-			args = append(args, a)
+		// Point this -f at its copy, in the form it was written.
+		cp := filepath.Join(tmp, rel)
+		a := args[f.at]
+		switch {
+		case f.n == 2:
+			args[f.at+1] = cp
+		case strings.HasPrefix(a, "--filename="):
+			args[f.at] = "--filename=" + cp
+		case strings.HasPrefix(a, "-f="):
+			args[f.at] = "-f=" + cp
+		case strings.HasPrefix(a, "-f"):
+			args[f.at] = "-f" + cp
+		default:
+			return fail("write -f on its own (not inside " + hookText(a, 20) + ")")
 		}
 	}
-	// A leading "---" makes kubectl read the stream as YAML, in which
-	// each JSON file is a document too.
-	var b bytes.Buffer
-	for _, d := range docs {
-		b.WriteString("---\n")
-		b.Write(d)
-		b.WriteString("\n")
-	}
-	return b.Bytes(), append([]string{c.client}, args...), ""
+	return tmp, append([]string{c.client}, args...), ""
 }
 
 func within(p, dir string) bool {
@@ -754,10 +824,12 @@ func within(p, dir string) bool {
 // as an absolute path (Go's lookup refuses a relative entry like "."),
 // with its symlinks resolved; that resolved file is then checked, probed
 // for its version and run, and never looked up again (review round 3,
-// R3-3). It is refused inside the folder the agent works in or the
-// project; when it or its folder can be written by group or others; when
-// its name is not exactly kubectl or helm, or it is a script (an asdf or
-// mise shim picks a version by folder: R3-4).
+// R3-3). It is refused (checkProgram) inside the agent's folders, compared
+// by device and inode, not by text (round 4, N3), the PATH entry that
+// found it included; in a version manager's shim folder; when it or its
+// folder can be written by group or others; when its name is not exactly
+// kubectl or helm, or it is a script (an asdf or mise shim picks a
+// version by folder: R3-4).
 func clientBinary(client, cwd string) (string, string) {
 	bin, err := exec.LookPath(client)
 	if err != nil {
@@ -773,40 +845,11 @@ func clientBinary(client, cwd string) (string, string) {
 	if err != nil {
 		return "", fmt.Sprintf("the %s on PATH cannot be resolved", client)
 	}
-	for _, dir := range []string{cwd, os.Getenv("CLAUDE_PROJECT_DIR")} {
-		if dir == "" {
-			continue
-		}
-		if d, err := filepath.EvalSymlinks(dir); err == nil {
-			dir = d
-		}
-		for _, p := range []string{bin, real} {
-			if within(p, dir) {
-				return "", fmt.Sprintf("the %s on PATH (%s) is inside the project folder, which the agent can write", client, hookText(p, 120))
-			}
-		}
+	if why := checkProgram("the "+client+" on PATH", bin, real, cwd, false); why != "" {
+		return "", why
 	}
 	if filepath.Base(real) != client {
 		return "", fmt.Sprintf("%s on your PATH is %s, not a file called %s (a wrapper or a shim?); point Claude Code's PATH at the real binary", client, hookText(real, 120), client)
-	}
-	for _, p := range []string{real, filepath.Dir(real)} {
-		st, err := os.Stat(p)
-		if err != nil {
-			return "", fmt.Sprintf("%s cannot be checked", hookText(p, 120))
-		}
-		if st.Mode().Perm()&0o022 != 0 {
-			return "", fmt.Sprintf("%s can be written by group or others", hookText(p, 120))
-		}
-	}
-	f, err := os.Open(real)
-	if err != nil {
-		return "", fmt.Sprintf("%s cannot be read", hookText(real, 120))
-	}
-	head := make([]byte, 2)
-	n, _ := io.ReadFull(f, head)
-	f.Close()
-	if n == 2 && string(head) == "#!" {
-		return "", fmt.Sprintf("%s on your PATH is a wrapper script (%s); point Claude Code's PATH at the real binary", client, hookText(real, 120))
 	}
 	return real, ""
 }
@@ -815,9 +858,25 @@ func clientBinary(client, cwd string) (string, string) {
 // machine in visible quotes, defused (a "kube-belay" in it is written
 // kube_belay(quoted), as in the API server's messages) and cut: inside the
 // reason it cannot read as kube-belay's own words (review round 3, R3-7).
+//
+// Every character outside printable ASCII (but → and …, which kube-belay's
+// own rules write) is shown as \u{XXXX} (review round 4, N8): look-alike
+// quotes (″ ＂ ‟ 〞) cannot end the quote, and look-alike spellings
+// (kube‐belay with U+2010, kubе-belay with a Cyrillic е) read as what they
+// are. Kubernetes names are ASCII; free text such as annotations and
+// messages shows its other characters escaped.
 func quoted(s string, n int) string {
-	s = strings.NewReplacer("“", "\"", "”", "\"").Replace(textsafe.Defuse(s))
-	return "“" + hookText(s, n) + "”"
+	s = textsafe.Defuse(s)
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r >= 0x20 && r < 0x7f, r == '→', r == '…':
+			b.WriteRune(r)
+		default:
+			fmt.Fprintf(&b, "\\u{%04X}", r)
+		}
+	}
+	return "“" + hookText(b.String(), n) + "”"
 }
 
 // hookClientVersion reads the client's version (tests replace it).
