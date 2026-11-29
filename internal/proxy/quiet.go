@@ -97,6 +97,15 @@ func (s *Server) Quiet() bool {
 	return s.qs.on
 }
 
+// ResetQuietSession forgets what quiet mode counted in this session (the
+// flood window, the scale bases, the person's noes and the total), as a
+// new serve would. The tests use it between cases on one server.
+func (s *Server) ResetQuietSession() {
+	s.qs.mu.Lock()
+	s.qs.recent, s.qs.scaleBase, s.qs.refused, s.qs.total = nil, nil, nil, 0
+	s.qs.mu.Unlock()
+}
+
 // QuietTotal is how many writes passed quietly in this session (and were
 // accepted by the API server).
 func (s *Server) QuietTotal() int {
@@ -131,17 +140,36 @@ func (s *Server) quietly(w http.ResponseWriter, p *request) bool {
 		p.quietWhy = "you paused the agent"
 		return false
 	}
-	in := p.in
-	if in == nil {
-		in = &consequence.Input{Req: p.req, Sim: p.sim}
-	}
-	s.scaleFacts(p, in)
-	s.qs.mu.Lock()
-	in.AnnotationDomains = s.qs.domains
-	s.qs.mu.Unlock()
-	v := consequence.Quiet(in, p.findings)
-	if !v.Pass() {
+	// First on the agent's own bytes: most writes are asked here, and
+	// what is asked is shown and sent exactly as the agent sent it.
+	if v := s.judgeQuiet(p); !v.Pass() {
 		p.quietWhy = v.Why
+		return false
+	}
+	// A candidate: the body kube-belay would send carries the
+	// resourceVersion it read, so the API server refuses the write if the
+	// object changes after that (review round 3). That body is dry-run and
+	// judged again, and it is what is forwarded.
+	cond, why := consequence.Condition(p.req.Body, p.sim.BeforeRV)
+	if why != "" {
+		p.quietWhy = why
+		return false
+	}
+	p2 := &request{id: p.id, r: p.r, req: classify.Classify(p.r, cond), started: p.started, agentBody: p.req.BodySHA256}
+	s.aggregated(p2.req)
+	s.simulate(p2)
+	p2.decision = s.Policy().Decide(s.target(), p2.req, policy.Facts{Simulated: true, Findings: p2.findings, Blast: p2.blast})
+	if p2.decision.Action != policy.Ask || p2.decision.Rule != "default:"+string(classify.Write) {
+		p.quietWhy = "with kube-belay's resourceVersion precondition, a rule asks: " + p2.decision.Rule
+		return false
+	}
+	v := s.judgeQuiet(p2)
+	switch {
+	case !v.Pass():
+		p.quietWhy = "with kube-belay's resourceVersion precondition: " + v.Why
+		return false
+	case p2.sim.BeforeRV != p.sim.BeforeRV:
+		p.quietWhy = "the object changed while kube-belay looked at it"
 		return false
 	}
 	// Checked after the shape, so the box gives the shape's reason when
@@ -150,7 +178,58 @@ func (s *Server) quietly(w http.ResponseWriter, p *request) bool {
 		p.quietWhy = "you said no to a write to this object within the last hour"
 		return false
 	}
-	s.forwardQuiet(w, p, v)
+	// A slot of the flood limit is taken here, under the lock, before the
+	// write is sent: concurrent writes cannot all pass (review round 3: 60
+	// at once all passed a limit counted afterwards).
+	if !s.reserveQuiet() {
+		p.quietWhy = fmt.Sprintf("more than %d quiet writes in %s: quiet mode is off for this session", QuietFlood, QuietFloodWindow)
+		return false
+	}
+	s.forwardQuiet(w, p2, v)
+	return true
+}
+
+// judgeQuiet is consequence.Quiet with what the proxy knows: the scale
+// facts and the person's annotation domains.
+func (s *Server) judgeQuiet(p *request) consequence.QuietVerdict {
+	in := p.in
+	if in == nil {
+		in = &consequence.Input{Req: p.req, Sim: p.sim}
+	}
+	s.scaleFacts(p, in)
+	s.qs.mu.Lock()
+	in.AnnotationDomains = s.qs.domains
+	s.qs.mu.Unlock()
+	return consequence.Quiet(in, p.findings)
+}
+
+// reserveQuiet takes one of the QuietFlood slots of the last
+// QuietFloodWindow. When none is left, quiet mode goes off for the
+// session, said loudly once.
+func (s *Server) reserveQuiet() bool {
+	s.qs.mu.Lock()
+	if !s.qs.on {
+		s.qs.mu.Unlock()
+		return false
+	}
+	now := s.now()
+	keep := s.qs.recent[:0]
+	for _, t := range s.qs.recent {
+		if now.Sub(t) < QuietFloodWindow {
+			keep = append(keep, t)
+		}
+	}
+	s.qs.recent = keep
+	if len(s.qs.recent) >= QuietFlood {
+		s.qs.on = false
+		s.qs.mu.Unlock()
+		msg := fmt.Sprintf("more than %d quiet writes in %s: quiet mode is OFF for the rest of this session, and every write asks you again. Look at what the agent is doing (kube-belay log --writes).", QuietFlood, QuietFloodWindow)
+		s.printf("%s  !!!    %s", s.clock(), msg)
+		s.logEvent(audit.Event{Event: "quiet_off", Context: s.Up.Context, Note: msg})
+		return false
+	}
+	s.qs.recent = append(s.qs.recent, now)
+	s.qs.mu.Unlock()
 	return true
 }
 
@@ -211,8 +290,13 @@ func (s *Server) forwardQuiet(w http.ResponseWriter, p *request, v consequence.Q
 	req := p.req
 	verdict := audit.Verdict{Action: "allow", By: "quiet", Reason: v.What, Shape: v.Shape, Values: logValues(v.Values)}
 	s.through(p)
-	s.logRequest(p, &verdict, 0, "")
-	out := p.r.Clone(p.r.Context())
+	s.logRequest(p, &verdict, 0, fmt.Sprintf("forwarded with metadata.resourceVersion %s added as a precondition; the agent's own body had sha256 %s", p.sim.BeforeRV, p.agentBody))
+	// Once kube-belay decided to send it, the write is sent and its answer
+	// read and checked even if the agent goes away (review round 3: a
+	// disconnect hid a stored write from the count and the check).
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(p.r.Context()), 60*time.Second)
+	defer cancel()
+	out := p.r.Clone(ctx)
 	out.Body = nopBody(req.Body)
 	out.ContentLength = int64(len(req.Body))
 	out.Header.Set("Accept", "application/json")
@@ -223,7 +307,7 @@ func (s *Server) forwardQuiet(w http.ResponseWriter, p *request, v consequence.Q
 	}
 	mismatch := ""
 	defer func() {
-		s.quietDone(p, v, buf.code, mismatch)
+		s.quietDone(p, v, buf.code, mismatch, p.r.Context().Err() != nil)
 	}()
 	s.normal.ServeHTTP(buf, out)
 	if buf.code == 0 {
@@ -263,7 +347,7 @@ func (s *Server) forwardQuiet(w http.ResponseWriter, p *request, v consequence.Q
 const QuietAnswerLimit = 2 * MaxBody
 
 // quietDone prints, counts and logs what happened to a quiet write.
-func (s *Server) quietDone(p *request, v consequence.QuietVerdict, code int, mismatch string) {
+func (s *Server) quietDone(p *request, v consequence.QuietVerdict, code int, mismatch string, gone bool) {
 	req := p.req
 	target := consequence.SafeText(req.Target(), 100)
 	what := consequence.SafeText(v.What, 200)
@@ -273,6 +357,9 @@ func (s *Server) quietDone(p *request, v consequence.QuietVerdict, code int, mis
 	case code == 0:
 		s.printf("%s  write  QUIET  %s %s %s: %s; no answer reached the agent (it went away, or the API server did not answer); not counted, the log has it", s.clock(), p.id, req.Action(), target, what)
 		return
+	case code == http.StatusConflict:
+		s.printf("%s  write  QUIET  %s %s %s: %s; refused by the API server (changed in between), not counted", s.clock(), p.id, req.Action(), target, what)
+		return
 	case code/100 != 2:
 		s.printf("%s  write  QUIET  %s %s %s: %s; the API server answered HTTP %d, nothing counted", s.clock(), p.id, req.Action(), target, what, code)
 		return
@@ -280,19 +367,10 @@ func (s *Server) quietDone(p *request, v consequence.QuietVerdict, code int, mis
 	s.qs.mu.Lock()
 	s.qs.total++
 	n := s.qs.total
-	now := s.now()
-	keep := s.qs.recent[:0]
-	for _, t := range s.qs.recent {
-		if now.Sub(t) < QuietFloodWindow {
-			keep = append(keep, t)
-		}
-	}
-	s.qs.recent = append(keep, now)
-	flood := len(s.qs.recent) > QuietFlood && s.qs.on
-	if flood {
-		s.qs.on = false
-	}
 	s.qs.mu.Unlock()
+	if gone {
+		what += "; stored, the agent had gone away"
+	}
 	s.printf("%s  write  QUIET  %s %s %s: %s (quiet write %d this session)", s.clock(), p.id, req.Action(), target, what, n)
 	for _, x := range v.Values {
 		s.printf("            %s: %s → %s", consequence.SafeText(x.Path, 120), showValue(x.Old, x.Added), showValue(x.New, x.Gone))
@@ -303,11 +381,7 @@ func (s *Server) quietDone(p *request, v consequence.QuietVerdict, code int, mis
 		s.logEvent(audit.Event{Event: "quiet_mismatch", Req: p.id, Context: s.Up.Context, Method: req.Method, Path: req.Path, Target: req.Target(),
 			BodySHA256: req.BodySHA256, Status: code, Note: mismatch})
 	}
-	if flood {
-		msg := fmt.Sprintf("more than %d quiet writes in %s: quiet mode is OFF for the rest of this session, and every write asks you again. Look at what the agent is doing (kube-belay log --writes).", QuietFlood, QuietFloodWindow)
-		s.printf("%s  !!!    %s", s.clock(), msg)
-		s.logEvent(audit.Event{Event: "quiet_off", Context: s.Up.Context, Note: msg})
-	}
+
 }
 
 func showValue(v string, none bool) string {

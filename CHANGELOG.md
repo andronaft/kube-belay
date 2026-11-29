@@ -16,15 +16,17 @@ Wave 2: prompts that say something new, and one command to see what kube-belay s
 - **Quiet mode (experimental)**, `serve --policy quiet --quiet-context <context> [--quiet-annotation-domain <domain>]`:
   off unless a context is named exactly (no wildcards; serve refuses to start when a name contains `prod`, or next to
   a policy file in `~/.config`). A merge or strategic merge patch passes without a prompt when its body sends only
-  what its dry run changes, the dry run ran on the object kube-belay read, and the whole diff is one of three
-  changes: an annotation under a domain you named (or `kubernetes.io/change-cause`) on a Deployment or StatefulSet;
-  more replicas on a Deployment no autoscaler targets (at most ×2 and +10 of the lower of first-seen and current,
-  per session; not with Recreate, a claim, a priority class or host ports); an image upgrade of the same repository
-  and form on a Deployment. Updates, server-side applies, JSON patches and directives other than `$setElementOrder`
-  ask. Each is printed on its own line with its values and logged whole; the stored result is compared afterwards;
-  more than 20 in a minute switch it off. Two review rounds each found a way through, closed by narrowing; the plan's
-  ConfigMap shape was dropped. On this repo's own list of 25 everyday actions: 14 prompts, 20 without it (the plan's
-  target was 8). [docs/quiet.md](docs/quiet.md).
+  what its dry run changes and the whole diff is one of three changes: an annotation under a domain you named (or
+  `kubernetes.io/change-cause`) on a Deployment or StatefulSet; more replicas on a Deployment no autoscaler targets
+  (at most ×2 and +10 of the lower of first-seen and current, per session; not with Recreate, a claim, a priority
+  class or host ports); an image upgrade within its major version, same repository and form, on a Deployment whose
+  pods mount no claim. Such a write is dry-run and forwarded with the resourceVersion kube-belay read added, so the
+  API server refuses it if the object changed in between (the one case where kube-belay sends bytes other than the
+  agent's; an asked write is sent as the agent sent it). Updates, server-side applies, JSON patches and directives
+  other than `$setElementOrder` ask. Each is printed on its own line with its values and logged whole; the stored
+  result is compared afterwards; more than 20 in a minute switch it off (the slot is taken before sending). Three
+  review rounds each found a way through, closed by narrowing; the plan's ConfigMap shape was dropped. On this repo's
+  own list of 25 everyday actions: 14 prompts, 20 without it (the plan's target was 8). [docs/quiet.md](docs/quiet.md).
 - Ten consequence rules for writes that had "no known risk": KB122 StatefulSet scale-down (the pods that stop, the
   claims its controller deletes), KB123 image tag `latest` or none, KB124 resources removed or a memory limit lowered,
   KB125 `maxUnavailable: 100%`, KB126 a finalizer removed, KB127 a PodDisruptionBudget deleted, KB128 replicas set by

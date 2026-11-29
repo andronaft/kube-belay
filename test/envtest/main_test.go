@@ -242,6 +242,7 @@ func need(t *testing.T) *Env {
 	env.srv.SetObserve(false)
 	env.srv.SetQuiet(false)
 	env.srv.SetQuietAnnotationDomains(nil)
+	env.srv.ResetQuietSession()
 	for env.q.Len() > 0 {
 		// Do not let one failed test cascade: refuse what it left behind.
 		a, _ := env.q.Next(context.Background())

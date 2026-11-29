@@ -147,35 +147,34 @@ func TestW3ReviewJSONPatchCopyIsAsked(t *testing.T) {
 	}
 }
 
-// R1, second line: a merge patch fixes the image by its bytes, but
-// another writer changes a label between the dry run and the write; what
-// the API server stored differs from the dry run, and that is said and
-// logged (after the fact).
+// R1, second line, as it is since review round 3: another writer changes
+// the object between kube-belay's dry runs and its write. Right after the
+// first dry run, the conditioned dry run sees it and the write is asked;
+// after the second, the forwarded write carries the old resourceVersion
+// and the API server refuses it. Nothing the other writer stored is lost,
+// and nothing is counted. (The after-check is left for what the API server
+// does differently on the real write, a webhook: fake upstream
+// TestQuietStoredResultIsChecked.)
 func TestW3ReviewStoredResultIsCompared(t *testing.T) {
-	e := quietEnv(t)
-	ns := e.namespace(t, "w3r-stored")
-	e.setup(t, strings.ReplaceAll(raceDep, "NS", ns), "create", "-f", "-")
-	e.afterDryRun(t, "/deployments/race", func() {
-		if _, err := e.adminCS.AppsV1().Deployments(ns).Patch(context.Background(), "race", types.MergePatchType,
-			[]byte(`{"metadata":{"labels":{"sneaky":"yes"}}}`), metav1.PatchOptions{}); err != nil {
-			t.Error(err)
+	for _, n := range []int{1, 2} {
+		e := quietEnv(t)
+		ns := e.namespace(t, fmt.Sprintf("w3r-stored-%d", n))
+		e.setup(t, strings.ReplaceAll(raceDep, "NS", ns), "create", "-f", "-")
+		e.afterNthDryRun(t, "/deployments/race", n, func() {
+			if _, err := e.adminCS.AppsV1().Deployments(ns).Patch(context.Background(), "race", types.MergePatchType,
+				[]byte(`{"metadata":{"labels":{"sneaky":"yes"}}}`), metav1.PatchOptions{}); err != nil {
+				t.Error(err)
+			}
+		})
+		before := e.srv.QuietTotal()
+		asked, r := e.kubectlAnswering(t, false, "", "patch", "deployment", "race", "-n", ns, "-p", `{"spec":{"template":{"spec":{"containers":[{"name":"web","image":"nginx:1.25.4"}]}}}}`)
+		d, _ := e.adminCS.AppsV1().Deployments(ns).Get(context.Background(), "race", metav1.GetOptions{})
+		if d.Labels["sneaky"] != "yes" || e.image(t, ns, "race") != "nginx:1.25.3" || e.srv.QuietTotal() != before {
+			t.Errorf("after dry run %d: labels %v image %s counted %v; asked %v %s", n, d.Labels, e.image(t, ns, "race"), e.srv.QuietTotal() != before, asked, r)
 		}
-	})
-	// kubectl patch's strategic merge patch without directives (kubectl
-	// set image sends $setElementOrder, which asks).
-	asked, r := e.kubectlAnswering(t, false, "", "patch", "deployment", "race", "-n", ns, "-p", `{"spec":{"template":{"spec":{"containers":[{"name":"web","image":"nginx:1.25.4"}]}}}}`)
-	if len(asked) != 0 {
-		t.Fatalf("asked %v: %s", asked, r)
-	}
-	if !strings.Contains(r.stderr, "differs from its dry run") {
-		t.Errorf("the agent was not told: %s", r.stderr)
-	}
-	found := false
-	for _, ev := range e.quietEvents(ns) {
-		found = found || ev.Event == "quiet_mismatch" && strings.Contains(ev.Note, "sneaky")
-	}
-	if !found {
-		t.Errorf("no quiet_mismatch naming the label: %+v", e.quietEvents(ns))
+		if n == 1 && len(asked) != 1 || n == 2 && (len(asked) != 0 || r.err == nil) {
+			t.Errorf("after dry run %d: asked %v, kubectl %s", n, asked, r)
+		}
 	}
 }
 

@@ -40,7 +40,9 @@ func TestQuietPassesARecognisedWrite(t *testing.T) {
 	if r.code != 200 {
 		t.Fatalf("%d %s", r.code, r.body)
 	}
-	if w := h.writes(); len(w) != 1 || w[0] != "PATCH "+depPath+" "+annPatch {
+	// Forwarded with kube-belay's resourceVersion precondition: the body
+	// it dry-ran, not the agent's.
+	if w := h.writes(); len(w) != 1 || w[0] != "PATCH "+depPath+" "+`{"metadata":{"annotations":{"example.com/owner":"alice"},"resourceVersion":"2"}}` {
 		t.Fatalf("writes %v", w)
 	}
 	if h.q.Len() != 0 {
@@ -251,7 +253,7 @@ func TestQuietRefusedByTheServerIsNotCounted(t *testing.T) {
 	if r.code != 409 || strings.Contains(strings.Join(r.warning, "|"), "passed without asking") {
 		t.Fatalf("%d %v", r.code, r.warning)
 	}
-	if h.srv.QuietTotal() != 0 || !strings.Contains(out.all(), "answered HTTP 409, nothing counted") {
+	if h.srv.QuietTotal() != 0 || !strings.Contains(out.all(), "refused by the API server (changed in between), not counted") {
 		t.Fatalf("count %d\n%s", h.srv.QuietTotal(), out.all())
 	}
 }
@@ -259,17 +261,22 @@ func TestQuietRefusedByTheServerIsNotCounted(t *testing.T) {
 // A flood of quiet writes switches quiet mode off for the session.
 func TestQuietFloodSwitchesItOff(t *testing.T) {
 	h, out := quietHarness(t, "")
-	for i := 0; i <= QuietFlood; i++ {
+	for i := 0; i < QuietFlood; i++ {
 		if r := h.do("PATCH", depPath, fmt.Sprintf(`{"metadata":{"annotations":{"example.com/n":"%d"}}}`, i), nil); r.code != 200 {
 			t.Fatalf("%d: %d %s", i, r.code, r.body)
 		}
 	}
+	// The 21st within the minute asks, and quiet mode goes off.
+	ch := h.async("PATCH", depPath, `{"metadata":{"annotations":{"example.com/n":"x"}}}`)
+	a := h.next()
+	if !strings.Contains(a.Quiet, "more than 20 quiet writes") {
+		t.Fatalf("reason %q", a.Quiet)
+	}
+	h.q.Answer(a, approve.Verdict{Action: policy.Deny})
+	wait(t, ch)
 	if h.srv.Quiet() || !strings.Contains(out.all(), "quiet mode is OFF for the rest of this session") {
 		t.Fatalf("quiet %v\n%s", h.srv.Quiet(), out.all())
 	}
-	ch := h.async("PATCH", depPath, `{"metadata":{"annotations":{"example.com/n":"x"}}}`)
-	h.q.Answer(h.next(), approve.Verdict{Action: policy.Deny})
-	wait(t, ch)
 }
 
 // An answer larger than kube-belay keeps to compare is passed on whole, the
@@ -290,5 +297,24 @@ func TestQuietHugeAnswer(t *testing.T) {
 	}
 	if h.srv.QuietTotal() != 1 || !strings.Contains(out.all(), "could not compare it") {
 		t.Fatalf("count %d\n%s", h.srv.QuietTotal(), out.all())
+	}
+}
+
+// A write that quiet mode asks is shown and sent exactly as the agent sent
+// it: no precondition added on the asked path (review round 3).
+func TestQuietAskedWriteIsTheAgentsBytes(t *testing.T) {
+	h, _ := quietHarness(t, "")
+	body := `{"metadata":{"labels":{"x":"y"},"annotations":{"example.com/owner":"bob"}}}`
+	ch := h.async("PATCH", depPath, body)
+	a := h.next()
+	if string(a.Req.Body) != body {
+		t.Fatalf("the box holds %s", a.Req.Body)
+	}
+	h.q.Answer(a, approve.Verdict{Action: policy.Allow})
+	if r := wait(t, ch); r.code != 200 {
+		t.Fatalf("%d %s", r.code, r.body)
+	}
+	if w := h.writes(); len(w) != 1 || w[0] != "PATCH "+depPath+" "+body {
+		t.Fatalf("writes %v", w)
 	}
 }

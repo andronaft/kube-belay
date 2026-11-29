@@ -1,6 +1,7 @@
 package consequence
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"reflect"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/andronaft/kube-belay/internal/classify"
 	"github.com/andronaft/kube-belay/internal/kobj"
+	"github.com/andronaft/kube-belay/internal/textsafe"
 )
 
 // Quiet mode (serve --policy quiet) lets a write through without a prompt
@@ -146,7 +148,7 @@ func Quiet(in *Input, findings []Finding) QuietVerdict {
 	// also sends the current value of another field would put it back if
 	// someone changed it between the dry run and the write (review round 2:
 	// a person's privileged: false undone by an "annotation" write).
-	if why := bodyOnlyChanges(r, body, sim.After, paths); why != "" {
+	if why := bodyOnlyChanges(r, body, sim.Before, sim.After, sim.BeforeRV, paths); why != "" {
 		return asks("%s", why)
 	}
 	v := shapeOf(in, gr, rest, findings)
@@ -235,6 +237,9 @@ func quietBody(r *classify.Request) (map[string]any, string) {
 	if json.Unmarshal(r.Body, &body) != nil || body == nil {
 		return nil, "a patch whose body kube-belay cannot read"
 	}
+	if duplicateKeys(r.Body) {
+		return nil, "a patch that repeats a key (which value counts is up to the reader)"
+	}
 	if ct == "application/strategic-merge-patch+json" {
 		if d := directive(body); d != "" {
 			return nil, "a strategic merge patch with the directive " + d + ", which acts on what is stored when it arrives"
@@ -243,6 +248,105 @@ func quietBody(r *classify.Request) (map[string]any, string) {
 		return nil, "a merge patch with the key " + d
 	}
 	return body, ""
+}
+
+// sameNames reports whether two lists hold entries with the same names in
+// the same order.
+func sameNames(a, b any) bool {
+	la, _ := a.([]any)
+	lb, _ := b.([]any)
+	if len(la) != len(lb) {
+		return false
+	}
+	for i := range la {
+		if kobj.Str(la[i], "name") != kobj.Str(lb[i], "name") {
+			return false
+		}
+	}
+	return true
+}
+
+// Condition returns the body a quiet write is dry-run and forwarded with:
+// the agent's merge or strategic merge patch with metadata.resourceVersion
+// set to rv, the resourceVersion of the object kube-belay read, so that the
+// API server refuses it (409) if the object changed after that read
+// (review round 3: the person's own image fix, stored in the few
+// milliseconds between the dry run and the write, was overwritten). The
+// same bytes are dry-run, judged and sent. A body that already carries a
+// resourceVersion keeps it only when it is rv.
+func Condition(body []byte, rv string) ([]byte, string) {
+	if rv == "" {
+		return nil, "kube-belay has no resourceVersion to make the write conditional on"
+	}
+	var o map[string]any
+	if json.Unmarshal(body, &o) != nil || o == nil {
+		return nil, "a patch whose body kube-belay cannot read"
+	}
+	md, ok := o["metadata"].(map[string]any)
+	if o["metadata"] != nil && !ok {
+		return nil, "a patch whose metadata is not an object"
+	}
+	if md == nil {
+		md = map[string]any{}
+		o["metadata"] = md
+	}
+	if cur, has := md["resourceVersion"]; has {
+		if s, _ := cur.(string); s != rv {
+			return nil, "the body carries a resourceVersion other than the one kube-belay read"
+		}
+	}
+	md["resourceVersion"] = rv
+	b, err := json.Marshal(o)
+	if err != nil {
+		return nil, "kube-belay could not write the conditioned body"
+	}
+	return b, ""
+}
+
+// duplicateKeys reports whether a JSON document repeats a key in one
+// object (which value counts is up to the reader: asked).
+func duplicateKeys(b []byte) bool {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	var walk func() bool
+	walk = func() bool {
+		tok, err := dec.Token()
+		if err != nil {
+			return true
+		}
+		switch d := tok.(type) {
+		case json.Delim:
+			switch d {
+			case '{':
+				seen := map[string]bool{}
+				for dec.More() {
+					kt, err := dec.Token()
+					if err != nil {
+						return true
+					}
+					k, _ := kt.(string)
+					if seen[k] {
+						return true
+					}
+					seen[k] = true
+					if walk() {
+						return true
+					}
+				}
+				_, err := dec.Token()
+				return err != nil
+			case '[':
+				for dec.More() {
+					if walk() {
+						return true
+					}
+				}
+				_, err := dec.Token()
+				return err != nil
+			}
+		}
+		return false
+	}
+	return walk()
 }
 
 // directive is the first $-key in a strategic merge patch that is not an
@@ -324,7 +428,7 @@ func anyDollar(v any) string {
 // initContainers by its merge key name (the name itself is the address,
 // not a value); every other list, and every null, is a leaf as a whole.
 // $setElementOrder lists send no value.
-func bodyOnlyChanges(r *classify.Request, body, after map[string]any, changed []qpath) string {
+func bodyOnlyChanges(r *classify.Request, body, before, after map[string]any, readRV string, changed []qpath) string {
 	strategic := strings.HasPrefix(strings.ToLower(r.ContentType), "application/strategic-merge-patch+json")
 	want := map[string]bool{}
 	for _, p := range changed {
@@ -341,14 +445,43 @@ func bodyOnlyChanges(r *classify.Request, body, after map[string]any, changed []
 		case map[string]any:
 			for k, x := range c {
 				if strategic && strings.HasPrefix(k, "$setElementOrder/") {
+					// Only for a list the patch also sends entries of, and
+					// only when the dry run keeps that list's order (review
+					// round 3: $setElementOrder/initContainers, a list the
+					// patch did not otherwise touch, put back an order the
+					// person had changed).
+					list := strings.TrimPrefix(k, "$setElementOrder/")
+					sent, _ := c[list].([]any)
+					lp := append(append(qpath{}, path...), list)
+					if len(sent) == 0 {
+						why = k + " for a list the patch sends no entries of"
+						return
+					}
+					b, _ := qget(before, lp)
+					a, _ := qget(after, lp)
+					if !sameNames(b, a) {
+						why = k + " changes the order of " + lp.String()
+						return
+					}
 					continue
 				}
-				walk(x, append(append(qpath{}, path...), k))
+				p := append(append(qpath{}, path...), k)
+				if p.is("metadata", "resourceVersion") {
+					// A precondition, not a value: only the one kube-belay
+					// read (it adds it itself, see Condition).
+					if rv, _ := x.(string); rv == "" || rv != readRV {
+						why = "the body carries a resourceVersion other than the one kube-belay read"
+						return
+					}
+					continue
+				}
+				walk(x, p)
 			}
 		case []any:
 			if strategic && len(path) == 4 && path[0] == "spec" && path[1] == "template" && path[2] == "spec" && (path[3] == "containers" || path[3] == "initContainers") {
 				stored, _ := qget(after, path)
 				list, _ := stored.([]any)
+				names := map[string]bool{}
 				for _, e := range c {
 					m, ok := e.(map[string]any)
 					name, _ := m["name"].(string)
@@ -356,6 +489,11 @@ func bodyOnlyChanges(r *classify.Request, body, after map[string]any, changed []
 						why = "an entry of " + path.String() + " without a name"
 						return
 					}
+					if names[name] {
+						why = "two entries of " + path.String() + " named " + name
+						return
+					}
+					names[name] = true
 					idx := -1
 					for i, x := range list {
 						if kobj.Str(x, "name") == name {
@@ -410,6 +548,13 @@ func shapeOf(in *Input, gr string, paths []qpath, findings []Finding) QuietVerdi
 			if why := QuietAnnotation(p[2], in.AnnotationDomains); why != "" {
 				return asks("annotation %s %s", p[2], why)
 			}
+			if v, ok := qget(after, p); ok {
+				if s, _ := v.(string); textsafe.Visible(s) != s {
+					// kubectl describe and rollout history print it raw
+					// (review round 3: terminal escapes in change-cause).
+					return asks("annotation %s has control or invisible characters in its value", p[2])
+				}
+			}
 			keys = append(keys, p[2])
 		}
 		v = QuietVerdict{Shape: ShapeAnnotation, What: "annotation " + strings.Join(keys, ", ")}
@@ -458,6 +603,11 @@ func shapeOf(in *Input, gr string, paths []qpath, findings []Finding) QuietVerdi
 	case all(paths, imagePath):
 		if r.Subresource != "" || gr != "apps/deployments" {
 			return asks("a quiet image change is for Deployments only")
+		}
+		if mountsClaim(before) {
+			// A new version may migrate the data on its volume, and that
+			// cannot be undone by setting the old tag back.
+			return asks("the Deployment's pods mount a PersistentVolumeClaim: a new version may run irreversible data migrations")
 		}
 		var parts []string
 		for _, p := range paths {
@@ -964,6 +1114,15 @@ func upgrade(old, cur string) string {
 		return "another form of tag (" + old + " → " + cur + "): another prefix or suffix is another build"
 	}
 	on, cn := strings.Split(o[2], "."), strings.Split(c[2], ".")
+	for _, x := range append(append([]string{}, on...), cn...) {
+		if len(x) > 9 {
+			return "a version number kube-belay does not compare (more than 9 digits)"
+		}
+	}
+	if on[0] != cn[0] {
+		// A new major version may run irreversible data migrations.
+		return "another major version (" + old + " → " + cur + ")"
+	}
 	for i := 0; i < len(on) || i < len(cn); i++ {
 		a, b := 0, 0
 		if i < len(on) {

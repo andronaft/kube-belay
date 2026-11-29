@@ -173,8 +173,8 @@ func TestW3Review2AnnotationsTheToolsReadAsk(t *testing.T) {
 	}
 }
 
-// F3: downgrades, other builds ask; a higher number passes even if the
-// tag does not exist (documented).
+// F3: downgrades, other builds, another major version ask; a higher minor
+// number passes even if the tag does not exist (documented).
 func TestW3Review2ImageUpgradesOnly(t *testing.T) {
 	e := quietEnv(t)
 	ns := e.namespace(t, "w3r2-image")
@@ -182,7 +182,7 @@ func TestW3Review2ImageUpgradesOnly(t *testing.T) {
 	for _, c := range []struct {
 		img  string
 		asks bool
-	}{{"nginx:999.0", false}, {"nginx:1.0.0", true}, {"nginx:999.0-debug", true}, {"nginx:999.1-windowsservercore-ltsc2022", true}} {
+	}{{"nginx:1.999", false}, {"nginx:1.0.0", true}, {"nginx:1.999-debug", true}, {"nginx:1.1000-windowsservercore-ltsc2022", true}, {"nginx:2.0", true}} {
 		asked, _ := e.kubectlAnswering(t, false, "", "patch", "deployment", "hard", "-n", ns, "-p",
 			`{"spec":{"template":{"spec":{"containers":[{"name":"web","image":"`+c.img+`"}]}}}}`)
 		if (len(asked) > 0) != c.asks {

@@ -612,6 +612,27 @@ func TestQuietAsks(t *testing.T) {
 		// Field owners: any change of an Apply owner asks, a loss too.
 		{"an apply owner loses a field", "PATCH", qURL, before, qd(chain(ann("example.com/owner: alice"), rep(`fieldsV1: {"f:spec": {"f:template": {"f:spec": {"f:containers": {}}}}}`, `fieldsV1: {"f:spec": {"f:template": {}}}`))), nil, "loses the field"},
 		{"an apply owner is gone", "PATCH", qURL, before, qd(chain(ann("example.com/owner: alice"), rep("operation: Apply", "operation: Update"))), nil, "loses every field"},
+		// Review round 3.
+		{"$setElementOrder for a list the patch does not send", "PATCH", qURL, before, qd(rep("web:1.4.2", "web:1.4.3")), func(in *Input) {
+			in.Req.ContentType = "application/strategic-merge-patch+json"
+			in.Req.Body = []byte(`{"spec":{"template":{"spec":{"$setElementOrder/initContainers":[{"name":"migrate"}],"containers":[{"name":"web","image":"registry.example.com/shop/web:1.4.3"}]}}}}`)
+		}, "sends no entries of"},
+		{"$setElementOrder that changes the order", "PATCH", qURL, qd(rep("      initContainers:", "        - {name: side, image: \"x:1.0\"}\n      initContainers:")), qd(chain(rep("      initContainers:", "        - {name: side, image: \"x:1.0\"}\n      initContainers:"), rep("name: web\n          image: \"registry.example.com/shop/web:1.4.2\"", "name: web\n          image: \"registry.example.com/shop/web:1.4.3\""))), func(in *Input) {
+			cs := in.Sim.After["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)
+			l := cs["containers"].([]any)
+			cs["containers"] = []any{l[1], l[0]}
+			in.Req.ContentType = "application/strategic-merge-patch+json"
+			in.Req.Body = []byte(`{"spec":{"template":{"spec":{"$setElementOrder/containers":[{"name":"side"},{"name":"web"}],"containers":[{"name":"web","image":"registry.example.com/shop/web:1.4.3"}]}}}}`)
+		}, ""},
+		{"a repeated key", "PATCH", qURL, before, qd(ann("example.com/owner: alice")), func(in *Input) {
+			in.Req.Body = []byte(`{"metadata":{"annotations":{"example.com/owner":"alice"}},"metadata":{"annotations":{"example.com/owner":"alice"}}}`)
+		}, "repeats a key"},
+		{"another resourceVersion in the body", "PATCH", qURL, before, qd(ann("example.com/owner: alice")), func(in *Input) {
+			in.Req.Body = []byte(`{"metadata":{"resourceVersion":"9","annotations":{"example.com/owner":"alice"}}}`)
+		}, "resourceVersion other than"},
+		{"an escape in an annotation value", "PATCH", qURL, before, qd(ann("example.com/owner: \"a\\e[2Kb\"")), nil, "control or invisible"},
+		{"a major upgrade", "PATCH", qURL, before, qd(rep("web:1.4.2", "web:2.0.0")), nil, "major"},
+		{"an image upgrade of pods with a claim", "PATCH", qURL, qd(rep("      initContainers:", "      volumes: [{name: d, persistentVolumeClaim: {claimName: data}}]\n      initContainers:")), qd(chain(rep("      initContainers:", "      volumes: [{name: d, persistentVolumeClaim: {claimName: data}}]\n      initContainers:"), rep("web:1.4.2", "web:1.4.3"))), nil, "irreversible data migrations"},
 	}
 	for _, c := range cases {
 		mods := []func(*Input){}
@@ -654,7 +675,10 @@ func TestSameRepoPinned(t *testing.T) {
 		ok       bool
 	}{
 		{"nginx:1.25", "nginx:1.26", true},
-		{"registry.example.com:5000/a/b:v2.0", "registry.example.com:5000/a/b:v3.1.4", true},
+		{"registry.example.com:5000/a/b:v2.0", "registry.example.com:5000/a/b:v2.1.4", true},
+		{"registry.example.com:5000/a/b:v2.0", "registry.example.com:5000/a/b:v3.0", false},
+		{"postgres:15.4", "postgres:16.0", false},
+		{"nginx:1.99999999999", "nginx:1.2", false},
 		{"registry.example.com:5000/a/b:v2.0", "registry.example.com:5001/a/b:v3.0", false},
 		{"nginx:1.25-alpine", "nginx:1.26.0-alpine", true},
 		{"nginx:1.25", "nginx:1.26.0-alpine", false},
@@ -726,5 +750,27 @@ func TestQuietAnnotation(t *testing.T) {
 	}
 	if QuietAnnotation("example.com/owner", nil) == "" {
 		t.Error("no domain named: asked")
+	}
+}
+
+func TestCondition(t *testing.T) {
+	b, why := Condition([]byte(`{"metadata":{"annotations":{"a":"b"}}}`), "7")
+	if why != "" || string(b) != `{"metadata":{"annotations":{"a":"b"},"resourceVersion":"7"}}` {
+		t.Fatalf("%s %s", b, why)
+	}
+	if b, why = Condition([]byte(`{"spec":{"replicas":3}}`), "7"); why != "" || string(b) != `{"metadata":{"resourceVersion":"7"},"spec":{"replicas":3}}` {
+		t.Fatalf("%s %s", b, why)
+	}
+	if _, why = Condition([]byte(`{"metadata":{"resourceVersion":"6"}}`), "7"); why == "" {
+		t.Fatal("another resourceVersion kept")
+	}
+	if b, why = Condition([]byte(`{"metadata":{"resourceVersion":"7"}}`), "7"); why != "" {
+		t.Fatalf("%s %s", b, why)
+	}
+	if _, why = Condition([]byte(`{}`), ""); why == "" {
+		t.Fatal("no resourceVersion read")
+	}
+	if !duplicateKeys([]byte(`{"a":1,"a":2}`)) || !duplicateKeys([]byte(`{"x":{"a":1,"a":2}}`)) || duplicateKeys([]byte(`{"a":{"a":1},"b":[{"a":1},{"a":2}]}`)) {
+		t.Fatal("duplicateKeys")
 	}
 }

@@ -235,19 +235,20 @@ func isUpgrade(r *http.Request) bool { return classify.IsUpgrade(r.Header) }
 
 // request carries one request through the pipeline.
 type request struct {
-	id       string
-	r        *http.Request
-	req      *classify.Request
-	sim      *simulate.Simulation
-	blast    *blast.Blast
-	findings []consequence.Finding
-	changes  []consequence.Change
-	decision policy.Decision
-	started  time.Time
-	hide     bool               // remove Secret values from the answer whatever the class
-	helm     *helmFilter        // a read of a Helm release's records: only genuine records keep their values
-	in       *consequence.Input // what the rules saw (quiet mode reads the autoscalers from it)
-	quietWhy string             // why quiet mode asks, for the box
+	id        string
+	r         *http.Request
+	req       *classify.Request
+	sim       *simulate.Simulation
+	blast     *blast.Blast
+	findings  []consequence.Finding
+	changes   []consequence.Change
+	decision  policy.Decision
+	started   time.Time
+	hide      bool               // remove Secret values from the answer whatever the class
+	helm      *helmFilter        // a read of a Helm release's records: only genuine records keep their values
+	in        *consequence.Input // what the rules saw (quiet mode reads the autoscalers from it)
+	quietWhy  string             // why quiet mode asks, for the box
+	agentBody string             // a quiet write's conditioned request: the sha256 of the agent's own body
 }
 
 // ServeHTTP implements http.Handler.

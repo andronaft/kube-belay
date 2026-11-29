@@ -462,7 +462,7 @@ func quietCheck(policyFlag string, named []string, observe bool, ctx, cluster, h
 	if !on {
 		return false, []string{fmt.Sprintf("  quiet     OFF: context %q is not one you named with --quiet-context (%s); every write asks as with --policy builtin", ctx, strings.Join(named, ", "))}, nil
 	}
-	return true, []string{fmt.Sprintf("EXPERIMENTAL quiet mode on context %q: a write passes without you when kube-belay recognises its dry run as one of three changes and nothing else (an annotation under a domain you named on a Deployment or StatefulSet; more replicas on a Deployment no autoscaler targets, within ×2 and +10 this session; an image tag upgraded to a higher version of the same repository on a Deployment). Each is printed here and logged. Every review round so far found a way through it (docs/quiet.md)", ctx)}, nil
+	return true, []string{fmt.Sprintf("EXPERIMENTAL quiet mode on context %q: a write passes without you when kube-belay recognises its dry run as one of three changes and nothing else (an annotation under a domain you named on a Deployment or StatefulSet; more replicas on a Deployment no autoscaler targets, within ×2 and +10 this session; an image tag upgraded within its major version of the same repository on a Deployment without data volumes). Such a write is sent with the resourceVersion kube-belay read added, so the API server refuses it if the object changed. Each is printed here and logged. Every review round so far found a way through it (docs/quiet.md)", ctx)}, nil
 }
 
 func quietNote(on bool, ctx string) string {

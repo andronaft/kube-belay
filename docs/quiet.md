@@ -2,12 +2,15 @@
 
 **Quiet mode is experimental, and it is off unless you name a cluster for it.** On a development cluster that you
 name, it lets three narrow kinds of change through without a prompt; everything else is asked as with
-`--policy builtin`. It has been through two independent review rounds, and a third is planned. Each round so far
+`--policy builtin`. It has been through three independent review rounds, and more are planned. Each round so far
 found a way to pass a write the person would not call harmless: round 1 a JSON patch that copied another registry's
 image into a Deployment after the dry run, and ConfigMap data that was a script a pod then ran; round 2 an
 "annotation" write that also re-sent `privileged: true` and so undid the person's hardening made a moment before,
-and annotation keys that tools act on (`janitor/ttl` makes kube-janitor delete the object). Each was closed by
-narrowing what passes. Use it where an unwanted change costs you little. It is on `main`, not in a release.
+and annotation keys that tools act on (`janitor/ttl` makes kube-janitor delete the object); round 3 a race on the
+very field the quiet write sets (the person's newer image, stored in the milliseconds between kube-belay's dry run
+and its write, was overwritten by the older one). Each was closed by narrowing what passes, and since round 3 a
+quiet write carries a resourceVersion precondition (below). Use it where an unwanted change costs you little. It is
+on `main`, not in a release.
 
 ```bash
 kube-belay serve --context kind-dev --policy quiet --quiet-context kind-dev --quiet-annotation-domain example.com
@@ -53,10 +56,23 @@ A write passes quietly only when all of these hold:
    could not see it (review round 2). A merge patch that sends a list sends the whole list, so it is asked.
 3. **Its bytes fix what it stores.** A JSON patch is asked (`copy`, `move`, `test` and indexes act on what is stored
    when it arrives: review round 1). In a strategic merge patch every `$` directive is asked except
-   `$setElementOrder/<list>` whose entries carry only `name`: on the API server it takes no value from the stored
-   object and deletes nothing, and `kubectl set image` sends it. A merge patch may carry no `$` key at all.
-4. The dry run ran on the object kube-belay read: its answer carries the same resourceVersion (a dry run answers
-   with the stored one), or the write is asked.
+   `$setElementOrder/<list>` whose entries carry only `name`, for a list the same patch also sends entries of, and
+   only when the dry run keeps that list's order (`kubectl set image` sends it; review round 3:
+   `$setElementOrder/initContainers` in an image write put back an order the person had changed). A merge patch may
+   carry no `$` key at all, no body may repeat a key, and a strategic merge patch may not send two containers of one
+   name.
+4. **It is conditional on the object kube-belay read.** In quiet mode, and only for a write that would pass quietly,
+   kube-belay adds `metadata.resourceVersion` (the one of the object it just read) to the agent's patch, dry-runs
+   that body, judges it again on that dry run, and forwards exactly that body. The API server refuses the write
+   with 409 if the object changed after kube-belay's read, so nobody's change made in between is overwritten (review
+   round 3: the person's `nginx:1.27.2`, stored in the window, was replaced by the agent's `nginx:1.25.4`, and a
+   scale to 0 was undone). Such a 409 reaches the agent as the API server's own conflict, and the serve line says
+   `refused by the API server (changed in between), not counted`. This is the one place where kube-belay sends bytes
+   other than the agent's: the agent's body plus that one field. The log records both (the agent's body's sha256 is
+   in the note). A write that is asked instead is shown and, after your yes, sent exactly as the agent sent it,
+   with nothing added. A body that already carries a resourceVersion passes only if it is the one kube-belay read.
+   The API server enforces a resourceVersion in a merge or strategic merge patch, on the object and on `/scale`
+   (envtest `TestW3PreconditionIsEnforced`).
 5. It is not in a system or tooling namespace (one whose name contains `kube`, `system`, `openshift`, `cattle`,
    `istio`, `linkerd`, `argo`, `flux`, `cert-manager`, `ingress`, `gateway`, `monitoring`, `prometheus`, `grafana`,
    `vault`, `external-secrets`, `velero`, `karpenter`, `keda`, `calico`, `tigera`, `cilium`, `kyverno`,
@@ -72,6 +88,10 @@ A write passes quietly only when all of these hold:
    of the three shapes below, all of the same shape. Two shapes in one write are asked.
 
 A write never passes because no rule fired. It passes because its whole diff, and its whole body, were recognised.
+
+Two more limits on how many: more than 20 quiet writes in a minute switch quiet mode off. The slot is taken when the
+decision is made, under a lock, before the write is sent, so concurrent writes cannot all pass (review round 3: 60
+at once all passed a limit counted afterwards); the 21st is asked.
 
 ### Fields left out of the comparison
 
@@ -118,14 +138,17 @@ second copy, and more pods use more of the cluster and of what they call. The li
 they reset when serve restarts.
 
 **3. An image upgrade** of a container or init container of a Deployment: the same repository, written the same way,
-from a version to a higher version of the same form. A version is at least two numbers (`1.25`, `v2.3.1`,
-`1.25.4-alpine`); the `v` prefix and everything after the numbers (`-alpine`) must be the same, and the numbers must
-be greater, compared one by one (`1.9` → `1.10` passes). A downgrade, another build (`-debug`,
-`-windowsservercore-ltsc2022`), `node:20`, `alpine:3`, `stable-2`, anything with `latest`, and digests are asked.
-StatefulSets and DaemonSets are asked. KB115 (Recreate) and KB125 (all at once) are high and ask.
+from a version to a higher version of the same form and the same major version. A version is at least two numbers
+(`1.25`, `v2.3.1`, `1.25.4-alpine`); the `v` prefix and everything after the numbers (`-alpine`) must be the same,
+the first number must be the same, and the numbers must be greater, compared one by one (`1.9` → `1.10` passes).
+A new major version (`postgres:15.4` → `16.0`), a downgrade, another build (`-debug`, `-windowsservercore-ltsc2022`),
+`node:20`, `alpine:3`, `stable-2`, anything with `latest`, digests and numbers of more than 9 digits are asked; so is
+any image change of a Deployment whose pods mount a PersistentVolumeClaim or an ephemeral volume claim, because a
+new version may run irreversible data migrations on it (review round 3: a quiet `postgres:15.4` → `16.0` with a data
+volume). StatefulSets and DaemonSets are asked. KB115 (Recreate) and KB125 (all at once) are high and ask.
 
 *What is not promised:* kube-belay does not check that the tag exists. A higher number that does not exist
-(`nginx:999.0`) passes; the rollout's new pods then cannot pull their image and wait, and the old ReplicaSet keeps
+(`nginx:1.999`) passes; the rollout's new pods then cannot pull their image and wait, and the old ReplicaSet keeps
 the rest of the pods running (with the default `maxUnavailable: 25%`, up to a quarter of them stop). A new image may
 also be broken or hostile; whoever can push a tag to that repository decides what runs.
 
@@ -158,8 +181,14 @@ mode does not let through is asked as before, with a line `Quiet mode: asked, be
 **After the write.** kube-belay compares what the API server stored (its answer to the write) with the dry run, on
 the same fields. On any difference, or when the answer is too large (over 6 MiB) or unreadable, it prints `!!! …
 passed quietly, but the API server STORED SOMETHING ELSE …`, logs a `quiet_mismatch` event and warns the agent.
-**This is after the fact: the write has happened.** It catches a webhook or a writer that changed a field the write
-also sets; it cannot see a change to a field the write does not send, which is why item 2 exists.
+**This is after the fact: the write has happened.** A writer who changes the object between kube-belay's read and
+its write no longer gets this far: the resourceVersion precondition (item 4) makes the API server refuse the quiet
+write. What the after-check is still for is the API server doing something on the real write that it did not do on
+the dry run (a webhook that mutates differently, or a defaulting change), and an answer it cannot read.
+
+**When the agent goes away.** Once kube-belay has decided to send a quiet write, it sends it and reads and checks
+the answer even if the agent's client has gone (review round 3: a disconnect in the right millisecond hid a stored
+write from the count and the check). The line then says `stored, the agent had gone away`.
 
 ## How it is tested
 
@@ -168,10 +197,11 @@ also sets; it cannot see a change to a field the write does not send, which is w
   one. For KB115, KB125, KB141 and KB153 there are inputs that are a recognised change which only the finding makes
   ask; for the other 33 rules no recognised change can carry their finding, so this test does not prove their
   finding is what asks (`consequence` `TestMain`, `TestQuietFindingGated`).
-- The shapes and about 110 cases that must ask (`consequence` `TestQuietShapes`, `TestQuietAsks`,
+- The shapes and about 120 cases that must ask (`consequence` `TestQuietShapes`, `TestQuietAsks`,
   `TestQuietLastApplied`, `TestQuietAnnotation`).
-- Against a real API server with the real kubectl: 25 everyday actions, the adversarial cases, and each attack of
-  review rounds 1 and 2 (envtest `TestW3Quiet…`, `TestW3Review…`, `TestW3Review2…`). Numbers and limits are in
+- Against a real API server with the real kubectl: 25 everyday actions, the adversarial cases, each attack of review
+  rounds 1, 2 and 3, and the resourceVersion precondition itself (envtest `TestW3Quiet…`, `TestW3Review…`,
+  `TestW3Review2…`, `TestW3Review3…`, `TestW3PreconditionIsEnforced`). Numbers and limits are in
   [tested.md](tested.md#wave-3).
 
 Not tested: a real mutating webhook, a controller acting on an annotation, any managed cloud cluster.
@@ -200,10 +230,28 @@ A second independent review (29.11.2026) proved one high and five medium or low 
 | Low: an answer over 6 MiB cut the connection after the write, with no line and no count | the answer streams through, the write is counted and said to be not compared |
 | Low: past 200 waiting lines a `!!!` line was dropped | never; dropped quiet lines are counted; a flood switches quiet mode off |
 
+## Review round 3
+
+A third independent review (29.11.2026) proved two silent passes and three more findings:
+
+| Finding | Fixed by |
+|---|---|
+| High: a race on the field the quiet write sets: the person stored `nginx:1.27.2` in the ~5 ms between kube-belay's dry run and its write; the quiet patch stored `nginx:1.25.4`, logged as `1.25.3 → 1.25.4`, no `!!!`; the same for replicas after the person's scale to 0 | a quiet write is dry-run and forwarded with the resourceVersion kube-belay read: the API server refuses it (409) after any change |
+| High: `$setElementOrder/initContainers`, a list the image write did not otherwise touch, put back the person's previous init container order, logged as "image tag" | `$setElementOrder` only for a list the patch also sends entries of, and only with its order unchanged |
+| Design: a major image upgrade of a database with a data volume passed | the same major version only; any image change of pods with a claim asks |
+| Proven: 60 concurrent writes on 60 Deployments all passed the flood limit | the slot is taken under a lock before the write is sent |
+| Proven (2 of 40): a client disconnect hid a stored write from the count and the after-check | the write and its answer complete without the client |
+
+Also closed after it: a body that repeats a key, two containers of one name, version numbers too long to compare,
+and control characters in an annotation value (`kubectl describe` prints them raw) are asked.
+
 ## What quiet mode does not promise
 
 - It is a closed list of changes kube-belay believes are harmless on a development cluster. "Harmless" depends on
   your applications and controllers, which kube-belay does not see. Every "what is not promised" above stands.
-- Each review round found a way through. Assume a third one may too.
+- A Deployment owned by an operator or a Helm release is changed quietly like any other, and its owner's next sync
+  or `helm upgrade` puts its own values back; the quiet change does not last, and a change that does not last can
+  still have done something while it lasted.
+- Each review round found a way through. Assume the next one may too.
 - It does not make kube-belay a wall ([threat-model.md](threat-model.md)): everything that holds for the built-in
   defaults holds here, and quiet mode lets more through.
