@@ -24,8 +24,9 @@ Wave 2: prompts that say something new, and one command to see what kube-belay s
   API server refuses it if the object changed in between (the one case where kube-belay sends bytes other than the
   agent's; an asked write is sent as the agent sent it). Updates, server-side applies, JSON patches and directives
   other than `$setElementOrder` ask. Each is printed on its own line with its values and logged whole; the stored
-  result is compared afterwards; more than 20 in a minute switch it off (the slot is taken before sending). Three
-  review rounds each found a way through, closed by narrowing; the plan's ConfigMap shape was dropped. On this repo's
+  result is compared afterwards; more than 20 in a minute switch it off (the slot is taken before sending). Four
+  review rounds: the first three each found a way through, closed by narrowing, the fourth no silent harmful pass;
+  after a mismatch between the stored result and the dry run quiet mode goes off; the plan's ConfigMap shape was dropped. On this repo's
   own list of 25 everyday actions: 14 prompts, 20 without it (the plan's target was 8). [docs/quiet.md](docs/quiet.md).
 - Ten consequence rules for writes that had "no known risk": KB122 StatefulSet scale-down (the pods that stop, the
   claims its controller deletes), KB123 image tag `latest` or none, KB124 resources removed or a memory limit lowered,

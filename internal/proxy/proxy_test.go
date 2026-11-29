@@ -45,6 +45,10 @@ type fake struct {
 	onWrite func(map[string]any)
 	// failReal, when set, answers a persisted PATCH with that status.
 	failReal int
+	// dropReal stores a persisted PATCH and then closes the connection
+	// without an answer; delayReal waits before answering one.
+	dropReal  bool
+	delayReal time.Duration
 }
 
 func newFake() *fake {
@@ -188,6 +192,21 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if f.failReal != 0 {
 			statusJSON(w, f.failReal, "conflict")
+			return
+		}
+		if f.delayReal > 0 {
+			d := f.delayReal
+			f.mu.Unlock()
+			time.Sleep(d)
+			f.mu.Lock()
+		}
+		if f.dropReal {
+			f.writes = append(f.writes, r.Method+" "+path+" "+string(body))
+			merge(next, map[string]any{})
+			f.put(path, next)
+			if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
+				conn.Close()
+			}
 			return
 		}
 		f.writes = append(f.writes, r.Method+" "+path+" "+string(body))

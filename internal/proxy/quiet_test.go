@@ -92,8 +92,12 @@ func TestQuietStoredResultIsChecked(t *testing.T) {
 	if !strings.Contains(strings.Join(r.warning, "|"), "differs from its dry run") {
 		t.Fatalf("warnings %v", r.warning)
 	}
-	if !strings.Contains(out.all(), "STORED SOMETHING ELSE") || !strings.Contains(out.all(), "containers.0.image") {
+	if !strings.Contains(out.all(), "STORED SOMETHING ELSE") || !strings.Contains(out.all(), `containers.0.image: dry run "nginx:1.25.4", stored "evil.example.net/miner:6.6.6"`) {
 		t.Fatalf("serve output:\n%s", out.all())
+	}
+	// Review round 4, F5: after a mismatch, quiet mode is off.
+	if h.srv.Quiet() || !strings.Contains(out.all(), "quiet mode is OFF for the rest of this session: the API server stored something its dry run did not show") {
+		t.Fatalf("quiet %v\n%s", h.srv.Quiet(), out.all())
 	}
 	found := false
 	for _, e := range h.verifyLog() {
@@ -319,5 +323,85 @@ func TestQuietAskedWriteIsTheAgentsBytes(t *testing.T) {
 	}
 	if w := h.writes(); len(w) != 1 || w[0] != "PATCH "+depPath+" "+body {
 		t.Fatalf("writes %v", w)
+	}
+}
+
+// Review round 4, F1: an approved scale down never raises the base: after
+// 2 → 4 quiet and an approved 4 → 3, 3 → 5 asks (5 is more than twice 2).
+func TestQuietApprovedScaleDownNeverRaisesTheBase(t *testing.T) {
+	h, _ := quietHarness(t, "")
+	if r := h.do("PATCH", depPath, `{"spec":{"replicas":4}}`, nil); r.code != 200 || h.q.Len() != 0 {
+		t.Fatalf("2 → 4: %d %s", r.code, r.body)
+	}
+	ch := h.async("PATCH", depPath, `{"spec":{"replicas":3}}`)
+	h.q.Answer(h.next(), approve.Verdict{Action: policy.Allow})
+	wait(t, ch)
+	ch = h.async("PATCH", depPath, `{"spec":{"replicas":5}}`)
+	a := h.next()
+	if !strings.Contains(a.Quiet, "first saw it") {
+		t.Fatalf("reason %q", a.Quiet)
+	}
+	h.q.Answer(a, approve.Verdict{Action: policy.Deny})
+	wait(t, ch)
+}
+
+// Review round 4, F2: no answer from the API server (kube-belay's own
+// 502) is not "the API server answered": the write may have been stored.
+func TestQuietNoAnswerFromTheAPIServer(t *testing.T) {
+	h, out := quietHarness(t, "")
+	h.fake.mu.Lock()
+	h.fake.dropReal = true
+	h.fake.mu.Unlock()
+	h.do("PATCH", depPath, annPatch, nil)
+	if !strings.Contains(out.all(), "!!!") || !strings.Contains(out.all(), "no answer from the API server; the write may have been stored; look at the object") || strings.Contains(out.all(), "answered HTTP 502") {
+		t.Fatalf("serve output:\n%s", out.all())
+	}
+	found := false
+	for _, e := range h.verifyLog() {
+		found = found || e.Event == "quiet_unknown"
+	}
+	if !found || len(h.writes()) != 1 {
+		t.Fatalf("log quiet_unknown %v, writes %v", found, h.writes())
+	}
+}
+
+// Review round 4, F3: the body that went out is in the log.
+func TestQuietLogsTheSentBody(t *testing.T) {
+	h, _ := quietHarness(t, "")
+	if r := h.do("PATCH", depPath, annPatch, nil); r.code != 200 {
+		t.Fatalf("%d", r.code)
+	}
+	sent := h.writes()[0][len("PATCH "+depPath+" "):]
+	for _, e := range h.verifyLog() {
+		if e.Verdict != nil && e.Verdict.By == "quiet" && e.Verdict.Sent != sent {
+			t.Fatalf("sent %q, logged %q", sent, e.Verdict.Sent)
+		}
+	}
+}
+
+// Review round 4, F6: at shutdown kube-belay waits for a quiet write in
+// flight, and says what is unknown about one still unfinished.
+func TestQuietWaitAtShutdown(t *testing.T) {
+	h, out := quietHarness(t, "")
+	h.fake.mu.Lock()
+	h.fake.delayReal = 2 * time.Second
+	h.fake.mu.Unlock()
+	ch := h.async("PATCH", depPath, annPatch)
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		h.srv.qs.mu.Lock()
+		n := len(h.srv.qs.inflight)
+		h.srv.qs.mu.Unlock()
+		if n > 0 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if n := h.srv.WaitQuiet(100 * time.Millisecond); n != 1 || !strings.Contains(out.all(), "kube-belay stopped while this quiet write was in flight") {
+		t.Fatalf("%d unfinished\n%s", n, out.all())
+	}
+	wait(t, ch)
+	if n := h.srv.WaitQuiet(time.Second); n != 0 {
+		t.Fatalf("%d still unfinished", n)
 	}
 }

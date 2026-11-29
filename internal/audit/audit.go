@@ -101,6 +101,11 @@ type Verdict struct {
 	// sha256 and length).
 	Shape  string                   `json:"shape,omitempty"`
 	Values []consequence.QuietValue `json:"values,omitempty"`
+	// Sent is the body kube-belay forwarded for a quiet write (the agent's
+	// patch re-encoded with a resourceVersion precondition; Deployments and
+	// StatefulSets only, never a Secret), or its sha256 and length when
+	// over 4 KiB.
+	Sent string `json:"sent,omitempty"`
 }
 
 // Writer appends events to <dir>/<YYYY-MM-DD>-<session>.jsonl: one chain

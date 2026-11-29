@@ -284,6 +284,11 @@ func Serve(args []string, stdout, stderr io.Writer) int {
 	_ = hs.Shutdown(sctx)
 	scancel()
 	_ = hs.Close()
+	// A quiet write already sent runs on without its client; wait for its
+	// answer (bounded), and say what is unknown about any still unfinished.
+	if n := srv.WaitQuiet(10 * time.Second); n > 0 {
+		fmt.Fprintf(stdout, "\nkube-belay is stopping with %d quiet write(s) still unanswered by the API server: each may have been stored (the lines above name them).\n", n)
+	}
 	if *observe {
 		summary, suggested := srv.ObserveSummary(up.Context)
 		fmt.Fprintf(stdout, "\n%s", summary)
@@ -462,7 +467,7 @@ func quietCheck(policyFlag string, named []string, observe bool, ctx, cluster, h
 	if !on {
 		return false, []string{fmt.Sprintf("  quiet     OFF: context %q is not one you named with --quiet-context (%s); every write asks as with --policy builtin", ctx, strings.Join(named, ", "))}, nil
 	}
-	return true, []string{fmt.Sprintf("EXPERIMENTAL quiet mode on context %q: a write passes without you when kube-belay recognises its dry run as one of three changes and nothing else (an annotation under a domain you named on a Deployment or StatefulSet; more replicas on a Deployment no autoscaler targets, within ×2 and +10 this session; an image tag upgraded within its major version of the same repository on a Deployment without data volumes). Such a write is sent with the resourceVersion kube-belay read added, so the API server refuses it if the object changed. Each is printed here and logged. Every review round so far found a way through it (docs/quiet.md)", ctx)}, nil
+	return true, []string{fmt.Sprintf("EXPERIMENTAL quiet mode on context %q: a write passes without you when kube-belay recognises its dry run as one of three changes and nothing else (an annotation under a domain you named on a Deployment or StatefulSet; more replicas on a Deployment no autoscaler targets, within ×2 and +10 this session; an image tag upgraded within its major version of the same repository on a Deployment without data volumes). Such a write is sent with the resourceVersion kube-belay read added, so the API server refuses it if the object changed. Each is printed here and logged. Three of four review rounds found a way through it (docs/quiet.md)", ctx)}, nil
 }
 
 func quietNote(on bool, ctx string) string {

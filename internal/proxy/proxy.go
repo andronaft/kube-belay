@@ -223,6 +223,9 @@ func (s *Server) reverseProxy(rt http.RoundTripper) *httputil.ReverseProxy {
 				s.printf("%s  kube-belay withheld an answer on a Secret: %s", s.clock(), consequence.SafeText(err.Error(), 200))
 				return
 			}
+			if f, ok := r.Context().Value(noAnswerKey{}).(*noAnswer); ok {
+				f.err = err // a quiet write: kube-belay's own 502, not the API server's
+			}
 			// The agent gets a fixed text; the detail (which can name a
 			// credential plugin or a cloud profile) goes to the person (L3).
 			s.printf("%s  kube-belay could not reach the API server: %s", s.clock(), consequence.SafeText(err.Error(), 300))

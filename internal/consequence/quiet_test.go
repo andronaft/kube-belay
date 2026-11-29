@@ -679,6 +679,9 @@ func TestSameRepoPinned(t *testing.T) {
 		{"registry.example.com:5000/a/b:v2.0", "registry.example.com:5000/a/b:v3.0", false},
 		{"postgres:15.4", "postgres:16.0", false},
 		{"nginx:1.99999999999", "nginx:1.2", false},
+		{"app:0.1", "app:0.99", false},
+		{"app:0.1.2", "app:0.1.3", true},
+		{"app:v0.4.0", "app:v0.5.0", false},
 		{"registry.example.com:5000/a/b:v2.0", "registry.example.com:5001/a/b:v3.0", false},
 		{"nginx:1.25-alpine", "nginx:1.26.0-alpine", true},
 		{"nginx:1.25", "nginx:1.26.0-alpine", false},
@@ -772,5 +775,24 @@ func TestCondition(t *testing.T) {
 	}
 	if !duplicateKeys([]byte(`{"a":1,"a":2}`)) || !duplicateKeys([]byte(`{"x":{"a":1,"a":2}}`)) || duplicateKeys([]byte(`{"a":{"a":1},"b":[{"a":1},{"a":2}]}`)) {
 		t.Fatal("duplicateKeys")
+	}
+}
+
+// Review round 4, F3: what is sent keeps the agent's numbers as written,
+// and a body that is not valid UTF-8 asks rather than being replaced.
+func TestConditionKeepsTheAgentsValues(t *testing.T) {
+	b, why := Condition([]byte(`{"spec":{"replicas":12345678901234567},"metadata":{"annotations":{"example.com/x":"<a&b>"}}}`), "7")
+	if why != "" || !strings.Contains(string(b), `"replicas":12345678901234567`) {
+		t.Fatalf("%s %s", b, why)
+	}
+	var back map[string]any
+	if json.Unmarshal(b, &back) != nil || kobj.Str(back, "metadata", "annotations", "example.com/x") != "<a&b>" {
+		t.Fatalf("%s", b)
+	}
+	if _, why = Condition([]byte("{\"metadata\":{\"annotations\":{\"example.com/x\":\"\xff\"}}}"), "7"); why == "" {
+		t.Fatal("invalid UTF-8 conditioned")
+	}
+	if _, why = Condition([]byte(`{"a":1} {"b":2}`), "7"); why == "" {
+		t.Fatal("two documents conditioned")
 	}
 }

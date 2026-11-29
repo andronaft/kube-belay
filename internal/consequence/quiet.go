@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/andronaft/kube-belay/internal/classify"
 	"github.com/andronaft/kube-belay/internal/kobj"
@@ -194,7 +195,25 @@ func QuietStoredDiffers(r *classify.Request, dryRun, stored map[string]any) stri
 	if len(paths) == 0 {
 		return ""
 	}
-	return "it differs in " + describePaths(paths)
+	// The stored values, quoted and cut, not only the field names (review
+	// round 4: a webhook that mutated only real writes).
+	var parts []string
+	for i, p := range paths {
+		if i == 4 {
+			parts = append(parts, fmt.Sprintf("and %d more", len(paths)-4))
+			break
+		}
+		dv, dok := qget(dryRun, p)
+		sv, sok := qget(stored, p)
+		show := func(v any, ok bool) string {
+			if !ok {
+				return "(none)"
+			}
+			return strconv.Quote(safeText(valueText(v), 120))
+		}
+		parts = append(parts, fmt.Sprintf("%s: dry run %s, stored %s", p.String(), show(dv, dok), show(sv, sok)))
+	}
+	return "it differs in " + strings.Join(parts, "; ")
 }
 
 // quietBody reads the body of a patch quiet mode may judge, or says why it
@@ -278,8 +297,15 @@ func Condition(body []byte, rv string) ([]byte, string) {
 	if rv == "" {
 		return nil, "kube-belay has no resourceVersion to make the write conditional on"
 	}
+	if !utf8.Valid(body) {
+		// Encoding it again would replace the bytes: what is sent would not
+		// be what the agent wrote.
+		return nil, "a patch whose body is not valid UTF-8"
+	}
 	var o map[string]any
-	if json.Unmarshal(body, &o) != nil || o == nil {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber() // numbers go out as written, not through a float
+	if dec.Decode(&o) != nil || o == nil || dec.More() {
 		return nil, "a patch whose body kube-belay cannot read"
 	}
 	md, ok := o["metadata"].(map[string]any)
@@ -1122,6 +1148,11 @@ func upgrade(old, cur string) string {
 	if on[0] != cn[0] {
 		// A new major version may run irreversible data migrations.
 		return "another major version (" + old + " → " + cur + ")"
+	}
+	if strings.TrimLeft(on[0], "0") == "" && (len(on) < 2 || len(cn) < 2 || on[1] != cn[1]) {
+		// Under major 0 semantic versioning promises nothing: the minor
+		// version must stay too (review round 4: 0.1 → 0.99 passed).
+		return "another minor version under major version 0 (" + old + " → " + cur + ")"
 	}
 	for i := 0; i < len(on) || i < len(cn); i++ {
 		a, b := 0, 0

@@ -266,8 +266,9 @@ Not proven in wave 2: `preview` on kind or a cloud cluster; `preview` with Helm 
 
 Task 11: quiet mode ([quiet.md](quiet.md), **experimental**) and the removal of `[r]`. On branch `feat/w3-quiet`,
 not merged, not released. Tests: unit (`internal/…`) and envtest (kube-apiserver v1.34.1, the real kubectl v1.34.1,
-Helm 4.3.1 on this machine; envtest runs no controllers). Nothing here ran on kind or with a real agent. Three review
-rounds have attacked it; each found a way through, and each was closed by narrowing (below).
+Helm 4.3.1 on this machine; envtest runs no controllers). Nothing here ran on kind or with a real agent. Four review
+rounds have attacked it; the first three each found a way through, each closed by narrowing; the fourth found no
+silent harmful pass (below).
 
 | # | What | Test(s) | Proven on |
 |---|---|---|---|
@@ -283,6 +284,7 @@ rounds have attacked it; each found a way through, and each was closed by narrow
 | W3-10 | each attack of review round 1, now asked or caught: the JSON patch `copy` race (asked; the image stays); a merge patch whose object changed a set field between dry run and write (the stored difference is told and logged); a ConfigMap script; scale loops and a split no; an apply owner robbed of a field; DaemonSets and a Pod template annotation; `..` in a `/scale` path (404 from the API server); whole values in the log | envtest `TestW3Review…` (8 tests) | envtest |
 | W3-11 | each finding of review round 2, now asked: an annotation write that also re-sends `privileged: true`, or `replicas`, and a server-side apply with `--force-conflicts`, with the person's change landing between dry run and write (the change stays), also in a loop on one connection (3 trials); `janitor/ttl`, `janitor/expires`, `litmuschaos.io/chaos`, `polaris.fairwinds.com/exempt`, `goldilocks.fairwinds.com/vpa-update-mode`, `note`; a downgrade and other builds (a higher number, `nginx:999.0`, passes: documented); 1 → 20 after an approved 11 → 1; an answer over 6 MiB (counted, said to be not compared). And `kubectl set image` of an upgrade passes | envtest `TestW3Review2…` (7 tests) | envtest |
 | W3-12 | each finding of review round 3, now refused or asked: the person's image change stored after kube-belay's first dry run (the conditioned dry run sees it: asked) or after its second (the forwarded write carries the old resourceVersion: 409, "refused by the API server (changed in between), not counted"), and the person's image stays; the same for a scale to 0 through `/scale`; `$setElementOrder/initContainers` racing a reorder (asked; the order stays), and the other `$setElementOrder` variants; 60 concurrent quiet candidates (at most 20 pass, quiet mode goes off); a major upgrade and an image change of pods with a claim (asked); repeated keys, a too long version number, escapes in change-cause (asked); a disconnect (15 tries: every stored write counted, "stored, the agent had gone away" when it was); an asked write reaches the API server byte for byte as the agent sent it, a quiet one carries the precondition. And on the API server itself: a resourceVersion in a merge or strategic merge patch body, on the object and on `/scale`, is enforced with 409, dry run or not | envtest `TestW3Review3…` (8 tests), `TestW3PreconditionIsEnforced`, `TestW3ReviewStoredResultIsCompared` (rewritten); fake upstream `TestQuietAskedWriteIsTheAgentsBytes`, `TestQuietFloodSwitchesItOff`; `consequence` `TestCondition`, `TestQuietAsks` | unit, envtest |
+| W3-13 | review round 4: an approved scale down only lowers the bound (after 2 → 4 quiet and an approved 4 → 3, 3 → 5 asks); a forward with no answer is a `!!!` line, "the write may have been stored", logged `quiet_unknown`, never "the API server answered 502"; the body that went out is logged whole (`verdict.sent`) and equals what the API server received; numbers keep their digits, invalid UTF-8 and trailing documents ask; a mismatch names the dry run's and the stored values and switches quiet mode off; serve waits for a quiet write in flight and says what is unknown about one still unfinished; `0.1` → `0.99` asks, `0.1.2` → `0.1.3` passes | fake upstream `TestQuietApprovedScaleDownNeverRaisesTheBase`, `TestQuietNoAnswerFromTheAPIServer`, `TestQuietLogsTheSentBody`, `TestQuietStoredResultIsChecked`, `TestQuietWaitAtShutdown`; `consequence` `TestConditionKeepsTheAgentsValues`, `TestSameRepoPinned` | unit |
 
 **Why the target of 8 is not met.** The 25 actions are this repo's own list (the plan's "25 routine actions" and
 "23 incident causes" are not in the repository), written by the author of quiet mode, who knew what it lets through,
@@ -336,6 +338,12 @@ with a data volume passed; 60 concurrent writes all passed the flood limit; a di
 40). All closed (W3-12; [quiet.md](quiet.md#review-round-3)): a quiet write is now dry-run and forwarded with the
 resourceVersion kube-belay read, so the API server refuses it after any change; that is the one place kube-belay
 sends bytes other than the agent's, and only for writes that pass quietly.
+
+**Review round 4** (29.11.2026) proved no silent harmful pass. It found that approved scale-downs could reset the
+bound upward, that a forward with no answer was reported as an answer, that the doc understated the re-encoding of
+the conditioned body, that an autoscaler created in the window does not stop a quiet scale up (documented), that a
+webhook mutating only real writes was caught but quiet mode stayed on, that a write in flight at shutdown left no
+result, and that `0.1` → `0.99` passed. All fixed or documented (W3-13).
 
 Left as they are: a controller that acts on keys under a domain the person named is not seen; a higher tag of the
 same major version that does not exist passes; an operator or Helm release that owns a Deployment puts its own values

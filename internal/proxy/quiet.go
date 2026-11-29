@@ -43,6 +43,8 @@ type quietState struct {
 	recent []time.Time
 	// domains are the annotation domains the person named.
 	domains []string
+	// inflight are the quiet forwards not finished yet (id → what).
+	inflight map[string]string
 }
 
 // SetQuietAnnotationDomains sets the domains whose annotation keys may pass
@@ -53,8 +55,10 @@ func (s *Server) SetQuietAnnotationDomains(d []string) {
 	s.qs.mu.Unlock()
 }
 
-// resetScaleBase forgets a Deployment's first-seen replicas after a change
-// of them that did not pass quietly.
+// resetScaleBase lowers a Deployment's base to its new replicas after a
+// change of them that did not pass quietly, and never raises it (review
+// round 4: approved scale-downs of one, each followed by a quiet ×2, took
+// a Deployment from 3 to 36).
 func (s *Server) resetScaleBase(p *request) {
 	r := p.req
 	if r.GroupResource() != "apps/deployments" || p.sim == nil || p.sim.Before == nil || p.sim.After == nil {
@@ -65,8 +69,11 @@ func (s *Server) resetScaleBase(p *request) {
 	if !ok1 || !ok2 || from == to {
 		return
 	}
+	key := r.Namespace + "/" + r.Name
 	s.qs.mu.Lock()
-	delete(s.qs.scaleBase, r.Namespace+"/"+r.Name)
+	if base, ok := s.qs.scaleBase[key]; ok && to < base {
+		s.qs.scaleBase[key] = to
+	}
 	s.qs.mu.Unlock()
 }
 
@@ -288,14 +295,18 @@ const (
 // the line, the count and the log entry are written (deferred).
 func (s *Server) forwardQuiet(w http.ResponseWriter, p *request, v consequence.QuietVerdict) {
 	req := p.req
-	verdict := audit.Verdict{Action: "allow", By: "quiet", Reason: v.What, Shape: v.Shape, Values: logValues(v.Values)}
+	verdict := audit.Verdict{Action: "allow", By: "quiet", Reason: v.What, Shape: v.Shape, Values: logValues(v.Values), Sent: sentValue(req.Body)}
 	s.through(p)
-	s.logRequest(p, &verdict, 0, fmt.Sprintf("forwarded with metadata.resourceVersion %s added as a precondition; the agent's own body had sha256 %s", p.sim.BeforeRV, p.agentBody))
+	s.logRequest(p, &verdict, 0, fmt.Sprintf("forwarded the body in verdict.sent (the agent's patch, decoded and encoded again, with metadata.resourceVersion %s added as a precondition; the agent's own body had sha256 %s)", p.sim.BeforeRV, p.agentBody))
 	// Once kube-belay decided to send it, the write is sent and its answer
 	// read and checked even if the agent goes away (review round 3: a
 	// disconnect hid a stored write from the count and the check).
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(p.r.Context()), 60*time.Second)
 	defer cancel()
+	na := &noAnswer{}
+	ctx = context.WithValue(ctx, noAnswerKey{}, na)
+	s.quietStart(p)
+	defer s.quietEnd(p)
 	out := p.r.Clone(ctx)
 	out.Body = nopBody(req.Body)
 	out.ContentLength = int64(len(req.Body))
@@ -307,7 +318,11 @@ func (s *Server) forwardQuiet(w http.ResponseWriter, p *request, v consequence.Q
 	}
 	mismatch := ""
 	defer func() {
-		s.quietDone(p, v, buf.code, mismatch, p.r.Context().Err() != nil)
+		code := buf.code
+		if na.err != nil {
+			code = -1 // no answer from the API server: kube-belay's own error
+		}
+		s.quietDone(p, v, code, mismatch, p.r.Context().Err() != nil)
 	}()
 	s.normal.ServeHTTP(buf, out)
 	if buf.code == 0 {
@@ -354,6 +369,12 @@ func (s *Server) quietDone(p *request, v consequence.QuietVerdict, code int, mis
 	s.logEvent(audit.Event{Event: "response", Req: p.id, Context: s.Up.Context, Method: req.Method, Path: req.Path, Target: req.Target(),
 		BodySHA256: req.BodySHA256, Status: code})
 	switch {
+	case code == -1:
+		msg := "no answer from the API server; the write may have been stored; look at the object"
+		s.printf("%s  !!!    %s %s %s passed quietly (%s), but %s", s.clock(), p.id, req.Action(), target, what, msg)
+		s.logEvent(audit.Event{Event: "quiet_unknown", Req: p.id, Context: s.Up.Context, Method: req.Method, Path: req.Path, Target: req.Target(),
+			BodySHA256: req.BodySHA256, Note: msg})
+		return
 	case code == 0:
 		s.printf("%s  write  QUIET  %s %s %s: %s; no answer reached the agent (it went away, or the API server did not answer); not counted, the log has it", s.clock(), p.id, req.Action(), target, what)
 		return
@@ -380,6 +401,18 @@ func (s *Server) quietDone(p *request, v consequence.QuietVerdict, code int, mis
 			s.clock(), p.id, req.Action(), target, consequence.SafeText(mismatch, 300))
 		s.logEvent(audit.Event{Event: "quiet_mismatch", Req: p.id, Context: s.Up.Context, Method: req.Method, Path: req.Path, Target: req.Target(),
 			BodySHA256: req.BodySHA256, Status: code, Note: mismatch})
+		// The API server did something on the real write the dry run did
+		// not show (a webhook that mutates only real writes): no dry run can
+		// be trusted for a quiet pass any more this session.
+		s.qs.mu.Lock()
+		on := s.qs.on
+		s.qs.on = false
+		s.qs.mu.Unlock()
+		if on {
+			off := "quiet mode is OFF for the rest of this session: the API server stored something its dry run did not show, so kube-belay no longer judges writes by their dry run without you. Every write asks you again."
+			s.printf("%s  !!!    %s", s.clock(), off)
+			s.logEvent(audit.Event{Event: "quiet_off", Context: s.Up.Context, Note: off})
+		}
 	}
 
 }
@@ -400,6 +433,16 @@ func logValues(vs []consequence.QuietValue) []consequence.QuietValue {
 		out[i] = v
 	}
 	return out
+}
+
+// sentValue is a forwarded body for the log: whole up to 64 KiB (a
+// Deployment or StatefulSet patch), else its sha256 and length.
+func sentValue(b []byte) string {
+	if len(b) <= 64<<10 {
+		return string(b)
+	}
+	h := sha256.Sum256(b)
+	return fmt.Sprintf("sha256:%s (%d bytes)", hex.EncodeToString(h[:]), len(b))
 }
 
 func logValue(s string) string {
@@ -490,3 +533,54 @@ func (s *Server) quietRefused(key string) bool {
 }
 
 func nopBody(b []byte) io.ReadCloser { return io.NopCloser(bytes.NewReader(b)) }
+
+// noAnswer marks a quiet forward that got no answer from the API server
+// (the reverse proxy's error handler wrote kube-belay's own 502).
+type noAnswer struct{ err error }
+
+type noAnswerKey struct{}
+
+// quietStart and quietEnd track quiet forwards in flight, for shutdown.
+func (s *Server) quietStart(p *request) {
+	s.qs.mu.Lock()
+	if s.qs.inflight == nil {
+		s.qs.inflight = map[string]string{}
+	}
+	s.qs.inflight[p.id] = p.req.Action() + " " + p.req.Target()
+	s.qs.mu.Unlock()
+}
+
+func (s *Server) quietEnd(p *request) {
+	s.qs.mu.Lock()
+	delete(s.qs.inflight, p.id)
+	s.qs.mu.Unlock()
+}
+
+// WaitQuiet waits up to d for quiet forwards still in flight (serve calls
+// it at shutdown), then prints and logs each one still unfinished: it was
+// sent, and kube-belay does not know whether it was stored. It returns
+// their number.
+func (s *Server) WaitQuiet(d time.Duration) int {
+	deadline := time.Now().Add(d)
+	for {
+		s.qs.mu.Lock()
+		n := len(s.qs.inflight)
+		left := map[string]string{}
+		for k, v := range s.qs.inflight {
+			left[k] = v
+		}
+		s.qs.mu.Unlock()
+		if n == 0 {
+			return 0
+		}
+		if time.Now().After(deadline) {
+			for id, what := range left {
+				msg := "kube-belay stopped while this quiet write was in flight; it may have been stored; look at the object"
+				s.printf("%s  !!!    %s %s: %s", s.clock(), id, consequence.SafeText(what, 150), msg)
+				s.logEvent(audit.Event{Event: "quiet_unknown", Req: id, Context: s.Up.Context, Target: what, Note: msg})
+			}
+			return n
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}

@@ -2,14 +2,15 @@
 
 **Quiet mode is experimental, and it is off unless you name a cluster for it.** On a development cluster that you
 name, it lets three narrow kinds of change through without a prompt; everything else is asked as with
-`--policy builtin`. It has been through three independent review rounds, and more are planned. Each round so far
+`--policy builtin`. It has been through four independent review rounds, and more are planned. Each round so far
 found a way to pass a write the person would not call harmless: round 1 a JSON patch that copied another registry's
 image into a Deployment after the dry run, and ConfigMap data that was a script a pod then ran; round 2 an
 "annotation" write that also re-sent `privileged: true` and so undid the person's hardening made a moment before,
 and annotation keys that tools act on (`janitor/ttl` makes kube-janitor delete the object); round 3 a race on the
 very field the quiet write sets (the person's newer image, stored in the milliseconds between kube-belay's dry run
 and its write, was overwritten by the older one). Each was closed by narrowing what passes, and since round 3 a
-quiet write carries a resourceVersion precondition (below). Use it where an unwanted change costs you little. It is
+quiet write carries a resourceVersion precondition (below). Round 4 found no silent harmful pass, and smaller faults
+in the counting and the doc. Use it where an unwanted change costs you little. It is
 on `main`, not in a release.
 
 ```bash
@@ -68,8 +69,13 @@ A write passes quietly only when all of these hold:
    round 3: the person's `nginx:1.27.2`, stored in the window, was replaced by the agent's `nginx:1.25.4`, and a
    scale to 0 was undone). Such a 409 reaches the agent as the API server's own conflict, and the serve line says
    `refused by the API server (changed in between), not counted`. This is the one place where kube-belay sends bytes
-   other than the agent's: the agent's body plus that one field. The log records both (the agent's body's sha256 is
-   in the note). A write that is asked instead is shown and, after your yes, sent exactly as the agent sent it,
+   other than the agent's: it decodes the agent's patch, adds that one field and encodes it again, so the bytes
+   differ from the agent's in more than the field (keys are sorted, `<`, `>` and `&` are written as `\u003c` and so
+   on; numbers stay as the agent wrote them). The values are the same, and those re-encoded bytes are what is
+   dry-run, judged and sent. A body that is not valid UTF-8 is asked instead of being re-encoded. The log keeps the
+   bytes that went out (`verdict.sent`, whole up to 64 KiB) next to the agent's body's sha256. Splicing the field into
+   the agent's own bytes would avoid the re-encoding, but it needs a JSON editor of its own that must agree with the
+   API server's parser; kube-belay does not do that. A write that is asked instead is shown and, after your yes, sent exactly as the agent sent it,
    with nothing added. A body that already carries a resourceVersion passes only if it is the one kube-belay read.
    The API server enforces a resourceVersion in a merge or strategic merge patch, on the object and on `/scale`
    (envtest `TestW3PreconditionIsEnforced`).
@@ -127,8 +133,9 @@ belay does not.
 **2. More replicas** on a Deployment: `spec.replicas` goes up, through the object or `/scale`. In one serve session,
 each Deployment may grow quietly to at most twice, and at most 10 more than, the lower of the replicas it had when
 the session first saw a scale of it and the replicas it has now; a change of its replicas that does not pass quietly
-(one you approved) starts the count again from what it then has (review round 2: after an approved 11 → 1, 1 → 20
-passed against 11). Asked: no HorizontalPodAutoscaler list read in full, or one that targets it; a Deployment at 0;
+(one you approved) can lower the count's start to what it then has, never raise it (review round 2: after an
+approved 11 → 1, 1 → 20 passed against 11; review round 4: approved scale-downs of one, each followed by a quiet
+×2, took a Deployment from 3 to 36). Asked: no HorizontalPodAutoscaler list read in full, or one that targets it; a Deployment at 0;
 strategy `Recreate`; pods that mount a PersistentVolumeClaim or an ephemeral volume; pods with a `priorityClassName`
 (more of them can preempt other pods), a `hostPort` or `hostNetwork` (port clashes); a `/scale` write whose
 Deployment kube-belay could not read. StatefulSets are asked.
@@ -140,7 +147,8 @@ they reset when serve restarts.
 **3. An image upgrade** of a container or init container of a Deployment: the same repository, written the same way,
 from a version to a higher version of the same form and the same major version. A version is at least two numbers
 (`1.25`, `v2.3.1`, `1.25.4-alpine`); the `v` prefix and everything after the numbers (`-alpine`) must be the same,
-the first number must be the same, and the numbers must be greater, compared one by one (`1.9` → `1.10` passes).
+the first number must be the same (under major version 0 the second too: semantic versioning promises nothing
+under 0.x, so `0.1` → `0.99` asks), and the numbers must be greater, compared one by one (`1.9` → `1.10` passes).
 A new major version (`postgres:15.4` → `16.0`), a downgrade, another build (`-debug`, `-windowsservercore-ltsc2022`),
 `node:20`, `alpine:3`, `stable-2`, anything with `latest`, digests and numbers of more than 9 digits are asked; so is
 any image change of a Deployment whose pods mount a PersistentVolumeClaim or an ephemeral volume claim, because a
@@ -184,11 +192,21 @@ passed quietly, but the API server STORED SOMETHING ELSE …`, logs a `quiet_mis
 **This is after the fact: the write has happened.** A writer who changes the object between kube-belay's read and
 its write no longer gets this far: the resourceVersion precondition (item 4) makes the API server refuse the quiet
 write. What the after-check is still for is the API server doing something on the real write that it did not do on
-the dry run (a webhook that mutates differently, or a defaulting change), and an answer it cannot read.
+the dry run (a webhook that mutates differently, or a defaulting change), and an answer it cannot read. The `!!!`
+line names each differing field with the dry run's and the stored value (quoted, cut), and **quiet mode then goes
+off for the rest of the session**: a dry run that is not what the API server stores cannot be the basis of a quiet
+pass (review round 4: a webhook that changed the image to another registry and added `privileged: true` on real
+writes only was caught by this line).
+
+**When the API server does not answer.** If the forwarded write gets no answer (the connection fails, kube-belay's
+own 502 after 60 s), the line is a `!!!` line: `no answer from the API server; the write may have been stored; look at
+the object`, logged as `quiet_unknown`. It is not reported as an answer of the API server's.
 
 **When the agent goes away.** Once kube-belay has decided to send a quiet write, it sends it and reads and checks
 the answer even if the agent's client has gone (review round 3: a disconnect in the right millisecond hid a stored
-write from the count and the check). The line then says `stored, the agent had gone away`.
+write from the count and the check). The line then says `stored, the agent had gone away`. When serve stops, it waits
+up to 10 s for quiet writes still in flight, and prints a `!!!` line (and logs `quiet_unknown`) for each still
+unanswered: it may have been stored.
 
 ## How it is tested
 
@@ -245,10 +263,28 @@ A third independent review (29.11.2026) proved two silent passes and three more 
 Also closed after it: a body that repeats a key, two containers of one name, version numbers too long to compare,
 and control characters in an annotation value (`kubectl describe` prints them raw) are asked.
 
+## Review round 4
+
+A fourth independent review (29.11.2026) proved no silent harmful pass and found these:
+
+| Finding | Fixed by |
+|---|---|
+| Approved scale-downs of one reset the bound: 3 → 6 quiet, 6 → 5 approved, 5 → 10 quiet … 36 with four approvals | an approved change can only lower the base |
+| A forward with no answer (kube-belay's own 502) was printed as "the API server answered HTTP 502, nothing counted", though the write was stored | a `!!!` line that says the write may have been stored |
+| The doc called the conditioned body "the agent's body plus one field"; it is a re-encoding | said as it is; the sent bytes are logged; invalid UTF-8 asks; numbers keep their digits |
+| An HorizontalPodAutoscaler created between the dry run and the write does not stop a quiet scale up (creating one does not change the Deployment's resourceVersion) | documented below |
+| A webhook that mutates only real writes (another registry, `privileged: true`) was caught by the after-check, and quiet mode went on | the `!!!` line shows the stored values, and quiet mode goes off |
+| A quiet write in flight at shutdown left no result | serve waits for it, and says what is unknown |
+| `0.1` → `0.99` passed as a minor upgrade | under major 0 the minor must stay |
+
 ## What quiet mode does not promise
 
 - It is a closed list of changes kube-belay believes are harmless on a development cluster. "Harmless" depends on
   your applications and controllers, which kube-belay does not see. Every "what is not promised" above stands.
+- A HorizontalPodAutoscaler created after kube-belay listed the autoscalers, and before the quiet scale up is
+  stored, does not stop it: creating an autoscaler does not change the Deployment's resourceVersion, so the
+  precondition does not see it. The autoscaler then sets the replicas back to its own count at its next sync, usually
+  within seconds.
 - A Deployment owned by an operator or a Helm release is changed quietly like any other, and its owner's next sync
   or `helm upgrade` puts its own values back; the quiet change does not last, and a change that does not last can
   still have done something while it lasted.
