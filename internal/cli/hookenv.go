@@ -40,7 +40,7 @@ var pluginAllow = []string{
 // points inside the agent's folders, the hook does not preview.
 var pathVars = []string{"KUBECONFIG", "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE", "AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_CA_BUNDLE",
 	"CLOUDSDK_CONFIG", "CLOUDSDK_PYTHON", "GOOGLE_APPLICATION_CREDENTIALS", "AZURE_CONFIG_DIR", "AZURE_FEDERATED_TOKEN_FILE",
-	"KUBELOGIN_CACHE_DIR", "SSL_CERT_FILE", "SSL_CERT_DIR", "TMPDIR", "HOME"}
+	"KUBELOGIN_CACHE_DIR", "SSL_CERT_FILE", "SSL_CERT_DIR", "TMPDIR", "HOME", "KUBECACHEDIR"}
 
 // injectionVars make the hook's own process untrustworthy: they are read
 // by the system loader before kube-belay's first instruction, so the hook
@@ -50,7 +50,7 @@ var injectionVars = []string{"DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH", "DYLD
 // differVars make the real command differ from what the preview runs (the
 // preview drops them): the hook does not preview while they are set.
 // KUBECTL_KUBERC=false is fine (kuberc is off in both).
-var differVars = []string{"HELM_NAMESPACE", "HELM_KUBE*", "HELM_DRIVER*", "HELM_POST_RENDERER*", "KUBECTL_*", "KUBERC"}
+var differVars = []string{"HELM_NAMESPACE", "HELM_KUBE*", "HELM_DRIVER*", "HELM_POST_RENDERER*", "HELM_MAX_HISTORY", "KUBECTL_*", "KUBERC"}
 
 func matchVar(name string, list []string) bool {
 	for _, p := range list {
@@ -79,6 +79,9 @@ func allowEnv(environ []string, lists ...[]string) []string {
 // hookEnvRefusal says why the hook does not preview with this
 // environment, or "".
 func hookEnvRefusal(cwd string) string {
+	if err := agentFoldersErr(cwd); err != nil {
+		return err.Error()
+	}
 	for _, v := range injectionVars {
 		if os.Getenv(v) != "" {
 			return "Claude Code's environment sets " + v + ", so nothing kube-belay runs can be trusted here (the library is already loaded into kube-belay itself; it cannot undo that)"
@@ -106,7 +109,29 @@ func hookEnvRefusal(cwd string) string {
 		for _, p := range filepath.SplitList(os.Getenv(v)) {
 			for _, a := range agentFolders(cwd) {
 				if p != "" && insideDir(p, a) {
-					return fmt.Sprintf("%s points inside the folder the agent works in or the project (%s)", v, quoted(p, 120))
+					return fmt.Sprintf("%s points inside a folder the agent can write (%s)", v, quoted(p, 120))
+				}
+			}
+		}
+	}
+	// kubectl's discovery cache (review round 6, R6-1): the real kubectl
+	// maps the command's words (cm, deploy, a CRD's short name) to resources
+	// through it, the preview's kubectl through a fresh one. A cache the
+	// agent can write can make `kubectl delete cm x` delete a Namespace
+	// while the preview showed a ConfigMap. Such a cache refuses the
+	// preview. An honest cache that is older than the cluster's resources
+	// (kubectl keeps it up to 6 hours) can still map a name that changed
+	// since then differently: the doc says so.
+	if why := cacheRefusal(cwd); why != "" {
+		return why
+	}
+	// kube-belay itself, which the hook runs as the token helper and the
+	// plugin supervisor.
+	if self, err := selfExecutable(); err == nil {
+		if real, err := filepath.EvalSymlinks(self); err == nil {
+			for _, a := range agentFolders(cwd) {
+				if insideDir(self, a) || insideDir(real, a) {
+					return "kube-belay itself (" + quoted(real, 120) + ") is inside a folder the agent can write"
 				}
 			}
 		}
@@ -114,11 +139,39 @@ func hookEnvRefusal(cwd string) string {
 	tmp := os.TempDir()
 	for _, a := range agentFolders(cwd) {
 		if insideDir(tmp, a) {
-			return "the temporary folder (" + quoted(tmp, 120) + ") is inside the folder the agent works in or the project"
+			return "the temporary folder (" + quoted(tmp, 120) + ") is inside a folder the agent can write"
 		}
 	}
 	if why := privateFolder(tmp); why != "" {
 		return "the temporary folder (" + quoted(tmp, 120) + ") " + why
+	}
+	return ""
+}
+
+// kubeCacheDir is the cache folder the real kubectl uses.
+func kubeCacheDir() string {
+	if d := os.Getenv("KUBECACHEDIR"); d != "" {
+		return d
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".kube", "cache")
+}
+
+// cacheRefusal says why kubectl's cache makes the preview untrue, or "".
+func cacheRefusal(cwd string) string {
+	dir := kubeCacheDir()
+	for _, a := range agentFolders(cwd) {
+		if insideDir(dir, a) {
+			return "kubectl's cache (" + quoted(dir, 120) + ") is in a folder the agent can write: it decides which resource the command's words name for the real kubectl, and the preview cannot use it"
+		}
+	}
+	for _, d := range []string{dir, filepath.Dir(dir)} {
+		if _, err := os.Stat(d); err != nil {
+			continue
+		}
+		if why := privateFolder(d); why != "" {
+			return "kubectl's cache folder " + quoted(d, 120) + " " + why
+		}
 	}
 	return ""
 }

@@ -61,6 +61,11 @@ func sameDir(a, b string) bool {
 // The command's folder is always one of them, whatever CLAUDE_PROJECT_DIR
 // says; when CLAUDE_PROJECT_DIR is set, it is one too, also when it does not
 // exist or does not contain the command's folder (review round 5, R5-3).
+//
+// Since review round 6 they are also every folder Claude Code's settings
+// let the agent write (settingsDirs: allowWrite, additionalDirectories,
+// the sandbox's temporary folder). When the settings cannot be read the
+// hook does not preview (agentFoldersErr).
 func agentFolders(cwd string) []string {
 	var out []string
 	for _, d := range []string{cwd, os.Getenv("CLAUDE_PROJECT_DIR")} {
@@ -68,7 +73,16 @@ func agentFolders(cwd string) []string {
 			out = append(out, d)
 		}
 	}
+	if dirs, err := settingsDirs(cwd); err == nil {
+		out = append(out, dirs...)
+	}
 	return out
+}
+
+// agentFoldersErr is why the agent's folders cannot be known, or nil.
+func agentFoldersErr(cwd string) error {
+	_, err := settingsDirs(cwd)
+	return err
 }
 
 // shimFolders are where version managers put their shims: a shim named
@@ -99,7 +113,7 @@ func checkProgram(what, found, real, cwd string, allowScript bool) string {
 	for _, dir := range agentFolders(cwd) {
 		for _, p := range []string{found, filepath.Dir(found), real} {
 			if insideDir(p, dir) {
-				return fmt.Sprintf("%s (%s) is inside the folder the agent works in or the project, which the agent can write", what, quoted(p, 120))
+				return fmt.Sprintf("%s (%s) is inside a folder the agent can write (the one it works in, the project, or one Claude Code's settings let it write)", what, quoted(p, 120))
 			}
 		}
 	}
@@ -210,14 +224,14 @@ func hookCredentials(cwd string) func(cfg *clientcmdapi.Config, name string) err
 			for _, p := range filepath.SplitList(os.Getenv(v)) {
 				for _, a := range agentFolders(cwd) {
 					if p != "" && insideDir(p, a) {
-						return fmt.Errorf("%w: %s points inside the folder the agent works in or the project (%s)", errCredentials, v, quoted(p, 120))
+						return fmt.Errorf("%w: %s points inside a folder the agent can write (%s)", errCredentials, v, quoted(p, 120))
 					}
 				}
 			}
 		}
 		ctx := cfg.Contexts[name]
 		if ctx == nil {
-			return fmt.Errorf("%w: context %q is not in the kubeconfig", errCredentials, name)
+			return fmt.Errorf("%w: context %s is not in the kubeconfig", errCredentials, quoted(name, 60))
 		}
 		ai := cfg.AuthInfos[ctx.AuthInfo]
 		if ai == nil || ai.Exec == nil {
@@ -228,7 +242,7 @@ func hookCredentials(cwd string) func(cfg *clientcmdapi.Config, name string) err
 		}
 		found, real, err := lookProgram(ai.Exec.Command, os.Getenv("PATH"))
 		if err != nil {
-			return fmt.Errorf("%w: your kubeconfig's credential plugin %s cannot be found as an absolute path (%v)", errCredentials, quoted(ai.Exec.Command, 60), err)
+			return fmt.Errorf("%w: your kubeconfig's credential plugin %s cannot be found as an absolute path (%s)", errCredentials, quoted(ai.Exec.Command, 60), quoted(err.Error(), 120))
 		}
 		if why := checkProgram("your kubeconfig's credential plugin "+quoted(ai.Exec.Command, 60), found, real, cwd, true); why != "" {
 			return fmt.Errorf("%w: %s", errCredentials, why)
@@ -266,7 +280,7 @@ func hookKubeconfig(cwd string) (string, string, string) {
 		}
 		for _, a := range agentFolders(cwd) {
 			if insideDir(f, a) {
-				return "", "", "your kubeconfig (" + quoted(f, 120) + ") is inside the folder the agent works in or the project, which the agent can write"
+				return "", "", "your kubeconfig (" + quoted(f, 120) + ") is inside a folder the agent can write (the one it works in, the project, or one Claude Code's settings let it write)"
 			}
 		}
 	}

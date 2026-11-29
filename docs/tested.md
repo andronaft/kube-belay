@@ -303,6 +303,8 @@ real kubectl v1.34.1, Helm 4.3.1 on this machine). Not run inside a real Claude 
 | W3-32 | R5-2: the client's kubeconfig holds no token; `kube-belay hook token --fd 3` reads it twice (as Helm does); an agent that reads the kubeconfig during a preview gets "holds no token" and nothing from the cluster; `delete --wait=true` is replaced | `cli` `TestHookTokenNotOnDisk`, `TestHookDeleteWaitReplaced`; envtest `TestW3Review5NoTokenOnDisk` | unit, envtest |
 | W3-33 | R5-3: `DYLD_INSERT_LIBRARIES`, `LD_PRELOAD`, `HELM_NAMESPACE`, `HELM_KUBECONTEXT`, `KUBECTL_*`, `KUBERC`, `SSL_CERT_FILE`/`AWS_CA_BUNDLE` inside the folder, `TMPDIR` inside it, a relative `KUBECONFIG` entry, a `CLAUDE_PROJECT_DIR` elsewhere: refused; your `#!/bin/bash` plugin on a real API server runs without `BASH_ENV`/`PYTHONSTARTUP`, with `AWS_REGION`, its kubeconfig `env` and `KUBERNETES_EXEC_INFO` | `cli` `TestHookEnvironment`, `TestHookExecPluginSupervisor`; envtest `TestW3Review5PluginEnvironment` | unit, envtest |
 | W3-34 | R5-4/R5-5: the plugin supervisor kills the plugin when its parent goes; a SIGTERM reads "stopped (a signal)"; agent words in refusals are quoted and defused | `cli` `TestHookExecPluginSupervisor`, `TestHookSignalCleansUp`, `TestHookRefusalsQuoteAgentWords` | unit |
+| W3-35 | review round 6, R6-1/R6-2: folders Claude Code's settings let the agent write (user, project, local, managed `allowWrite` and `additionalDirectories`, path prefixes as the settings reference says) count as the agent's: a kubeconfig, a credential plugin, kubectl's cache, a CA file or the kube-belay binary there, settings that cannot be parsed, a cache others can write: refused. On a real API server with `allowWrite: ["~/.kube"]`: a poisoned discovery cache (`cm` → namespaces; the real kubectl would delete the Namespace) refuses the preview; the agent's `~/.kube/helper` named in `~/.kube/config` does not run; with a cache the agent cannot write the ConfigMap delete is previewed | `cli` `TestHookAgentFoldersFromSettings`, `TestSandboxPath`; envtest `TestW3Review6PoisonedCache`, `TestW3Review6PluginInKubeDir` | unit, envtest |
+| W3-36 | R6-3: the token travels through a pipe; the preview folder stays empty while it is written and over 50 tokens a polling reader sees none; over 50 real previews a loop listing every preview folder sees only the kubeconfig (no token) and the preview's own folders. R6-4: a refusal is one line whatever newline the kubeconfig puts in a plugin's name or a namespace | `cli` `TestHookTokenFileHasNoName`, `TestHookRefusalsAreOneLine`; envtest `TestW3Review6TokenNeverInAFile` | unit, envtest |
 
 **Review round 1** (an independent reviewer with probes on envtest, 29.11.2026) proved seven holes, all fixed
 (W3-10 to W3-15; the list is in [claude-code-hook.md](claude-code-hook.md#review-round-1-what-it-found-and-what-changed)).
@@ -326,6 +328,12 @@ joined stream instead of kubectl's per-file reading (N2), containment by text (N
 disk during a preview (R5-2), Claude Code's whole environment passed to the plugin, the probe and the client (R5-3),
 a plugin that outlived the hook (R5-4), unquoted agent words in refusals (R5-5); all fixed (W3-31 to W3-34;
 [claude-code-hook.md](claude-code-hook.md#review-round-5-the-copy-the-token-the-environment)).
+
+**Review round 6** (29.11.2026) proved three more: kubectl's discovery cache and a credential plugin in folders
+Claude Code's settings let the agent write (R6-1, R6-2), the token file readable for a moment (R6-3); and an
+unquoted error text (R6-4); all fixed (W3-35, W3-36;
+[claude-code-hook.md](claude-code-hook.md#review-round-6-what-the-agent-can-write)). The reviewer's table of
+previewed versus real writes, by command, is in the same section.
 
 Not proven: the text inside Claude Code's real permission prompt; a Helm install or upgrade through the hook (it does
 not run them); what an "ask" does under `bypassPermissions`; Windows; kubectl and Helm versions other than 1.34 and 4.3.

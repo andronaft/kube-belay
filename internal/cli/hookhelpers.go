@@ -49,14 +49,40 @@ func hookToken(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "kube-belay hook token: no file descriptor", fd)
 		return 1
 	}
-	st, err := f.Stat()
-	if err != nil || st.Size() <= 0 || st.Size() > 4096 {
+	// It must be the pipe the preview gave: anything else on that number
+	// (a kubeconfig copied out of the preview and used by another process)
+	// is not a token, and reading it could block.
+	if st, err := f.Stat(); err != nil || st.Mode()&os.ModeNamedPipe == 0 {
 		fmt.Fprintln(stderr, "kube-belay hook token: the descriptor holds no token")
 		return 1
 	}
-	b := make([]byte, st.Size())
-	if _, err := f.ReadAt(b, 0); err != nil {
-		fmt.Fprintln(stderr, "kube-belay hook token:", err)
+	// One line, read a byte at a time so that the next ask finds its own,
+	// for at most 5 s.
+	line := make(chan []byte, 1)
+	go func() {
+		var b []byte
+		one := make([]byte, 1)
+		for len(b) < 4096 {
+			n, err := f.Read(one)
+			if n == 1 {
+				if one[0] == '\n' {
+					break
+				}
+				b = append(b, one[0])
+			}
+			if err != nil {
+				break
+			}
+		}
+		line <- b
+	}()
+	var b []byte
+	select {
+	case b = <-line:
+	case <-time.After(5 * time.Second):
+	}
+	if len(b) == 0 {
+		fmt.Fprintln(stderr, "kube-belay hook token: the descriptor holds no token")
 		return 1
 	}
 	out, _ := json.Marshal(map[string]any{
@@ -89,11 +115,11 @@ func hookExecPlugin(args []string, stdout, stderr io.Writer) int {
 	cmd.Env = append(append(allowEnv(os.Environ(), childBase, pluginAllow), "PATH="+path), extra...)
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	setProcessGroup(cmd)
+	parent := os.Getppid() // before the start: the parent may already be going
 	if err := cmd.Start(); err != nil {
 		fmt.Fprintln(stderr, "kube-belay hook exec-plugin:", err)
 		return 1
 	}
-	parent := os.Getppid()
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
 	done := make(chan error, 1)
@@ -128,26 +154,42 @@ func hookExecPlugin(args []string, stdout, stderr io.Writer) int {
 	}
 }
 
-// hookTokenFile writes token into a new file in dir, opens it for reading
-// and removes it: the open descriptor is the only way to it.
+// tokenReads is how many times the client may ask for the token: kubectl
+// asks once per process, Helm reads its kubeconfig twice, a refresh after a
+// 401 asks again. Each ask takes one line; when they are used up the
+// client's request fails, which the preview reports.
+const tokenReads = 16
+
+// hookTokenFile returns the read end of a pipe that holds the token,
+// tokenReads times, one line each (review round 6, R6-3). There is no file
+// at all: a file, even one created with O_EXCL and removed at once, has a
+// name for a moment, and a same-user loop that opened it in that moment
+// read the token once it was written (round 6: 23 of 30 previews before,
+// and once in 50 tries with create-remove-write). `kube-belay hook token`
+// reads one line from the descriptor.
 func hookTokenFile(dir, token string) (*os.File, error) {
-	f, err := os.CreateTemp(dir, ".t-")
+	r, w, err := os.Pipe()
 	if err != nil {
 		return nil, err
 	}
-	name := f.Name()
-	defer os.Remove(name)
-	if _, err := f.WriteString(token); err != nil {
-		f.Close()
-		return nil, err
+	if tokenFileHook != nil {
+		tokenFileHook(dir)
 	}
-	f.Close()
-	r, err := os.Open(name)
-	if err != nil {
-		return nil, err
+	line := strings.TrimSpace(token) + "\n"
+	for i := 0; i < tokenReads; i++ {
+		if _, err := w.WriteString(line); err != nil {
+			r.Close()
+			w.Close()
+			return nil, err
+		}
 	}
+	w.Close()
 	return r, nil
 }
+
+// tokenFileHook runs before the token is written (tests look at the
+// folder then).
+var tokenFileHook func(dir string)
 
 // writeHookKubeconfig writes the client's kubeconfig for a hook preview:
 // the proxy, its CA, and kube-belay as the credential plugin (no token).

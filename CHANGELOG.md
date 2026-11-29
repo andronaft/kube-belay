@@ -32,7 +32,10 @@ differ only by letter case; the session token is not on disk (the client gets it
 inherited descriptor); the client, the version probe and your credential plugin get an allowlisted environment, and
 the hook refuses when Claude Code's environment injects a library or sets something the real command would use and
 the preview would not; your plugin runs under a supervisor that kills it with the hook; agent words in refusals are
-quoted. Meant as an opt-in addition.
+quoted. Review round 6 found three more, fixed: the folders Claude Code's settings let the agent write
+(`allowWrite`, `additionalDirectories`) now count as the agent's, so a kubeconfig, credential plugin, kubectl's
+discovery cache or kube-belay there refuses the preview; the token travels through a pipe, never a file. Meant as an
+opt-in addition.
   [docs/claude-code-hook.md](docs/claude-code-hook.md).
 - **`preview` checks that the subcommand it previews is the one that runs** (review of the hook, round 1, F1,
   critical; `preview` had the hole since wave 2): an unknown flag in front of the subcommand moved it, and

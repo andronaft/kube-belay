@@ -173,7 +173,13 @@ type hookDecision struct {
 	ran              bool // a preview was run (tests)
 }
 
-func ask(reason string) hookDecision { return hookDecision{decision: "ask", reason: reason} }
+// ask is a one-line answer: whatever text went into it, a control
+// character or a line break in it is shown as an escape (review round 6,
+// R6-4: the text of an error with the agent's newline in it reached the
+// reason raw). The multi-line preview report is built by previewDecision.
+func ask(reason string) hookDecision {
+	return hookDecision{decision: "ask", reason: textsafe.Visible(reason)}
+}
 
 const hookSilent = ""
 
@@ -425,7 +431,7 @@ func plainCommand(cmd string) ([]string, string) {
 		}
 	}
 	if argv[0] != "kubectl" && argv[0] != "helm" {
-		return nil, fmt.Sprintf("it does not start with the word kubectl or helm (it starts with %q; a path, a wrapper such as sudo, env, xargs or command, a variable assignment, an alias or a kubectl-… program is not looked through)", quoted(argv[0], 40))
+		return nil, fmt.Sprintf("it does not start with the word kubectl or helm (it starts with %s; a path, a wrapper such as sudo, env, xargs or command, a variable assignment, an alias or a kubectl-… program is not looked through)", quoted(argv[0], 40))
 	}
 	return argv, ""
 }
@@ -1089,7 +1095,7 @@ func previewDecision(out []byte, serr string, code int, who, namespace string) h
 		b.WriteString("\nThe client was stopped before it finished; writes after that are not shown.")
 	}
 	b.WriteString("\nNot seen: what controllers, webhooks and Helm hooks do afterwards. Text in “ ” is quoted from the cluster, the command or this machine. The command that runs after your yes is not checked against this preview. Full report: kube-belay preview -- " + rep.Client + " ….")
-	return ask(b.String())
+	return hookDecision{decision: "ask", reason: b.String()}
 }
 
 func sevMark(s consequence.Severity) string {

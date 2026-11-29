@@ -4,13 +4,14 @@
 kube-belay hook claude-code --print-settings     # prints the settings block; writes nothing
 ```
 
-`kube-belay hook claude-code` is a PreToolUse hook for Claude Code's Bash tool. It has been through five review
+`kube-belay hook claude-code` is a PreToolUse hook for Claude Code's Bash tool. It has been through six review
 rounds: the first found seven holes ([below](#review-round-1-what-it-found-and-what-changed)), the second three more,
 fixed by narrowing what the hook previews ([below](#review-round-2-narrower-not-patched)), the third six more about
 files, the client binary and quoting ([below](#review-round-3-files-the-binary-quoting)), the fourth eight more about
 your credential plugin, how files are read and how paths are compared
 ([below](#review-round-4-your-credentials-per-file-streams-identity)), the fifth five more about the copy, the
-session token, the environment and the plugin's lifetime ([below](#review-round-5-the-copy-the-token-the-environment));
+session token, the environment and the plugin's lifetime ([below](#review-round-5-the-copy-the-token-the-environment)),
+the sixth three more about what the agent can write and the token ([below](#review-round-6-what-the-agent-can-write));
 all are fixed. **It assumes that the agent cannot write Claude Code's own environment and settings**
 ([below](#what-the-hook-assumes)). **Everything the hook runs
 before your yes is listed in [one place](#what-runs-before-your-yes).** It is meant
@@ -523,8 +524,7 @@ The complete list, for a command the hook accepts (a kubectl write, `helm uninst
    runs the admission chain: webhooks that support dry runs receive the object.
 4. **The client** (the same resolved binary), in the command's folder, with the allowlisted environment, a
    kubeconfig of kube-belay's that holds **no token** (its credential plugin is `kube-belay hook token --fd 3`, which
-   reads the preview's session token from a file descriptor the client inherited: the file was removed before the
-   client started), the system PATH, its cache and (for Helm) its homes in the preview's own folder, reading the
+   reads the preview's session token from a pipe the client inherited: no file ever holds it), the system PATH, its cache and (for Helm) its homes in the preview's own folder, reading the
    copies of the `-f` files, for at most the hook's budget less 7 s; it and everything it starts are killed when the
    preview stops it.
 
@@ -559,7 +559,14 @@ run.
 
 ## What the hook assumes
 
-**The agent must not be able to write Claude Code's own environment and settings.** The hook runs in Claude Code's
+**The agent must not be able to write Claude Code's own environment and settings, nor these:** `~/.kube` (your
+kubeconfig, kubectl's cache, `kuberc`), the folder of your kubeconfig's credential plugin, kubectl and helm and the
+folders they are in, and the kube-belay binary. Since round 6 the hook reads what Claude Code lets the agent write
+(below) and refuses when any of these is in it; a way to write that the settings do not show (a `--add-dir` for
+one session, a file shared with another tool) it cannot see. With the sandbox on, put them in
+`sandbox.filesystem.denyWrite`, and put your credentials (`~/.kube/config`, `~/.aws`, `~/.config/gcloud`,
+`~/.azure`) in `denyRead`: the sandboxing page says the default lets sandboxed commands read "most of the machine,
+including credential files such as `~/.ssh` and `~/.aws/credentials`". The hook runs in Claude Code's
 environment, reads your kubeconfig and the PATH from it, and is installed by your `settings.json`. An agent that can
 change those (a project's `.claude/settings.json` with an `env` block, a shell profile Claude Code is started from,
 the kube-belay binary) can change what the hook runs, and no check inside the hook can tell. The hook refuses what
@@ -567,6 +574,11 @@ it can see (an injection variable, a path variable or the temporary folder insid
 that makes the real command differ), but it cannot undo, for one, a library already loaded into it. A sandbox that
 keeps the agent from writing those files, and from reading other processes' memory and descriptors, gives the
 hook the ground it stands on; a sandbox does not make the hook's own process any safer than Claude Code's.
+
+**The Bash tool's shell can run another kubectl than the one previewed.** The hook finds kubectl on Claude Code's
+PATH. The Bash tool's shell may have another: a `CLAUDE_ENV_FILE` script, a virtualenv's `activate`, a shell
+profile can put a folder in front, or define an alias or function. The first line of the reason names the client
+the preview ran; if it is not the one your shell runs, the preview is not about the command that will run.
 
 ## Review round 5: the copy, the token, the environment
 
@@ -610,9 +622,9 @@ Claude Code's environment (it runs no script).
 
 **What is left on localhost.** The proxy accepts any connection to 127.0.0.1 that carries the session token; it
 does not check which process connects (there is no cheap and portable way to tell on localhost). The token now
-exists only in kube-belay's memory, in the removed file the client's descriptor points to, and in the client's
-memory. A process running as you that can read another process's descriptors or memory can still get it: on Linux,
-`/proc/<pid>/fd/3` of the client is readable by the same user unless a sandbox hides other processes; on macOS
+exists only in kube-belay's memory, in a pipe the client inherited (16 copies, one line per ask), and in the
+client's and the token helper's memory; no file holds it, not even for a moment (round 6). A process running as you that can read another process's descriptors or memory can still get it: on Linux,
+`/proc/<pid>/fd/3` of the client (the pipe) can be opened by the same user unless a sandbox hides other processes; on macOS
 another process cannot read it without debugging rights. With the token, such a process could read the cluster with
 your identity (Secret values removed by the proxy) and send dry runs, for as long as one preview lasts (at most the
 hook's budget). A sandbox that hides other processes closes this.
@@ -620,3 +632,53 @@ hook's budget). A sandbox that hides other processes closes this.
 **The file you agreed to can change after the prompt.** The copy is the files at preview time. The agent can change
 a file between the prompt and your yes, and the real command reads the file as it is then: "the same writes as the
 real command" holds at preview time only. Only `serve` in front of the real command closes that.
+
+## Review round 6: what the agent can write
+
+A sixth review (29.11.2026) proved three holes; verdict "fix these first, then merge as opt-in".
+
+| # | What the reviewer showed | Fixed by |
+|---|---|---|
+| R6-1 high | with `~/.kube/cache` writable by the agent (the sandbox page's own `allowWrite` example is `~/.kube`), the cached `serverresources.json` remapped `cm` to namespaces: the real `kubectl delete cm r6-victim` deletes Namespace `r6-victim`, the hook showed a ConfigMap delete with no finding (the preview's kubectl had a fresh cache) | the hook refuses when kubectl's cache (`KUBECACHEDIR` or `~/.kube/cache`) is in a folder the agent can write, or it or its parent can be written by group or others (`TestHookAgentFoldersFromSettings`; envtest `TestW3Review6PoisonedCache`: refused with the poisoned cache, a ConfigMap delete previewed with a cache the agent cannot write) |
+| R6-2 high | in the same setup a program the agent wrote at `~/.kube/helper`, named as `exec.command` in the kubeconfig it could also write, ran before consent: only the command's folder and `CLAUDE_PROJECT_DIR` counted as the agent's | "agent folders" are now also every folder Claude Code's settings let the agent write (below); a kubeconfig, credential plugin, kubectl, helm, kubectl's cache or the kube-belay binary in one refuses the preview; settings that cannot be read or parsed refuse it, saying so (envtest `TestW3Review6PluginInKubeDir`) |
+| R6-3 high | the token file was created, written, closed, reopened and only then removed: a same-user loop read it in 23 of 30 previews and read the cluster through the dry-run proxy with your identity. Unlinking right after an `O_EXCL` create was not enough either: a loop that opened the name in that moment read the token once it was written (once in 50 in a unit test) | no file at all: the token travels through a pipe, 16 copies, one line per ask (`TestHookTokenFileHasNoName`; envtest `TestW3Review6TokenNeverInAFile`: over 50 previews a loop listing every preview folder saw nothing but the kubeconfig, without a token, and the preview's own folders) |
+| R6-4 low | the raw `lstat` error with the plugin's command text, a newline in it, reached the reason unquoted | every error text quoted and defused; a one-line refusal shows any line break or control character as an escape (`TestHookRefusalsAreOneLine`) |
+
+**What counts as a folder the agent can write.** The command's folder, `CLAUDE_PROJECT_DIR`, the sandbox's per-user
+temporary folder (`/tmp/claude-<uid>`, and under `$CLAUDE_CODE_TMPDIR` when set), and every
+`sandbox.filesystem.allowWrite` and `permissions.additionalDirectories` entry of `~/.claude/settings.json` (or
+`$CLAUDE_CONFIG_DIR/settings.json`), the project's `.claude/settings.json` and `.claude/settings.local.json` (in
+`CLAUDE_PROJECT_DIR`, the command's folder and the git root above them), and the managed settings file
+(`/Library/Application Support/ClaudeCode/managed-settings.json`, `/etc/claude-code/managed-settings.json`: these two
+paths are from memory; the pages checked do not list them). The sandboxing page (checked 2026-11-29) says sandboxed
+commands can write "the working directory, a per-user temp directory, and directories you've added", and "When the
+same filesystem array appears in several scopes, Claude Code merges the arrays". Paths resolve as the settings
+reference's "Sandbox path prefixes" table says: `/` (or `//`) absolute, `~/` the home folder, "`./` or no prefix:
+Relative to the project root for project settings, or to `~/.claude` for user settings"; a trailing slash or `/**`
+is the folder itself, and any other wildcard makes the entry the folder before it (which covers at least as much).
+A relative `additionalDirectories` entry is resolved against both the settings file's base and the command's
+folder. Not seen: `--add-dir` and `/add-dir` for one session, server-managed settings, `--settings` on the command
+line.
+
+**What an honest cache still changes.** With a cache the agent cannot write, the preview's kubectl starts from an
+empty cache and asks the API server; the real kubectl uses its cache for up to 6 hours. If the cluster's resources
+changed in that time (a CRD added or removed, a short name taken), the same words can name another resource in the
+real run. Seeding the preview's cache from yours was not done: the cache is keyed by the server's address and the
+preview's kubectl talks to the proxy, and a copy that is exact for every cache format kubectl has used was not worth
+the risk of a copy that is subtly not.
+
+**Previewed versus real, by command.** The reviewer ran each command once through the hook and once for real
+through a recording proxy, and compared the writes (round 6, envtest, kubectl 1.34.1, Helm 4.3.1). The same writes,
+in order: `delete` (by name, `--all`, `-l`, `--now`, `--grace-period=0 --force`, `--wait=true --timeout`, `-f`),
+`apply -f`, `apply --prune -l`, `create -f --save-config`, `replace -f`, `rollout restart|pause|undo`, `scale` (both
+`--current-replicas` cases), `label` and `annotate` (including `--all`), `expose`, `autoscale`, `run`, `create
+configmap|secret generic`, `set image|env|resources|serviceaccount`, `cordon`, `taint`, `drain`, `certificate
+approve`, `patch -p {}`, `helm uninstall`, `helm rollback`, `delete namespace`. **Different:**
+- `kubectl replace --force -f`: the preview shows the delete; the create after it is not shown (it is refused in the
+  dry run, since nothing was deleted).
+- `kubectl apply --server-side -f`: the preview shows the apply patches; the real command sends more patches after
+  them (field ownership), which the preview does not show.
+- `helm uninstall --keep-history`: the release record update that keeps the history is not shown.
+
+`kubectl patch -p '{…}'` with a real patch is never previewed: its braces and quotes are refused before anything is
+looked at ("did not look").
