@@ -264,6 +264,9 @@ func (c *Calculator) ForService(ctx context.Context, before, after map[string]an
 // SetBudget changes the time budget of each phase (safe while requests run).
 func (c *Calculator) SetBudget(d time.Duration) { c.budgetNS.Store(int64(d)) }
 
+// BudgetFor is the time budget of one read phase.
+func (c *Calculator) BudgetFor() time.Duration { return c.budget() }
+
 func (c *Calculator) budget() time.Duration {
 	if d := time.Duration(c.budgetNS.Load()); d > 0 {
 		return d

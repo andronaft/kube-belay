@@ -96,7 +96,7 @@ var Rules = []RuleInfo{
 	{"KB141", "privileged-pod", High, "A Pod, or the pod template of a workload, reaches past its container: privileged, hostPID, hostNetwork or hostIPC, a hostPath volume, or a dangerous added capability (SYS_ADMIN, NET_ADMIN, SYS_PTRACE, ALL …). On an update it fires when such a template changes."},
 	{"KB133", "secret-change", Warn, "A Secret is created, changed or deleted; keys are named, values are never shown."},
 	{"KB135", "secret-erase", High, "A write to a Secret empties, shortens or removes a stored value, or empties or removes an annotation (lengths named, values never shown). The values in a Secret list kube-belay passed to the agent were emptied, so writing such a Secret back erases the real ones."},
-	{"KB154", "helm-record", High, "A Helm release record (a Secret of type helm.sh/release.v1) is written with content its stored revision does not have, or one kube-belay cannot read: the record tells Helm, the person's own Helm included, which objects the release manages (upgrade deletes the ones the new chart lacks, rollback re-applies them, uninstall deletes them) and which hooks to run. The finding lists the objects (kind, namespace, name) and hooks (event, kind, name). A rewrite that changes only the status (pending to deployed, superseded, uninstalling) has none."},
+	{"KB154", "helm-record", High, "A Helm release record (a Secret of type helm.sh/release.v1) is written with content its stored revision does not have, or one kube-belay cannot read: the record tells Helm, the person's own Helm included, which objects the release manages (upgrade deletes the ones the new chart lacks, rollback re-applies them, uninstall deletes them) and which hooks to run. The finding lists the objects (kind, namespace, name) and hooks (event, kind, name). A new revision is compared with the stored revision before it: the same objects and identical hooks are info, objects no longer listed a warning; an added object, an added or changed hook, a pod spec that newly reaches its node or a changed RBAC object is high. A rewrite that changes only the status (pending to deployed, superseded, uninstalling) has none."},
 	{"KB155", "unknown-kind-delete", High, "A custom resource (any API group Kubernetes does not serve itself) is deleted: kube-belay does not know what its controller does then, and it may delete things outside the cluster."},
 	{"KB151", "server-rejected", Info, "The API server refuses the write in a dry run; the real write would fail the same way, so nothing is sent."},
 	{"KB152", "consequence-unknown", Critical, "kube-belay could not simulate the write (a webhook without dry-run support, a timeout, a server error, an aggregated API whose dry run is not trusted). Critical when the write could have a critical consequence (any delete, RBAC), high otherwise; the rules it could not check count as found for the policy."},
@@ -162,6 +162,10 @@ type Input struct {
 	// Selected is the pods a NetworkPolicy being written, or a
 	// PodDisruptionBudget being deleted, selects.
 	Selected *blast.Selected
+	// HelmPrev is the stored release record of the revision before the one
+	// a record create writes (nil when there is none or it is not a
+	// genuine record of that release).
+	HelmPrev map[string]any
 }
 
 type checker struct {

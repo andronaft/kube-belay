@@ -45,6 +45,12 @@ type HelmRelease struct {
 	// without each hook's last_run: what is the same in a status-only
 	// rewrite.
 	content map[string]any
+	// docs are the manifest's documents by "Kind name" (as in Objects).
+	docs map[string]map[string]any
+	// hooks is what Helm would run, for comparing two revisions: each hook
+	// without last_run, its manifest parsed and without metadata.labels
+	// (every chart version changes the helm.sh/chart label there).
+	hooks []any
 }
 
 // DecodeHelmRecord decodes a release record Secret (data.release: base64
@@ -84,7 +90,7 @@ func DecodeHelmRecord(secret map[string]any) (*HelmRelease, error) {
 		rel.Version = int(n)
 	}
 	manifest, _ := raw["manifest"].(string)
-	rel.Objects, rel.Unreadable = manifestObjects(manifest, rel.Namespace)
+	rel.Objects, rel.Unreadable, rel.docs = manifestObjects(manifest, rel.Namespace)
 	for _, h := range kobj.Slice(raw, "hooks") {
 		events := stringsOf(kobj.Slice(h, "events"))
 		if len(events) == 0 {
@@ -117,6 +123,27 @@ func DecodeHelmRecord(secret map[string]any) (*HelmRelease, error) {
 		content["hooks"] = hs
 	}
 	rel.content = content
+	for _, h := range kobj.Slice(content, "hooks") {
+		m, ok := h.(map[string]any)
+		if !ok {
+			rel.hooks = append(rel.hooks, h)
+			continue
+		}
+		c := map[string]any{}
+		for k, v := range m {
+			c[k] = v
+		}
+		var doc map[string]any
+		if text, ok := m["manifest"].(string); ok && yaml.Unmarshal([]byte(text), &doc) == nil && doc != nil {
+			if md := kobj.Map(doc, "metadata"); md != nil {
+				if delete(md, "labels"); len(md) == 0 {
+					delete(doc, "metadata")
+				}
+			}
+			c["manifest"] = doc
+		}
+		rel.hooks = append(rel.hooks, c)
+	}
 	return rel, nil
 }
 
@@ -132,7 +159,8 @@ func (r *HelmRelease) SameContent(o *HelmRelease) bool {
 var helmSep = regexp.MustCompile(`(?:^|\s*\n)---\s*`)
 
 // manifestObjects lists kind, namespace and name of each document.
-func manifestObjects(manifest, ns string) (objs []string, unreadable int) {
+func manifestObjects(manifest, ns string) (objs []string, unreadable int, docs map[string]map[string]any) {
+	docs = map[string]map[string]any{}
 	for _, doc := range helmSep.Split(manifest, -1) {
 		if strings.TrimSpace(doc) == "" {
 			continue
@@ -155,9 +183,79 @@ func manifestObjects(manifest, ns string) (objs []string, unreadable int) {
 			name = where + "/" + name
 		}
 		objs = append(objs, kind+" "+name)
+		docs[kind+" "+name] = o
 	}
 	sort.Strings(objs)
-	return objs, unreadable
+	return objs, unreadable, docs
+}
+
+// HelmRecordName reads release and revision from the name of a release
+// record Secret (sh.helm.release.v1.<release>.v<N>).
+func HelmRecordName(name string) (release string, revision int, ok bool) {
+	return helmRecordName(name)
+}
+
+// riskyDocs are the objects both revisions list whose text changes in a
+// way a rollback to the new revision would re-apply with more power: a pod
+// spec that newly reaches its node (KB141's reading), or any RBAC object.
+func riskyDocs(prev, cur *HelmRelease) []string {
+	var out []string
+	for key, doc := range cur.docs {
+		old, ok := prev.docs[key]
+		if !ok || reflect.DeepEqual(doc, old) {
+			continue
+		}
+		if strings.HasPrefix(kobj.Str(doc, "apiVersion"), "rbac.authorization.k8s.io/") {
+			out = append(out, key+" (what it grants changes)")
+			continue
+		}
+		if risks := PodRisks(PodSpecOf(doc)); len(risks) > 0 && strings.Join(risks, "; ") != strings.Join(PodRisks(PodSpecOf(old)), "; ") {
+			out = append(out, key+" ("+strings.Join(risks, "; ")+")")
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// helmNewRevision is KB154 for a record create that follows a stored
+// revision of the same release: what every `helm upgrade` and `rollback`
+// writes. Before wave 2 each one was high and listed every object, so an
+// ordinary upgrade showed the same paragraph every time and taught the
+// person to approve it unread. Now the new revision is compared with the
+// previous one: the same objects and the same hooks (labels aside) are info; objects
+// that are no longer listed are a warning; anything the record adds for
+// Helm to act on (an object, a hook or a changed hook, a pod spec that
+// newly reaches its node, a changed RBAC object) is high, as before.
+func (c *checker) helmNewRevision(a, prev *HelmRelease, tells string) {
+	extra, gone := added(prev.Objects, a.Objects), added(a.Objects, prev.Objects)
+	var parts []string
+	if len(extra) > 0 {
+		parts = append(parts, fmt.Sprintf("compared with revision %d it adds %d object(s): %s", prev.Version, len(extra), listOf(extra, 30)))
+	}
+	if !reflect.DeepEqual(a.hooks, prev.hooks) {
+		parts = append(parts, fmt.Sprintf("its hooks are not those of revision %d; hooks: %s", prev.Version, orNone(listOf(a.Hooks, 10))))
+	}
+	if risky := riskyDocs(prev, a); len(risky) > 0 {
+		parts = append(parts, "a rollback to it would re-apply, changed: "+listOf(risky, 10))
+	}
+	if a.Unreadable > 0 {
+		parts = append(parts, fmt.Sprintf("%d manifest document(s) kube-belay could not read", a.Unreadable))
+	}
+	head := fmt.Sprintf("release %s, revision %d, status %s", safeText(a.Name, 100), a.Version, safeText(a.Status, 30))
+	switch {
+	case len(parts) > 0:
+		if len(gone) > 0 {
+			parts = append(parts, "it no longer lists "+listOf(gone, 20))
+		}
+		c.add("KB154", "%s: %s; %s. Helm's next upgrade of this release deletes listed objects the new chart lacks, rollback re-applies them, uninstall deletes them and runs the hooks, with the credentials of whoever runs Helm",
+			tells, head, strings.Join(parts, "; "))
+	case len(gone) > 0:
+		c.addSev("KB154", Warn, nil, "a new Helm release record (%s) no longer lists %s, which revision %d listed: Helm stops managing them (an upgrade deletes them, and each delete is asked on its own); the other %d object(s) and the hooks are the same",
+			head, listOf(gone, 20), prev.Version, len(a.Objects))
+	default:
+		c.addSev("KB154", Info, nil, "a new Helm release record (%s) that lists the same %d object(s) and the same hooks as revision %d: Helm gets nothing new to manage, delete or run; the manifests' text, the chart or the values change, as in every upgrade",
+			head, len(a.Objects), prev.Version)
+	}
 }
 
 // helmRecordName reads release and revision from sh.helm.release.v1.<r>.v<N>.
@@ -230,6 +328,14 @@ func (c *checker) helmRecord() {
 	}
 	if b != nil && a.SameContent(b) && len(wrong) == 0 {
 		return // Helm's status rewrite: nothing new to act on
+	}
+	if before == nil && len(wrong) == 0 && c.in.HelmPrev != nil {
+		// The stored record of the revision before this one, read by
+		// kube-belay with the person's credentials.
+		if prev, err := DecodeHelmRecord(c.in.HelmPrev); err == nil && prev.Name == a.Name && prev.Namespace == a.Namespace && prev.Version < a.Version {
+			c.helmNewRevision(a, prev, tells)
+			return
+		}
 	}
 	var parts []string
 	if len(wrong) > 0 {

@@ -2,6 +2,11 @@ package proxy
 
 import (
 	"context"
+	"fmt"
+	"net/http"
+	"net/url"
+
+	"github.com/andronaft/kube-belay/internal/approve"
 
 	"github.com/andronaft/kube-belay/internal/classify"
 	"github.com/andronaft/kube-belay/internal/consequence"
@@ -40,6 +45,18 @@ func (s *Server) liveFacts(ctx context.Context, p *request, in *consequence.Inpu
 	}
 	if req.Subresource != "" {
 		return
+	}
+	if req.GroupResource() == "secrets" && before == nil && kobj.Str(after, "type") == consequence.HelmRecordType {
+		// A new revision of a Helm release: the record of the one before.
+		if rel, rev, ok := consequence.HelmRecordName(kobj.Name(after)); ok && rev > 1 {
+			ns := kobj.Namespace(after)
+			gctx, cancel := context.WithTimeout(ctx, s.Blast.BudgetFor())
+			prev, code, err := s.Sim.Get(gctx, fmt.Sprintf("/api/v1/namespaces/%s/secrets/sh.helm.release.v1.%s.v%d", url.PathEscape(ns), url.PathEscape(rel), rev-1))
+			cancel()
+			if err == nil && code == http.StatusOK && approve.GenuineHelmRecord(prev, rel, ns) {
+				in.HelmPrev = prev
+			}
+		}
 	}
 	if req.GroupResource() == "networking.k8s.io/networkpolicies" {
 		ns := kobj.Namespace(after)
