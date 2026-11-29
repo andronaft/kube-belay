@@ -2,7 +2,7 @@
 
 **Quiet mode is experimental, and it is off unless you name a cluster for it.** On a development cluster that you
 name, it lets three narrow kinds of change through without a prompt; everything else is asked as with
-`--policy builtin`. It has been through five independent review rounds, and more are planned. Each round so far
+`--policy builtin`. It has been through six independent review rounds, and more are planned. Each round so far
 found a way to pass a write the person would not call harmless: round 1 a JSON patch that copied another registry's
 image into a Deployment after the dry run, and ConfigMap data that was a script a pod then ran; round 2 an
 "annotation" write that also re-sent `privileged: true` and so undid the person's hardening made a moment before,
@@ -15,7 +15,8 @@ that stops the only pod, a paused Deployment), all closed. Use it where an unwan
 on `main`, not in a release.
 
 ```bash
-kube-belay serve --context kind-dev --policy quiet --quiet-context kind-dev --quiet-annotation-domain example.com
+kube-belay serve --context kind-dev --policy quiet --quiet-context kind-dev \
+  --quiet-namespace shop --quiet-annotation-domain example.com
 ```
 
 ## When it is on
@@ -26,6 +27,10 @@ kube-belay serve --context kind-dev --policy quiet --quiet-context kind-dev --qu
   mode, or keep it with `--policy <that file>` without quiet mode.
 - `--quiet-context` names a kubeconfig context by its exact name. Repeat it for more than one. There is no default
   and no wildcard.
+- `--quiet-namespace` names a namespace by its exact name (repeat for more; no wildcards). Quiet mode applies only
+  there: with no namespace named, nothing passes quietly, and the banner says so. A name with a system or tooling
+  word (below) is refused at start (review round 6: a list of words does not know `traefik`, `rook-ceph`, `olm`,
+  `dex`, `kong` or `sealed-secrets`, so the namespaces are named instead).
 - `--quiet-annotation-domain` names a domain of your own (exact, lower case, no wildcard; repeat for more). Only
   annotation keys under it (`example.com/owner`) can pass. A domain that is, or is under, one Kubernetes, Helm or a
   common tool acts on, or that contains such a tool's word, is refused at start (the list is `serviceDomains` and
@@ -34,7 +39,8 @@ kube-belay serve --context kind-dev --policy quiet --quiet-context kind-dev --qu
   server's host name contains `prod` in any case, and when another context of the kubeconfig whose context or
   cluster name contains `prod` points at the same server URL (a `dev` context for a production server). This is a
   guard against a mistake, not a proof: an EKS endpoint host carries no name, a cluster called `live` passes, and the
-  same server under another URL (an IP for a host name) is not seen.
+  same server under another name (an IP for a host name) is not seen. URLs are compared after lower-casing, dropping
+  a trailing dot and slashes, and writing out the default port.
 - When the context serve runs on is not one you named, quiet mode is off: the banner says `quiet OFF` and every
   write asks. When it is on, the banner says `WEAKER THAN THE BUILT-IN DEFAULTS: EXPERIMENTAL quiet mode on context …`.
 - More than 20 quiet writes in a minute switch quiet mode off for the rest of the session, with a `!!!` line: every
@@ -82,7 +88,7 @@ A write passes quietly only when all of these hold:
    with nothing added. A body that already carries a resourceVersion passes only if it is the one kube-belay read.
    The API server enforces a resourceVersion in a merge or strategic merge patch, on the object and on `/scale`
    (envtest `TestW3PreconditionIsEnforced`).
-5. It is not in a system or tooling namespace (one whose name contains `kube`, `system`, `openshift`, `cattle`,
+5. It is in a namespace you named, and not in a system or tooling namespace (one whose name contains `kube`, `system`, `openshift`, `cattle`,
    `istio`, `linkerd`, `argo`, `flux`, `cert-manager`, `ingress`, `gateway`, `monitoring`, `prometheus`, `grafana`,
    `vault`, `external-secrets`, `velero`, `karpenter`, `keda`, `calico`, `tigera`, `cilium`, `kyverno`,
    `gatekeeper`, `operator`, `crossplane`, `knative`, `tekton`, `local-path` or `metallb`).
@@ -152,7 +158,8 @@ Deployment kube-belay could not read. StatefulSets are asked.
 second copy, and more pods use more of the cluster and of what they call. The limits are a choice, not a proof, and
 they reset when serve restarts.
 
-**3. An image upgrade** of a container or init container of a Deployment: the same repository, written the same way,
+**3. An image upgrade** of a container (not an init container, whose image change asks: review round 6, an init
+container ran database migrations) of a Deployment: the same repository, written the same way,
 from a version to a higher version of the same form and the same major version. A version is at least two numbers
 (`1.25`, `v2.3.1`, `1.25.4-alpine`); the `v` prefix and everything after the numbers (`-alpine`) must be the same,
 the first number must be the same (under major version 0 the second too: semantic versioning promises nothing
@@ -170,8 +177,38 @@ DaemonSets are asked. KB115 (Recreate) and KB125 (all at once, now on the resolv
 
 **Pod-local volumes.** For the scale up and the image upgrade, a volume is pod-local only when it is an `emptyDir`,
 `configMap`, `secret` or `downwardAPI` volume, or a `projected` volume of only those sources. Every other kind
-(`persistentVolumeClaim`, `ephemeral`, `nfs`, `iscsi`, `csi`, `hostPath`, `cephfs`, a projected service account
-token …) asks: it may hold data another pod shares, or that a new version migrates.
+(`persistentVolumeClaim`, `ephemeral`, `nfs`, `iscsi`, `csi`, `hostPath`, `cephfs`, `image`, a projected service
+account token, trust bundle or pod certificate, a volume with no source kube-belay can name …) asks: it may hold
+data another pod shares, or that a new version migrates.
+
+**The Deployment around the change, on an allowlist.** For the scale up and the image upgrade, every key of the
+Deployment's `spec` and of its pod template must be on this list, with the values given; any other key, or one a
+newer API adds, asks (review round 6: the checks were a list of what to refuse, and what it did not name passed).
+KB141's pod risks ask on top.
+
+| Where | Allowed | Why it is allowed, or what is refused |
+|---|---|---|
+| Deployment `spec` | `replicas`, `selector`, `template`, `minReadySeconds`, `revisionHistoryLimit`, `progressDeadlineSeconds` | how many and which pods, and rollout pacing |
+| | `strategy` of type `RollingUpdate` with `maxSurge`, `maxUnavailable` | resolved as the controller does (above); `Recreate` asks |
+| | `paused` absent or false | a paused Deployment asks for both shapes |
+| template `metadata` | `labels`, `annotations`, `creationTimestamp` (empty) | the pods' labels and annotations stay as they are |
+| pod `spec` | `containers`, `initContainers` (each on the container list below), `volumes` (pod-local only) | |
+| | `restartPolicy: Always`, `terminationGracePeriodSeconds`, `dnsPolicy` `ClusterFirst` or `Default`, `schedulerName: default-scheduler`, `enableServiceLinks`, `hostname`, `subdomain`, `readinessGates` | how the pod runs inside its own sandbox |
+| | `serviceAccountName`, `serviceAccount`, `automountServiceAccountToken`, `imagePullSecrets` | the same identity and pull secrets as the pods that already run |
+| | `securityContext` with only `runAsNonRoot`, `runAsUser`, `runAsGroup`, `fsGroup`, `supplementalGroups`, `fsGroupChangePolicy`, `seccompProfile` `RuntimeDefault` | no sysctls, no SELinux or AppArmor or Windows overrides |
+| | `affinity`, `nodeSelector`, `tolerations`, `topologySpreadConstraints` | but none that names `node-role.kubernetes.io/control-plane` or `master`, and no toleration of every taint |
+| | (refused) `hostNetwork`, `hostPID`, `hostIPC`, `hostUsers`, `shareProcessNamespace`, `priorityClassName`, `priority`, `preemptionPolicy`, `runtimeClassName`, `overhead`, `resourceClaims`, `nodeName`, `schedulingGates`, `hostAliases`, `dnsConfig`, `os`, `ephemeralContainers`, `activeDeadlineSeconds`, `setHostnameAsFQDN` | they reach the node, preempt, bypass the scheduler, share devices, or change the pod's network identity |
+| container (and init container) | `name`, `image`, `command`, `args`, `env`, `envFrom`, `livenessProbe`, `readinessProbe`, `startupProbe`, `lifecycle`, `imagePullPolicy`, `workingDir`, `terminationMessagePath`, `terminationMessagePolicy` | what runs inside the container |
+| | `ports` without `hostPort`, `resources` with only `limits` and `requests` (no `claims`), `volumeMounts` with `mountPropagation` only `None` | `subPath` and `subPathExpr` are allowed: they stay inside a pod-local volume |
+| | `stdin`, `stdinOnce`, `tty` false only; `restartPolicy: Always` on an init container (a sidecar) | |
+| | `securityContext` with only `allowPrivilegeEscalation: false`, `readOnlyRootFilesystem`, `runAsNonRoot`, `runAsUser`, `runAsGroup`, `capabilities.drop`, `seccompProfile` `RuntimeDefault` | `privileged`, `capabilities.add`, `procMount`, SELinux and Windows options ask |
+
+**The rollout must be settled.** kube-belay reads the ReplicaSets the Deployment controls (an ownerReference to its
+uid). A scale up or an image upgrade asks when more than one of them has pods, when the one with pods is on another
+template than the Deployment's (its `pod-template-hash` label aside), and when they cannot be listed in full: in
+those states the controller puts new pods into old ReplicaSets too (proportional scaling), so the template
+kube-belay checked is not what they run (review round 6: a paused Deployment, and one mid-rollout from an `nfs`
+template).
 
 *What is not promised:* kube-belay does not check that the tag exists. A higher number that does not exist
 (`nginx:1.999`) passes; the rollout's new pods then cannot pull their image and wait, and the old ReplicaSet keeps
@@ -311,6 +348,22 @@ Decided with it: a scale up from 1 asks, and so does one with `maxSurge` resolvi
 are added quietly; a prompt that times out counts as a no for the hour; a `dev` context for a server a `prod`
 context also points at is refused.
 
+## Review round 6
+
+A sixth independent review (29.11.2026) checked the pod template field by field. The bytes, the precondition, the
+pod budget and the fenceposts held (405 of 405 combinations against the controller's arithmetic). It proved four
+silent passes, all from one cause, the template around the diff checked against a list of what to refuse:
+
+| Finding | Fixed by |
+|---|---|
+| Scale ups of pods with `privileged`, `hostPID`, `hostIPC`, `capabilities.add: [SYS_ADMIN]`, a control-plane nodeSelector and toleration, a shared `resourceClaims` entry passed | the Deployment's spec and pod template on an allowlist (above) |
+| A scale up during a paused or in-progress rollout put pods into an old ReplicaSet (an `nfs` template) | the rollout must be settled; a paused Deployment asks |
+| An init container that ran migrations against a database over the network was upgraded quietly (`shop-migrate:1.4.0 → 1.9.0`) | init container images ask |
+| Image upgrades passed in `traefik`, `rook-ceph`, `olm`, `dex`, `kong`, `sealed-secrets-x` and for `kyverno` in `default` | quiet mode applies only in namespaces you name |
+
+Also: the pods a refused scale up reserved are given back, so the count on the QUIET line is what was added; server
+URLs are compared normalised.
+
 ## What quiet mode does not promise
 
 - It is a closed list of changes kube-belay believes are harmless on a development cluster. "Harmless" depends on
@@ -322,10 +375,14 @@ context also points at is refused.
 - A Deployment owned by an operator or a Helm release is changed quietly like any other, and its owner's next sync
   or `helm upgrade` puts its own values back; the quiet change does not last, and a change that does not last can
   still have done something while it lasted.
+- An image upgrade may migrate data the pods reach over the network (a database behind a Service, a bucket):
+  kube-belay sees only volumes, and setting the old tag back does not undo such a migration.
+- A scale up may place pods on any node the template allows, and it costs CPU, memory and money on the cluster and
+  on what the pods call; the 20-pod budget a session is the only bound.
 - Two serve instances keep separate counters (the flood limit, the pod budget, the scale bases, the noes).
 - The log grows by up to 64 KiB per quiet write (the body that went out) and is not rotated.
 - A write that changes nothing passes without a prompt in quiet mode as everywhere, with its limits
   ([threat-model.md](threat-model.md), E4).
-- Four of five review rounds found a way through. Assume the next one may too.
+- Five of six review rounds found a way through. Assume the next one may too.
 - It does not make kube-belay a wall ([threat-model.md](threat-model.md)): everything that holds for the built-in
   defaults holds here, and quiet mode lets more through.

@@ -94,6 +94,8 @@ func Quiet(in *Input, findings []Finding) QuietVerdict {
 		return asks("the object is not in a namespace")
 	case SystemNamespace(r.Namespace):
 		return asks("namespace %s belongs to the cluster or its tooling", r.Namespace)
+	case !named(in.QuietNamespaces, r.Namespace):
+		return asks("namespace %s is not one you named with --quiet-namespace", r.Namespace)
 	case sim.Err != nil || sim.Untrusted:
 		return asks("the dry run did not finish")
 	case sim.Rejected != nil:
@@ -622,16 +624,14 @@ func shapeOf(in *Input, gr string, paths []qpath, findings []Finding) QuietVerdi
 			return asks("replicas %d → %d: it had %d when this session first saw it, and quiet mode allows at most ×%d and +%d in all", from, to, base, ScaleUpMaxFactor, ScaleUpMaxStep)
 		case d == nil:
 			return asks("the Deployment could not be read")
-		case kobj.Str(d, "spec", "strategy", "type") == "Recreate":
-			return asks("the Deployment has strategy Recreate")
-		case nonLocalVolume(d) != "":
-			return asks("the Deployment's pods mount a %s volume: a second pod may write the same data", nonLocalVolume(d))
+		case kobj.Get(d, "spec", "paused") == true:
+			return asks("the Deployment is paused: new pods would go to its old ReplicaSets")
+		case QuietTemplate(d) != "":
+			return asks("%s", QuietTemplate(d))
+		case RolloutSettled(d, in.ReplicaSets, in.ReplicaSetsRead) != "":
+			return asks("%s", RolloutSettled(d, in.ReplicaSets, in.ReplicaSetsRead))
 		case surgeOf(d, from) < 1:
 			return asks("the Deployment's maxSurge resolves to 0: its rollouts stop a pod before a new one is ready")
-		case kobj.Str(d, "spec", "template", "spec", "priorityClassName") != "":
-			return asks("the Deployment's pods have a priorityClassName: more of them can preempt other pods")
-		case kobj.Get(d, "spec", "template", "spec", "hostNetwork") == true || hostPort(d):
-			return asks("the Deployment's pods use the node's network or a hostPort: more of them clash on ports")
 		}
 		v = QuietVerdict{Shape: ShapeScaleUp, What: fmt.Sprintf("replicas %d → %d", from, to)}
 	case all(paths, imagePath):
@@ -642,6 +642,12 @@ func shapeOf(in *Input, gr string, paths []qpath, findings []Finding) QuietVerdi
 			// A new version may migrate the data on its volume, and that
 			// cannot be undone by setting the old tag back.
 			return asks("the Deployment's pods mount a %s volume: a new version may run irreversible data migrations", v)
+		}
+		if why := QuietTemplate(before); why != "" {
+			return asks("%s", why)
+		}
+		if why := RolloutSettled(before, in.ReplicaSets, in.ReplicaSetsRead); why != "" {
+			return asks("%s", why)
 		}
 		if kobj.Get(before, "spec", "paused") == true {
 			// Stored now, rolled out when someone resumes it (review round 5).
@@ -682,16 +688,10 @@ func shapeOf(in *Input, gr string, paths []qpath, findings []Finding) QuietVerdi
 	return v
 }
 
-// hostPort reports whether a container of a Deployment's pod template
-// asks for a port on the node.
-func hostPort(d map[string]any) bool {
-	for _, list := range []string{"containers", "initContainers"} {
-		for _, c := range kobj.Slice(d, "spec", "template", "spec", list) {
-			for _, p := range kobj.Slice(c, "ports") {
-				if n, ok := kobj.Int(p, "hostPort"); ok && n != 0 {
-					return true
-				}
-			}
+func named(list []string, ns string) bool {
+	for _, n := range list {
+		if n == ns {
+			return true
 		}
 	}
 	return false
@@ -714,6 +714,9 @@ var localVolumes = map[string]bool{"emptyDir": true, "configMap": true, "secret"
 func nonLocalVolume(d map[string]any) string {
 	for _, vol := range kobj.Slice(d, "spec", "template", "spec", "volumes") {
 		m, _ := vol.(map[string]any)
+		if len(m) < 2 {
+			return "source-less" // no source kube-belay can name
+		}
 		for k := range m {
 			if k == "name" {
 				continue
@@ -759,9 +762,12 @@ var annotatedKinds = map[string]bool{"apps/deployments": true, "apps/statefulset
 // change their status.
 var statusKinds = map[string]bool{"apps/deployments": true, "apps/statefulsets": true}
 
+// imagePath is the image of a container (not an init container: review
+// round 6, an init container ran migrations against a database over the
+// network).
 func imagePath(p qpath) bool {
 	return len(p) == 6 && p[0] == "spec" && p[1] == "template" && p[2] == "spec" &&
-		(p[3] == "containers" || p[3] == "initContainers") && isIndex(p[4]) && p[5] == "image"
+		p[3] == "containers" && isIndex(p[4]) && p[5] == "image"
 }
 
 func isIndex(s string) bool {

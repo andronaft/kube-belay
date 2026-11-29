@@ -174,6 +174,12 @@ type Input struct {
 	// ScaleBudget is how many more pods quiet scale ups may add this
 	// session (nil: no limit given, as in the rule tests).
 	ScaleBudget *int64
+	// ReplicaSets are the ReplicaSets the Deployment owns, and
+	// ReplicaSetsRead whether they were listed in full (quiet mode).
+	ReplicaSets     []map[string]any
+	ReplicaSetsRead bool
+	// QuietNamespaces are the namespaces the person named for quiet mode.
+	QuietNamespaces []string
 	// Selected is the pods a NetworkPolicy being written, or a
 	// PodDisruptionBudget being deleted, selects.
 	Selected *blast.Selected

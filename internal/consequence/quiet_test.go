@@ -136,7 +136,7 @@ func autoBody(in *Input) (string, []byte) {
 
 // findingGated are the rules with a test input that is a recognised quiet
 // change but for the finding.
-var findingGated = []string{"KB141", "KB153"}
+var findingGated = []string{"KB153"}
 
 // permissive gives a fixture the body and facts under which quiet mode
 // would let it through if its diff were recognised.
@@ -154,6 +154,8 @@ func permissive(in *Input) {
 		in.Req.ContentType, in.Req.Body = autoBody(in)
 	}
 	in.AnnotationDomains = []string{"example.com"}
+	in.QuietNamespaces = []string{"shop", "prod", "default", "n"}
+	in.ReplicaSetsRead = true
 	in.AutoscalersRead = true
 	if in.ScaleTarget == nil && in.Req.Subresource == "" {
 		in.ScaleTarget = in.Sim.Before
@@ -229,6 +231,8 @@ func qin(t *testing.T, method, url, before, after string, mod ...func(*Input)) (
 		in.Sim.BeforeRV = "1"
 	}
 	in.AnnotationDomains = []string{"example.com"}
+	in.QuietNamespaces = []string{"shop"}
+	in.ReplicaSetsRead = true
 	switch method {
 	case "PATCH":
 		in.Req.ContentType, in.Req.Body = autoBody(in)
@@ -371,7 +375,7 @@ func TestQuietShapes(t *testing.T) {
 	if !strings.Contains(v.What, "registry.example.com/shop/web:1.4.2 → registry.example.com/shop/web:1.4.3") {
 		t.Errorf("image tag says %q", v.What)
 	}
-	wantQuiet(t, "two images, same release", ShapeImageTag, quiet(t, "", "PATCH", qURL, before, qd(chain(rep("web:1.4.2", "web:1.5.0"), rep("migrate:1.4.2", "migrate:1.5.0")))))
+	wantAsk(t, "an init container image (review round 6)", quiet(t, "", "PATCH", qURL, before, qd(chain(rep("web:1.4.2", "web:1.5.0"), rep("migrate:1.4.2", "migrate:1.5.0")))), "initContainers")
 	wantQuiet(t, "a version with a suffix", ShapeImageTag, quiet(t, "", "PATCH", qURL, qd(rep("web:1.4.2", "web:1.4.2-alpine")), qd(rep("web:1.4.2", "web:1.4.10-alpine"))))
 	wantQuiet(t, "kubectl set image ($setElementOrder with the merge key only)", ShapeImageTag, quiet(t, "", "PATCH", qURL, before, qd(rep("web:1.4.2", "web:1.4.3")), func(in *Input) {
 		in.Req.ContentType = "application/strategic-merge-patch+json"
@@ -642,6 +646,45 @@ func TestQuietAsks(t *testing.T) {
 		{"scale from 1", "PATCH", qURL, qd(rep("replicas: 3\n  selector", "replicas: 1\n  selector")), qd(rep("replicas: 3\n  selector", "replicas: 2\n  selector")), nil, "one pod"},
 		{"scale with maxSurge 0", "PATCH", qURL, qd(rep("{maxUnavailable: 25%, maxSurge: 25%}", "{maxUnavailable: 1, maxSurge: 0}")), qd(chain(rep("{maxUnavailable: 25%, maxSurge: 25%}", "{maxUnavailable: 1, maxSurge: 0}"), rep("replicas: 3\n  selector", "replicas: 4\n  selector"))), nil, "maxSurge resolves to 0"},
 		{"scale past the session's pod budget", "PATCH", qURL, before, qd(rep("replicas: 3\n  selector", "replicas: 6\n  selector")), func(in *Input) { left := int64(2); in.ScaleBudget = &left }, "pods a session"},
+		// Review round 6: the template around the diff, on an allowlist.
+		{"hostPID (scale)", "PATCH", qURL, qd(rep("      initContainers:", "      hostPID: true\n      initContainers:")), qd(chain(rep("      initContainers:", "      hostPID: true\n      initContainers:"), rep("replicas: 3\n  selector", "replicas: 4\n  selector"))), nil, "hostPID"},
+		{"hostPID (image)", "PATCH", qURL, qd(rep("      initContainers:", "      hostPID: true\n      initContainers:")), qd(chain(rep("      initContainers:", "      hostPID: true\n      initContainers:"), rep("web:1.4.2", "web:1.4.3"))), nil, ""},
+		{"hostIPC (scale)", "PATCH", qURL, qd(rep("      initContainers:", "      hostIPC: true\n      initContainers:")), qd(chain(rep("      initContainers:", "      hostIPC: true\n      initContainers:"), rep("replicas: 3\n  selector", "replicas: 4\n  selector"))), nil, "hostIPC"},
+		{"hostIPC (image)", "PATCH", qURL, qd(rep("      initContainers:", "      hostIPC: true\n      initContainers:")), qd(chain(rep("      initContainers:", "      hostIPC: true\n      initContainers:"), rep("web:1.4.2", "web:1.4.3"))), nil, ""},
+		{"a priority class (scale)", "PATCH", qURL, qd(rep("      initContainers:", "      priorityClassName: high\n      initContainers:")), qd(chain(rep("      initContainers:", "      priorityClassName: high\n      initContainers:"), rep("replicas: 3\n  selector", "replicas: 4\n  selector"))), nil, "priorityClassName"},
+		{"a priority class (image)", "PATCH", qURL, qd(rep("      initContainers:", "      priorityClassName: high\n      initContainers:")), qd(chain(rep("      initContainers:", "      priorityClassName: high\n      initContainers:"), rep("web:1.4.2", "web:1.4.3"))), nil, "priorityClassName"},
+		{"a runtime class (scale)", "PATCH", qURL, qd(rep("      initContainers:", "      runtimeClassName: gvisor\n      initContainers:")), qd(chain(rep("      initContainers:", "      runtimeClassName: gvisor\n      initContainers:"), rep("replicas: 3\n  selector", "replicas: 4\n  selector"))), nil, "runtimeClassName"},
+		{"a runtime class (image)", "PATCH", qURL, qd(rep("      initContainers:", "      runtimeClassName: gvisor\n      initContainers:")), qd(chain(rep("      initContainers:", "      runtimeClassName: gvisor\n      initContainers:"), rep("web:1.4.2", "web:1.4.3"))), nil, "runtimeClassName"},
+		{"a shared resource claim (scale)", "PATCH", qURL, qd(rep("      initContainers:", "      resourceClaims: [{name: gpu, resourceClaimName: shared}]\n      initContainers:")), qd(chain(rep("      initContainers:", "      resourceClaims: [{name: gpu, resourceClaimName: shared}]\n      initContainers:"), rep("replicas: 3\n  selector", "replicas: 4\n  selector"))), nil, "resourceClaims"},
+		{"a shared resource claim (image)", "PATCH", qURL, qd(rep("      initContainers:", "      resourceClaims: [{name: gpu, resourceClaimName: shared}]\n      initContainers:")), qd(chain(rep("      initContainers:", "      resourceClaims: [{name: gpu, resourceClaimName: shared}]\n      initContainers:"), rep("web:1.4.2", "web:1.4.3"))), nil, "resourceClaims"},
+		{"a control-plane nodeSelector (scale)", "PATCH", qURL, qd(rep("      initContainers:", "      nodeSelector: {node-role.kubernetes.io/control-plane: \"\"}\n      initContainers:")), qd(chain(rep("      initContainers:", "      nodeSelector: {node-role.kubernetes.io/control-plane: \"\"}\n      initContainers:"), rep("replicas: 3\n  selector", "replicas: 4\n  selector"))), nil, "control-plane"},
+		{"a control-plane nodeSelector (image)", "PATCH", qURL, qd(rep("      initContainers:", "      nodeSelector: {node-role.kubernetes.io/control-plane: \"\"}\n      initContainers:")), qd(chain(rep("      initContainers:", "      nodeSelector: {node-role.kubernetes.io/control-plane: \"\"}\n      initContainers:"), rep("web:1.4.2", "web:1.4.3"))), nil, "control-plane"},
+		{"a toleration of every taint (scale)", "PATCH", qURL, qd(rep("      initContainers:", "      tolerations: [{operator: Exists}]\n      initContainers:")), qd(chain(rep("      initContainers:", "      tolerations: [{operator: Exists}]\n      initContainers:"), rep("replicas: 3\n  selector", "replicas: 4\n  selector"))), nil, "every taint"},
+		{"a toleration of every taint (image)", "PATCH", qURL, qd(rep("      initContainers:", "      tolerations: [{operator: Exists}]\n      initContainers:")), qd(chain(rep("      initContainers:", "      tolerations: [{operator: Exists}]\n      initContainers:"), rep("web:1.4.2", "web:1.4.3"))), nil, "every taint"},
+		{"an unknown key from a newer API (scale)", "PATCH", qURL, qd(rep("      initContainers:", "      someNewField: true\n      initContainers:")), qd(chain(rep("      initContainers:", "      someNewField: true\n      initContainers:"), rep("replicas: 3\n  selector", "replicas: 4\n  selector"))), nil, "someNewField"},
+		{"an unknown key from a newer API (image)", "PATCH", qURL, qd(rep("      initContainers:", "      someNewField: true\n      initContainers:")), qd(chain(rep("      initContainers:", "      someNewField: true\n      initContainers:"), rep("web:1.4.2", "web:1.4.3"))), nil, "someNewField"},
+		{"an image volume (scale)", "PATCH", qURL, qd(rep("      initContainers:", "      volumes: [{name: v, image: {reference: \"r/d:1.0\"}}]\n      initContainers:")), qd(chain(rep("      initContainers:", "      volumes: [{name: v, image: {reference: \"r/d:1.0\"}}]\n      initContainers:"), rep("replicas: 3\n  selector", "replicas: 4\n  selector"))), nil, "image volume"},
+		{"an image volume (image)", "PATCH", qURL, qd(rep("      initContainers:", "      volumes: [{name: v, image: {reference: \"r/d:1.0\"}}]\n      initContainers:")), qd(chain(rep("      initContainers:", "      volumes: [{name: v, image: {reference: \"r/d:1.0\"}}]\n      initContainers:"), rep("web:1.4.2", "web:1.4.3"))), nil, "image volume"},
+		{"a projected trust bundle (scale)", "PATCH", qURL, qd(rep("      initContainers:", "      volumes: [{name: v, projected: {sources: [{clusterTrustBundle: {signerName: s, path: b}}]}}]\n      initContainers:")), qd(chain(rep("      initContainers:", "      volumes: [{name: v, projected: {sources: [{clusterTrustBundle: {signerName: s, path: b}}]}}]\n      initContainers:"), rep("replicas: 3\n  selector", "replicas: 4\n  selector"))), nil, "clusterTrustBundle"},
+		{"a projected trust bundle (image)", "PATCH", qURL, qd(rep("      initContainers:", "      volumes: [{name: v, projected: {sources: [{clusterTrustBundle: {signerName: s, path: b}}]}}]\n      initContainers:")), qd(chain(rep("      initContainers:", "      volumes: [{name: v, projected: {sources: [{clusterTrustBundle: {signerName: s, path: b}}]}}]\n      initContainers:"), rep("web:1.4.2", "web:1.4.3"))), nil, "clusterTrustBundle"},
+		{"another scheduler (scale)", "PATCH", qURL, qd(rep("      initContainers:", "      schedulerName: mine\n      initContainers:")), qd(chain(rep("      initContainers:", "      schedulerName: mine\n      initContainers:"), rep("replicas: 3\n  selector", "replicas: 4\n  selector"))), nil, "schedulerName"},
+		{"another scheduler (image)", "PATCH", qURL, qd(rep("      initContainers:", "      schedulerName: mine\n      initContainers:")), qd(chain(rep("      initContainers:", "      schedulerName: mine\n      initContainers:"), rep("web:1.4.2", "web:1.4.3"))), nil, "schedulerName"},
+		{"dnsPolicy None (scale)", "PATCH", qURL, qd(rep("      initContainers:", "      dnsPolicy: None\n      initContainers:")), qd(chain(rep("      initContainers:", "      dnsPolicy: None\n      initContainers:"), rep("replicas: 3\n  selector", "replicas: 4\n  selector"))), nil, "dnsPolicy"},
+		{"dnsPolicy None (image)", "PATCH", qURL, qd(rep("      initContainers:", "      dnsPolicy: None\n      initContainers:")), qd(chain(rep("      initContainers:", "      dnsPolicy: None\n      initContainers:"), rep("web:1.4.2", "web:1.4.3"))), nil, "dnsPolicy"},
+		{"a capability added", "PATCH", qURL, qd(rep("          resources: {limits: {memory: 512Mi}}", "          securityContext: {capabilities: {add: [SYS_ADMIN]}}")), qd(chain(rep("          resources: {limits: {memory: 512Mi}}", "          securityContext: {capabilities: {add: [SYS_ADMIN]}}"), rep("web:1.4.2", "web:1.4.3"))), nil, ""},
+		{"privileged", "PATCH", qURL, qd(rep("          resources: {limits: {memory: 512Mi}}", "          securityContext: {privileged: true}")), qd(chain(rep("          resources: {limits: {memory: 512Mi}}", "          securityContext: {privileged: true}"), rep("web:1.4.2", "web:1.4.3"))), nil, ""},
+		{"a hostPort", "PATCH", qURL, qd(rep("          resources: {limits: {memory: 512Mi}}", "          ports: [{containerPort: 80, hostPort: 80}]")), qd(chain(rep("          resources: {limits: {memory: 512Mi}}", "          ports: [{containerPort: 80, hostPort: 80}]"), rep("web:1.4.2", "web:1.4.3"))), nil, "hostPort"},
+		{"a resource claim in the container", "PATCH", qURL, qd(rep("          resources: {limits: {memory: 512Mi}}", "          resources: {claims: [{name: gpu}]}")), qd(chain(rep("          resources: {limits: {memory: 512Mi}}", "          resources: {claims: [{name: gpu}]}"), rep("web:1.4.2", "web:1.4.3"))), nil, "claims"},
+		{"mount propagation", "PATCH", qURL, qd(rep("          resources: {limits: {memory: 512Mi}}", "          volumeMounts: [{name: t, mountPath: /x, mountPropagation: Bidirectional}]")), qd(chain(rep("          resources: {limits: {memory: 512Mi}}", "          volumeMounts: [{name: t, mountPath: /x, mountPropagation: Bidirectional}]"), rep("web:1.4.2", "web:1.4.3"))), nil, "mountPropagation"},
+		{"a namespace not named", "PATCH", qURL, before, qd(ann("example.com/owner: alice")), func(in *Input) { in.QuietNamespaces = []string{"other"} }, "--quiet-namespace"},
+		{"a paused Deployment's scale up", "PATCH", qURL, qd(rep("  replicas: 3\n", "  replicas: 3\n  paused: true\n")), qd(chain(rep("  replicas: 3\n", "  replicas: 3\n  paused: true\n"), rep("replicas: 3\n  paused", "replicas: 4\n  paused"))), nil, "paused"},
+		{"ReplicaSets unreadable", "PATCH", qURL, before, qd(rep("replicas: 3\n  selector", "replicas: 4\n  selector")), func(in *Input) { in.ReplicaSetsRead = false }, "ReplicaSets"},
+		{"two ReplicaSets with pods", "PATCH", qURL, before, qd(rep("web:1.4.2", "web:1.4.3")), func(in *Input) {
+			in.ReplicaSets = []map[string]any{{"spec": map[string]any{"replicas": float64(1)}}, {"spec": map[string]any{"replicas": float64(2)}}}
+		}, "rollout is in progress"},
+		{"the running ReplicaSet on another template", "PATCH", qURL, before, qd(rep("replicas: 3\n  selector", "replicas: 4\n  selector")), func(in *Input) {
+			in.ReplicaSets = []map[string]any{{"spec": map[string]any{"replicas": float64(3), "template": map[string]any{"metadata": map[string]any{"labels": map[string]any{"app": "web", "pod-template-hash": "x"}}, "spec": map[string]any{"containers": []any{map[string]any{"name": "web", "image": "old:1.0"}}}}}}}
+		}, "not on the Deployment's current template"},
 	}
 	for _, c := range cases {
 		mods := []func(*Input){}
@@ -718,17 +761,11 @@ func TestSameRepoPinned(t *testing.T) {
 // here, so TestMain sees them too (findingGated).
 func TestQuietFindingGated(t *testing.T) {
 	before := qd(nil)
-	priv := func(d string) string {
-		return strings.Replace(d, `          resources: {limits: {memory: 512Mi}}`, `          resources: {limits: {memory: 512Mi}}
-          securityContext: {privileged: true}`, 1)
-	}
-	bump := rep("web:1.4.2", "web:1.4.3")
 	for _, c := range []struct {
 		name, id      string
 		before, after string
 		mod           func(*Input)
 	}{
-		{"privileged pods, image bump", "KB141", priv(before), priv(qd(bump)), nil},
 		{"a server warning, annotation", "KB153", before, qd(rep("annotations: {example.com/team: shop}", "annotations: {example.com/team: checkout}")), func(in *Input) { in.Sim.Warnings = []string{"deprecated"} }},
 	} {
 		mods := []func(*Input){}
@@ -829,4 +866,19 @@ func TestResumeSaysWhatItReleases(t *testing.T) {
 	d := deploy("nginx:1.27", res512, rolling)
 	paused := strings.Replace(d, "replicas: 3", "replicas: 3\n  paused: true", 1)
 	must(t, eval(t, "PATCH", dURL, paused, d), "KB116", "rolls out whatever was changed in its pod template while it was paused")
+}
+
+// The running ReplicaSet on the Deployment's own template (its
+// pod-template-hash label aside) is a settled rollout.
+func TestRolloutSettled(t *testing.T) {
+	d := obj(t, qd(nil))
+	rt := copyAny(kobj.Get(d, "spec", "template"))
+	rt["metadata"].(map[string]any)["labels"].(map[string]any)["pod-template-hash"] = "abc"
+	rs := map[string]any{"spec": map[string]any{"replicas": float64(3), "template": rt}}
+	if why := RolloutSettled(d, []map[string]any{rs, {"spec": map[string]any{"replicas": float64(0)}}}, true); why != "" {
+		t.Fatal(why)
+	}
+	if why := RolloutSettled(d, nil, true); why != "" {
+		t.Fatal(why)
+	}
 }

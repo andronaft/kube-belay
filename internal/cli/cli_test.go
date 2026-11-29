@@ -400,3 +400,33 @@ func TestQuietProdServer(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Review round 6: server URLs are compared normalised.
+func TestQuietProdServerNormalised(t *testing.T) {
+	for _, c := range [][2]string{
+		{"https://api.dev.example.com", "https://api.dev.example.com/"},
+		{"https://API.dev.example.com", "https://api.dev.example.com"},
+		{"https://api.dev.example.com:443", "https://api.dev.example.com"},
+		{"https://api.dev.example.com", "https://api.dev.example.com:443"},
+		{"https://api.dev.example.com.", "https://api.dev.example.com"},
+		{"https://api.dev.example.com/", "https://api.dev.example.com//"},
+	} {
+		if quietProdServer(c[0], []string{c[1]}) == nil {
+			t.Errorf("%s and %s: not refused", c[0], c[1])
+		}
+	}
+	if quietProdServer("https://10.0.0.1:6443", []string{"https://api.dev.example.com:6443"}) != nil {
+		t.Error("an IP and a name are not compared (documented)")
+	}
+}
+
+func TestQuietNamespaceCheck(t *testing.T) {
+	for ns, ok := range map[string]bool{"shop": true, "team-a": true, "kube-system": false, "argocd": false, "*": false, "": false, "a b": false} {
+		if err := quietNamespaceCheck("quiet", []string{ns}); (err == nil) != ok {
+			t.Errorf("%q: %v", ns, err)
+		}
+	}
+	if quietNamespaceCheck("builtin", []string{"shop"}) == nil {
+		t.Error("needs --policy quiet")
+	}
+}

@@ -22,12 +22,14 @@ func quietHarness(t *testing.T, pol string) (*harness, *lines) {
 		"spec": map[string]any{"replicas": float64(2), "selector": map[string]any{"matchLabels": map[string]any{"app": "web"}},
 			"template": map[string]any{"metadata": map[string]any{"labels": map[string]any{"app": "web"}},
 				"spec": map[string]any{"containers": []any{map[string]any{"name": "web", "image": "nginx:1.25.3"}}}}}})
+	h.fake.put("/apis/apps/v1/namespaces/default/replicasets", map[string]any{"apiVersion": "apps/v1", "kind": "ReplicaSetList", "metadata": map[string]any{}, "items": []any{}})
 	h.fake.put("/apis/autoscaling/v2/namespaces/default/horizontalpodautoscalers", map[string]any{"apiVersion": "autoscaling/v2", "kind": "HorizontalPodAutoscalerList", "metadata": map[string]any{}, "items": []any{}})
 	h.fake.mu.Unlock()
 	out := &lines{}
 	h.srv.Out = out
 	h.srv.SetQuiet(true)
 	h.srv.SetQuietAnnotationDomains([]string{"example.com"})
+	h.srv.SetQuietNamespaces([]string{"default"})
 	return h, out
 }
 
@@ -442,4 +444,20 @@ func TestQuietTimeoutCountsAsANo(t *testing.T) {
 		t.Fatal("a timed-out prompt did not block the object")
 	}
 	h.q.StopAll(approve.Verdict{Action: policy.Deny, By: "kube-belay"})
+}
+
+// Review round 6: a quiet scale up the API server refused gives its pods
+// back, so the session count is what was added.
+func TestQuietRefusedScaleUpGivesThePodsBack(t *testing.T) {
+	h, _ := quietHarness(t, "")
+	h.fake.mu.Lock()
+	h.fake.failReal = 409
+	h.fake.mu.Unlock()
+	h.do("PATCH", depPath, `{"spec":{"replicas":3}}`, nil)
+	h.srv.qs.mu.Lock()
+	n := h.srv.qs.podsAdded
+	h.srv.qs.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("%d pods counted", n)
+	}
 }

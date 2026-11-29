@@ -11,6 +11,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -42,7 +43,8 @@ func Serve(args []string, stdout, stderr io.Writer) int {
 	kctx := fs.String("context", "", "kubeconfig context (default: the current one)")
 	policyPath := fs.String("policy", "", "policy file, \"builtin\" for the built-in defaults, or \"quiet\" (EXPERIMENTAL) for the built-in defaults with quiet mode on the contexts named with --quiet-context (default: ~/.config/kube-belay/belay.yaml, else the built-in defaults; ./belay.yaml is used only when named here)")
 	var quietNames names
-	var quietDomains names
+	var quietDomains, quietNamespaces names
+	fs.Var(&quietNamespaces, "quiet-namespace", "with --policy quiet (EXPERIMENTAL): a namespace, by its exact name, where quiet mode applies (repeat for more; no wildcards; none named means nothing passes quietly)")
 	fs.Var(&quietDomains, "quiet-annotation-domain", "with --policy quiet (EXPERIMENTAL): a domain of your own whose annotation keys (domain/key) may change quietly on Deployments and StatefulSets (repeat for more; exact, no wildcards; a domain Kubernetes or a common tool acts on is refused)")
 	fs.Var(&quietNames, "quiet-context", "with --policy quiet (EXPERIMENTAL): a kubeconfig context, by its exact name, where a write whose dry run is one of three recognised changes passes without asking you (repeat for more; no wildcards; a name with \"prod\" in it is refused)")
 	observe := fs.Bool("observe", false, "OBSERVE MODE: block and hold nothing; still dry-run, explain and log every write, and print a summary and a suggested belay.yaml at the end. It protects nothing.")
@@ -100,6 +102,9 @@ func Serve(args []string, stdout, stderr io.Writer) int {
 	}
 	if err == nil {
 		err = quietDomainCheck(*policyPath, quietDomains)
+	}
+	if err == nil {
+		err = quietNamespaceCheck(*policyPath, quietNamespaces)
 	}
 	if err == nil {
 		err = quietPolicyFile(*policyPath, policy.UserFile())
@@ -165,7 +170,10 @@ func Serve(args []string, stdout, stderr io.Writer) int {
 	srv.SetShowReads(*showReads)
 	srv.SetQuiet(quietOn)
 	srv.SetQuietAnnotationDomains(quietDomains)
-
+	srv.SetQuietNamespaces(quietNamespaces)
+	if quietOn && len(quietNamespaces) == 0 {
+		quietLines = append(quietLines, "quiet mode: no namespace named with --quiet-namespace, so nothing passes quietly")
+	}
 	// Say loudly which rules are in force and everything in them that is
 	// weaker than the built-in defaults: a policy file the agent wrote must
 	// not weaken kube-belay unseen (R2-H3 of the round-2 review).
@@ -470,7 +478,7 @@ func quietCheck(policyFlag string, named []string, observe bool, ctx, cluster, h
 	if !on {
 		return false, []string{fmt.Sprintf("  quiet     OFF: context %q is not one you named with --quiet-context (%s); every write asks as with --policy builtin", ctx, strings.Join(named, ", "))}, nil
 	}
-	return true, []string{fmt.Sprintf("EXPERIMENTAL quiet mode on context %q: a write passes without you when kube-belay recognises its dry run as one of three changes and nothing else (an annotation under a domain you named on a Deployment or StatefulSet; more replicas on a Deployment no autoscaler targets, within ×2 and +10 this session; an image tag upgraded within its major version of the same repository on a Deployment without data volumes). Such a write is sent with the resourceVersion kube-belay read added, so the API server refuses it if the object changed. Each is printed here and logged. Four of five review rounds found a way through it (docs/quiet.md)", ctx)}, nil
+	return true, []string{fmt.Sprintf("EXPERIMENTAL quiet mode on context %q: in the namespaces you named, a write passes without you when kube-belay recognises its dry run as one of three changes and nothing else (an annotation under a domain you named on a Deployment or StatefulSet; more replicas on a Deployment no autoscaler targets, within ×2 and +10 this session; an image tag upgraded within its major version of the same repository on a Deployment without data volumes). Such a write is sent with the resourceVersion kube-belay read added, so the API server refuses it if the object changed. Each is printed here and logged. Five of six review rounds found a way through it (docs/quiet.md)", ctx)}, nil
 }
 
 func quietNote(on bool, ctx string) string {
@@ -514,10 +522,44 @@ func quietDomainCheck(policyFlag string, domains []string) error {
 // kubeconfig whose context or cluster name contains "prod" points at the
 // same API server: a context named dev for a production server.
 func quietProdServer(server string, prodServers []string) error {
-	norm := func(u string) string { return strings.TrimRight(strings.ToLower(strings.TrimSpace(u)), "/") }
+	norm := normalServer
 	for _, p := range prodServers {
 		if norm(p) == norm(server) {
 			return fmt.Errorf("--policy quiet: refused, another context of your kubeconfig with \"prod\" in its name points at the same API server %s; quiet mode is for clusters you can afford to break", p)
+		}
+	}
+	return nil
+}
+
+// normalServer is a server URL for comparing: lower case, no trailing dot
+// on the host, the default port written out, no trailing slashes. An IP
+// and a name for the same server still differ.
+func normalServer(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return strings.TrimRight(strings.ToLower(strings.TrimSpace(raw)), "/")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	port := u.Port()
+	if port == "" {
+		port = map[string]string{"https": "443", "http": "80"}[scheme]
+	}
+	return scheme + "://" + host + ":" + port + strings.TrimRight(u.Path, "/")
+}
+
+// quietNamespaceCheck refuses a namespace that is not a plain exact name,
+// or that belongs to the cluster or its tooling by name.
+func quietNamespaceCheck(policyFlag string, nss []string) error {
+	if len(nss) > 0 && policyFlag != policy.QuietName {
+		return errors.New("--quiet-namespace needs --policy quiet")
+	}
+	for _, n := range nss {
+		switch {
+		case n == "" || strings.ContainsAny(n, "*?[]/ "):
+			return fmt.Errorf("--quiet-namespace %q: name each namespace exactly, no wildcards", n)
+		case consequence.SystemNamespace(n):
+			return fmt.Errorf("--quiet-namespace %q: refused, the name says it belongs to the cluster or its tooling", n)
 		}
 	}
 	return nil

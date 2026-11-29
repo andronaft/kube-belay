@@ -243,6 +243,7 @@ func need(t *testing.T) *Env {
 	env.srv.SetQuiet(false)
 	env.srv.SetQuietAnnotationDomains(nil)
 	env.srv.ResetQuietSession()
+	env.srv.SetQuietNamespaces(nil)
 	for env.q.Len() > 0 {
 		// Do not let one failed test cascade: refuse what it left behind.
 		a, _ := env.q.Next(context.Background())
@@ -334,6 +335,11 @@ func hasFinding(t *testing.T, a *approve.Ask, id string, contains ...string) {
 func (e *Env) namespace(t *testing.T, name string) string {
 	t.Helper()
 	e.setup(t, "", "create", "namespace", name)
+	if e.srv.Quiet() {
+		// Quiet mode applies only in namespaces the person names: the
+		// quiet tests name each one they make.
+		e.srv.AddQuietNamespace(name)
+	}
 	return name
 }
 

@@ -141,6 +141,7 @@ func TestW3QuietEverydayActions(t *testing.T) {
 				ns = "w3-day-quiet"
 			}
 			e.namespace(t, ns)
+			e.srv.SetQuietNamespaces([]string{ns}) // the person names it: serve --quiet-namespace
 			// Set up as a person would have: with kubectl apply, so each
 			// object carries kubectl's last-applied record.
 			e.setup(t, strings.ReplaceAll(w3Day, "NS", ns), "apply", "-f", "-")

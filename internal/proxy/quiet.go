@@ -13,6 +13,9 @@ import (
 	"sync"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+
 	"github.com/andronaft/kube-belay/internal/audit"
 	"github.com/andronaft/kube-belay/internal/classify"
 	"github.com/andronaft/kube-belay/internal/consequence"
@@ -43,6 +46,8 @@ type quietState struct {
 	recent []time.Time
 	// domains are the annotation domains the person named.
 	domains []string
+	// namespaces are the namespaces the person named for quiet mode.
+	namespaces []string
 	// inflight are the quiet forwards not finished yet (id → what).
 	inflight map[string]string
 	// podsAdded are the pods quiet scale ups added (or reserved) this
@@ -209,10 +214,59 @@ func (s *Server) judgeQuiet(p *request) consequence.QuietVerdict {
 	s.scaleFacts(p, in)
 	s.qs.mu.Lock()
 	in.AnnotationDomains = s.qs.domains
+	in.QuietNamespaces = s.qs.namespaces
 	left := int64(consequence.QuietPodBudget) - s.qs.podsAdded
 	s.qs.mu.Unlock()
 	in.ScaleBudget = &left
+	if p.req.GroupResource() == "apps/deployments" {
+		d := p.sim.Before
+		if p.req.Subresource == "scale" {
+			d = in.ScaleTarget
+		}
+		in.ReplicaSets, in.ReplicaSetsRead = s.ownedReplicaSets(p, d)
+	}
 	return consequence.Quiet(in, p.findings)
+}
+
+// ownedReplicaSets lists the ReplicaSets of the Deployment's namespace that
+// it controls (an ownerReference to its uid); read is false when they could
+// not be listed in full.
+func (s *Server) ownedReplicaSets(p *request, d map[string]any) (out []map[string]any, read bool) {
+	uid := kobj.Str(d, "metadata", "uid")
+	if d == nil || uid == "" || s.Up.Dynamic == nil {
+		return nil, false
+	}
+	ctx, cancel := context.WithTimeout(p.r.Context(), s.Blast.BudgetFor())
+	defer cancel()
+	l, err := s.Up.Dynamic.Resource(schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "replicasets"}).
+		Namespace(p.req.Namespace).List(ctx, metav1.ListOptions{Limit: 500})
+	if err != nil || l.GetContinue() != "" {
+		return nil, false
+	}
+	for _, it := range l.Items {
+		for _, o := range it.GetOwnerReferences() {
+			if string(o.UID) == uid && o.Controller != nil && *o.Controller {
+				out = append(out, it.Object)
+			}
+		}
+	}
+	return out, true
+}
+
+// SetQuietNamespaces sets the namespaces quiet mode applies in (serve
+// --quiet-namespace); none means nothing passes quietly.
+func (s *Server) SetQuietNamespaces(ns []string) {
+	s.qs.mu.Lock()
+	s.qs.namespaces = append([]string(nil), ns...)
+	s.qs.mu.Unlock()
+}
+
+// AddQuietNamespace adds one namespace quiet mode applies in (the tests
+// name each namespace they make).
+func (s *Server) AddQuietNamespace(ns string) {
+	s.qs.mu.Lock()
+	s.qs.namespaces = append(s.qs.namespaces, ns)
+	s.qs.mu.Unlock()
 }
 
 // reserveQuiet takes one of the QuietFlood slots of the last
@@ -247,9 +301,23 @@ func (s *Server) reserveQuiet(pods int64) string {
 		return flood
 	}
 	s.qs.recent = append(s.qs.recent, now)
-	s.qs.podsAdded += pods // reserved; a write that fails keeps them taken
+	s.qs.podsAdded += pods // reserved; given back if the API server refuses the write
 	s.qs.mu.Unlock()
 	return ""
+}
+
+// releasePods gives back the pods a quiet scale up reserved when the API
+// server refused it, so the session's count is what was added.
+func (s *Server) releasePods(n int64) {
+	if n <= 0 {
+		return
+	}
+	s.qs.mu.Lock()
+	s.qs.podsAdded -= n
+	if s.qs.podsAdded < 0 {
+		s.qs.podsAdded = 0
+	}
+	s.qs.mu.Unlock()
 }
 
 // podsAdded is how many pods a quiet scale up adds (0 for other shapes).
@@ -404,9 +472,11 @@ func (s *Server) quietDone(p *request, v consequence.QuietVerdict, code int, mis
 		s.printf("%s  write  QUIET  %s %s %s: %s; no answer reached the agent (it went away, or the API server did not answer); not counted, the log has it", s.clock(), p.id, req.Action(), target, what)
 		return
 	case code == http.StatusConflict:
+		s.releasePods(podsAdded(p))
 		s.printf("%s  write  QUIET  %s %s %s: %s; refused by the API server (changed in between), not counted", s.clock(), p.id, req.Action(), target, what)
 		return
 	case code/100 != 2:
+		s.releasePods(podsAdded(p))
 		s.printf("%s  write  QUIET  %s %s %s: %s; the API server answered HTTP %d, nothing counted", s.clock(), p.id, req.Action(), target, what, code)
 		return
 	}
