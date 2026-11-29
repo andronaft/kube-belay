@@ -420,3 +420,7 @@ func insertBeforeDashDash(args []string, flag string) []string {
 	}
 	return append(args, flag)
 }
+
+// PreviewFlagTable is the generated flag table, for the envtest test that
+// measures it again on the real clients.
+func PreviewFlagTable() map[string]map[string]string { return generatedFlags }

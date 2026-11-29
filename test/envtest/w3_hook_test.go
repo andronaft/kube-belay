@@ -23,15 +23,23 @@ import (
 // its decision, its reason and what preview sent to the API server.
 func (e *Env) hook(t *testing.T, command string) (string, string, []wire) {
 	t.Helper()
-	l := &wireLog{}
-	cli.PreviewWrap = func(rt http.RoundTripper) http.RoundTripper { l.next = rt; return l }
 	in, _ := json.Marshal(map[string]any{
 		"session_id": "s", "cwd": t.TempDir(), "permission_mode": "default", "hook_event_name": "PreToolUse",
 		"tool_name": "Bash", "tool_input": map[string]any{"command": command, "description": "x"}, "tool_use_id": "toolu_1",
 	})
-	cli.HookStdin = bytes.NewReader(in)
+	return e.hookRaw(t, string(in))
+}
+
+// hookRaw runs the hook on a raw hook input.
+func (e *Env) hookRaw(t *testing.T, in string) (string, string, []wire) {
+	t.Helper()
+	l := &wireLog{}
+	cli.PreviewWrap = func(rt http.RoundTripper) http.RoundTripper { l.next = rt; return l }
+	cli.HookStdin = strings.NewReader(in)
 	t.Cleanup(func() { cli.PreviewWrap, cli.HookStdin = nil, os.Stdin })
-	t.Setenv("PATH", assetDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if !strings.Contains(os.Getenv("PATH"), assetDir) {
+		t.Setenv("PATH", assetDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	}
 	t.Setenv("HOME", e.home)
 	t.Setenv("KUBECONFIG", e.adminKubeconfig(t)) // the person's kubeconfig, as Claude Code's environment has it
 	t.Setenv("CLAUDE_PROJECT_DIR", "")
@@ -88,7 +96,7 @@ func TestW3HookOnARealDestructiveCommand(t *testing.T) {
 	}
 
 	// A scale to zero, with --context: the context goes to preview.
-	decision, reason, _ = e.hook(t, "kubectl --context e scale deployment/web -n "+ns+" --replicas=0")
+	decision, reason, _ = e.hook(t, "kubectl scale deployment/web --context e -n "+ns+" --replicas=0")
 	if decision != "ask" || !strings.Contains(reason, "KB114") {
 		t.Errorf("scale with --context: %q\n%s", decision, reason)
 	}
