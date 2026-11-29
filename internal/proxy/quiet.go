@@ -314,7 +314,7 @@ func (s *Server) forwardQuiet(w http.ResponseWriter, p *request, v consequence.Q
 		return // the client went away or the API server did not answer; nothing is written to it
 	}
 	if buf.overflow {
-		mismatch = "the API server's answer was larger than " + fmt.Sprint(QuietAnswerLimit>>20) + " MiB, so kube-belay could not compare it"
+		mismatch = "the API server's answer was larger than " + fmt.Sprint(QuietAnswerLimit>>10) + " KiB, so kube-belay could not compare it"
 		return
 	}
 	var warnings []string
@@ -343,8 +343,8 @@ func (s *Server) forwardQuiet(w http.ResponseWriter, p *request, v consequence.Q
 
 // QuietAnswerLimit is how much of the API server's answer to a quiet write
 // kube-belay keeps to compare; a larger answer is passed on as it comes and
-// reported as not compared.
-const QuietAnswerLimit = 2 * MaxBody
+// reported as not compared. (A variable so tests can make it small.)
+var QuietAnswerLimit = 2 * MaxBody
 
 // quietDone prints, counts and logs what happened to a quiet write.
 func (s *Server) quietDone(p *request, v consequence.QuietVerdict, code int, mismatch string, gone bool) {

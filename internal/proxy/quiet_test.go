@@ -284,6 +284,9 @@ func TestQuietFloodSwitchesItOff(t *testing.T) {
 // are told it could not be compared (review round 2, F5: the handler gave
 // up after the write, with no line and no count).
 func TestQuietHugeAnswer(t *testing.T) {
+	old := QuietAnswerLimit
+	QuietAnswerLimit = 64 << 10
+	t.Cleanup(func() { QuietAnswerLimit = old })
 	h, out := quietHarness(t, "")
 	h.fake.mu.Lock()
 	h.fake.objs[depPath]["metadata"].(map[string]any)["annotations"].(map[string]any)["example.com/big"] = strings.Repeat("<", QuietAnswerLimit+1024)
