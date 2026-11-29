@@ -43,6 +43,17 @@ func TestNotifyOncePerPrompt(t *testing.T) {
 	select {
 	case id := <-got:
 		t.Fatalf("a second notification (%s) for the same prompt", id)
-	case <-time.After(300 * time.Millisecond):
+	case <-time.After(Guard + 200*time.Millisecond):
+	}
+	// Answer the prompt, so the terminal goroutine is not left reading
+	// keys when the pseudo-terminal closes (its descriptor number is
+	// reused by the next test's).
+	if _, err := m.Write([]byte("n")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-a.Result():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the prompt was not answered")
 	}
 }
