@@ -39,7 +39,7 @@ var HookStdin io.Reader = os.Stdin
 // replace it; ctx is cancelled when the hook gives up waiting.
 var hookRunPreview = func(ctx context.Context, dir string, args []string) ([]byte, string, int) {
 	var out, errb bytes.Buffer
-	code := preview(args, strings.NewReader(""), dir, &out, &errb)
+	code := preview(ctx, args, strings.NewReader(""), dir, &out, &errb)
 	return out.Bytes(), errb.String(), code
 }
 
@@ -137,7 +137,16 @@ func hookDecide(in io.Reader, budget time.Duration) hookDecision {
 	if err := json.Unmarshal(raw, &hin); err != nil {
 		return ask("kube-belay could not read the hook's input (it is not valid JSON), so it did not look at this command. Nothing was run.")
 	}
-	if hin.Event != "PreToolUse" || hin.Tool != "Bash" {
+	if hin.Event != "PreToolUse" {
+		return hookDecision{decision: hookSilent}
+	}
+	if hin.Tool != "Bash" {
+		// PowerShell, Monitor (a Bash matcher also runs on its commands) or
+		// any other tool that carries a command: kube-belay reads Bash
+		// commands only, and says so when the command names a client.
+		if hin.ToolInput.Command != nil && mentionsClient(*hin.ToolInput.Command) {
+			return ask("kube-belay did not look at this command: it reads commands of the Bash tool only, and this is the " + hookText(hin.Tool, 40) + " tool. Nothing was run.")
+		}
 		return hookDecision{decision: hookSilent}
 	}
 	if hin.ToolInput.Command == nil {
@@ -155,14 +164,15 @@ func hookDecide(in io.Reader, budget time.Duration) hookDecision {
 	if isRead(client, argv[1:]) {
 		return hookDecision{decision: hookSilent}
 	}
-	cargs, kctx, why := takeContext(client, argv[1:])
+	c, err := parseClient(argv, true)
+	if err != nil {
+		return ask("kube-belay did not preview this command: " + hookText(err.Error(), 300) + ". Nothing was run.")
+	}
+	cargs, kctx, why := takeContext(c)
 	if why != "" {
 		return ask("kube-belay did not preview this command: " + why + ". Nothing was run.")
 	}
-	if _, _, _, _, err := previewCommand(append([]string{client}, cargs...)); err != nil {
-		return ask("kube-belay did not preview this command: " + hookText(err.Error(), 300) + ". Nothing was run.")
-	}
-	if why := hookRefuses(client, cargs); why != "" {
+	if why := hookRefuses(c); why != "" {
 		return ask("kube-belay did not preview this command: " + why + ". Nothing was run.")
 	}
 	// The client runs where the agent's command would: relative -f paths
@@ -203,6 +213,12 @@ func hookDecide(in io.Reader, budget time.Duration) hookDecision {
 	select {
 	case r = <-ch:
 	case <-ctx.Done():
+		// The preview kills the client's process group when ctx ends; give
+		// it a moment, so that nothing it started outlives the hook.
+		select {
+		case <-ch:
+		case <-time.After(hookReap):
+		}
 		d := ask(fmt.Sprintf("kube-belay's preview of this command did not finish in %s, so kube-belay does not know what it would do. Nothing was changed by the preview.", budget))
 		d.ran = true
 		return d
@@ -211,6 +227,10 @@ func hookDecide(in io.Reader, budget time.Duration) hookDecision {
 	d.ran = true
 	return d
 }
+
+// hookReap is how long the hook waits, after its time is up, for the
+// preview to kill the client and return.
+var hookReap = 4 * time.Second
 
 // clientTimeout leaves the preview room to report after it stops the
 // client, inside the hook's own budget.
@@ -260,10 +280,40 @@ func plainCommand(cmd string) ([]string, string) {
 	if len(argv) == 0 {
 		return nil, "it is empty"
 	}
+	for _, w := range argv {
+		if why := wordExpands(w); why != "" {
+			return nil, why
+		}
+	}
 	if argv[0] != "kubectl" && argv[0] != "helm" {
 		return nil, fmt.Sprintf("it does not start with the word kubectl or helm (it starts with %q; a path, a wrapper such as sudo, env, xargs or command, a variable assignment, an alias or a kubectl-… program is not looked through)", hookText(argv[0], 40))
 	}
 	return argv, ""
+}
+
+// wordExpands says why a word of allowed characters would still be changed
+// by bash or zsh (review of the hook, F4), or returns "".
+//
+//   - zsh: a word that starts with "=" is replaced by the path of the
+//     command it names (`=zz` becomes /some/dir/zz, EQUALS is on by
+//     default); with MAGIC_EQUAL_SUBST, so is the part after "=" or ":" in
+//     an argument that looks like an assignment (`--filename==zz`, `a:=zz`).
+//   - "%" at the start of a word is a job reference in both shells' job
+//     builtins; refused so that no word starts with it.
+//   - "~" (tilde expansion, also after "=" and ":") is refused as a
+//     character already, and "+", "@", ":", ",", "." and "/" have no
+//     meaning to either shell outside the forms refused above (extglob's
+//     +(…) and @(…) need parentheses, brace expansion needs braces).
+func wordExpands(w string) string {
+	switch {
+	case strings.HasPrefix(w, "="):
+		return fmt.Sprintf("a word that starts with = (%s), which zsh replaces with the path of a command", hookText(w, 40))
+	case strings.Contains(w, "=="), strings.Contains(w, ":="):
+		return fmt.Sprintf("== or := in a word (%s), which zsh can expand to the path of a command", hookText(w, 40))
+	case strings.HasPrefix(w, "%"):
+		return fmt.Sprintf("a word that starts with %% (%s)", hookText(w, 40))
+	}
+	return ""
 }
 
 // shellMeaning names the class of a character that is not plain to the
@@ -347,140 +397,99 @@ var hookReads = map[string]struct {
 	},
 }
 
-// isRead reports whether a kubectl or helm command only reads. It decides
-// by its first words only, and errs towards "not a read": a flag it does
-// not know may swallow the next word, which then is not a read verb.
+// isRead reports whether a kubectl or helm command only reads: its first
+// argument is a read subcommand (and, where it has children, its second a
+// read child). Nothing may come before the subcommand: a flag there can
+// change which subcommand cobra runs (review of the hook, F1/F2), so such
+// a command is not a read. There is no --help shortcut: `-h` may be a
+// flag's value (`kubectl delete -f -h`).
 func isRead(client string, args []string) bool {
-	spec := previewClients[client]
-	var words []string
-	skip := false
-	for _, a := range args {
-		if a == "--" {
-			break
-		}
-		if a == "-h" || a == "--help" {
-			return true // help changes nothing
-		}
-		if skip {
-			skip = false
-			continue
-		}
-		if strings.HasPrefix(a, "-") {
-			if !strings.Contains(a, "=") && (spec.valueFlags[a] || spec.forbidden[a] != "" || len(a) == 2 && strings.ContainsRune(spec.shortValue, rune(a[1]))) {
-				skip = true
-			}
-			continue
-		}
-		words = append(words, a)
-		if len(words) == 2 {
-			break
-		}
-	}
-	if len(words) == 0 {
+	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
 		return false
 	}
 	r := hookReads[client]
-	if r.verbs[words[0]] {
+	if r.verbs[args[0]] {
 		return true
 	}
-	if sub, ok := r.sub[words[0]]; ok && len(words) > 1 {
-		return sub[words[1]]
+	if sub, ok := r.sub[args[0]]; ok && len(args) > 1 {
+		return sub[args[1]]
 	}
 	return false
 }
 
 // takeContext removes kubectl's --context (helm's --kube-context) from the
-// client's arguments and returns it: preview refuses the flag on the
-// client, but its own --context picks the same context of your kubeconfig
-// the real command would use.
-func takeContext(client string, args []string) (out []string, kctx, why string) {
-	name := "--context"
-	if client == "helm" {
-		name = "--kube-context"
-	}
+// checked command and returns it: preview refuses the flag on the client,
+// but its own --context picks the same context of your kubeconfig the real
+// command would use. It is found by the same flag reading that checked
+// the command, so a "--context" that is another flag's value is not taken.
+func takeContext(c *clientCommand) (args []string, kctx, why string) {
+	name := contextFlag[c.client]
+	drop := map[int]bool{}
 	n := 0
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		if a == "--" {
-			out = append(out, args[i:]...)
-			break
+	for _, f := range c.flags {
+		if f.name != name {
+			continue
 		}
-		switch {
-		case a == name:
-			if i+1 >= len(args) || args[i+1] == "" || strings.HasPrefix(args[i+1], "-") {
-				return nil, "", name + " has no value"
-			}
-			kctx = args[i+1]
-			i++
-			n++
-		case strings.HasPrefix(a, name+"="):
-			kctx = strings.TrimPrefix(a, name+"=")
-			if kctx == "" {
-				return nil, "", name + " has no value"
-			}
-			n++
-		default:
-			out = append(out, a)
+		if f.value == "" {
+			return nil, "", "--" + name + " has no value"
+		}
+		kctx = f.value
+		n++
+		for k := 0; k < f.n; k++ {
+			drop[f.at+k] = true
 		}
 	}
 	if n > 1 {
-		return nil, "", name + " is given more than once"
+		return nil, "", "--" + name + " is given more than once"
 	}
-	return out, kctx, ""
+	for i, a := range c.args {
+		if !drop[i] {
+			args = append(args, a)
+		}
+	}
+	return args, kctx, ""
 }
 
 // hookLocalFlags are flags the hook does not preview because the client
-// would write a file where the agent says, or fetch from where the agent
-// says, before the person has agreed to anything. preview itself allows
-// them (a person at a terminal runs preview on purpose); the hook runs
-// the agent's text unasked.
+// would fetch from, or read its configuration from, where the agent says,
+// before the person has agreed to anything. preview itself allows them (a
+// person at a terminal runs preview on purpose); the hook runs the agent's
+// text unasked. Flags that write files or start programs are refused by
+// preview itself.
 var hookLocalFlags = map[string]map[string]string{
 	"kubectl": {
-		"--cache-dir": "it writes kubectl's cache to a folder the command names", "--profile": "it writes a profile file",
-		"--profile-output": "it writes a profile file where the command says", "--log-file": "it writes a log file where the command says",
-		"--log-dir": "it writes log files where the command says", "-k": "a kustomization can name remote bases that kubectl would fetch",
-		"--kustomize": "a kustomization can name remote bases that kubectl would fetch",
+		"kustomize": "a kustomization can name remote bases that kubectl would fetch",
 	},
 	"helm": {
-		"--output-dir": "it writes the rendered chart where the command says", "--repository-cache": "it writes Helm's cache where the command says",
-		"--repository-config": "it reads repositories from a file the command names and fetches from them",
-		"--registry-config":   "it reads registry credentials from a file the command names",
-		"--content-cache":     "it writes Helm's cache where the command says", "--dependency-update": "it fetches chart dependencies",
-		"--dep-up": "it fetches chart dependencies", "--repo": "it fetches the chart from a repository the command names",
+		"repo":              "it fetches the chart from a repository the command names",
+		"repository-config": "it reads repositories from a file the command names and fetches from them",
+		"registry-config":   "it reads registry credentials from a file the command names",
+		"repository-cache":  "it uses a cache folder the command names",
+		"content-cache":     "it uses a cache folder the command names",
 	},
 }
 
 // hookRefuses says why the hook does not run a command preview accepts.
-func hookRefuses(client string, args []string) string {
-	flags := hookLocalFlags[client]
-	dashdash := false
-	for i, a := range args {
+func hookRefuses(c *clientCommand) string {
+	for _, a := range c.args {
 		if strings.Contains(a, "://") {
 			return "it names a URL (" + hookText(a, 80) + "), which the client would fetch before you agreed to anything"
 		}
+	}
+	for _, f := range c.flags {
+		if why, bad := hookLocalFlags[c.client][f.name]; bad {
+			return "--" + f.name + ": " + why + ", before you agreed to anything"
+		}
+		if f.value == "-" {
+			return "--" + f.name + " - reads standard input, which the hook does not have"
+		}
+	}
+	for _, a := range c.args {
 		if a == "--" {
-			dashdash = true
+			break
 		}
-		if dashdash {
-			continue
-		}
-		name, _, _ := strings.Cut(a, "=")
-		if why, bad := flags[name]; bad {
-			return name + ": " + why + ", before you agreed to anything"
-		}
-		if a == "-" || (a == "-f" || a == "--filename" || a == "--values") && i+1 < len(args) && args[i+1] == "-" || a == "-f=-" || a == "--filename=-" || a == "--values=-" {
+		if a == "-" {
 			return "it reads standard input, which the hook does not have"
-		}
-		if client == "kubectl" && strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.ContainsRune(a, 'k') {
-			// -k in a cluster of one-letter flags (-Rk): booleans come first.
-			for _, ch := range a[1:] {
-				if ch == 'k' {
-					return "-k: " + flags["-k"] + ", before you agreed to anything"
-				}
-				if strings.ContainsRune(previewClients[client].shortValue, ch) {
-					break
-				}
-			}
 		}
 	}
 	return ""
@@ -529,6 +538,17 @@ func hookText(s string, n int) string {
 
 const hookShown = 3 // findings shown in the prompt; the rest are counted
 
+// hookServerText are the findings whose message quotes what the API server
+// said, which can repeat text from the command itself (an object name the
+// agent wrote comes back in a "not found" or "invalid" message). In the
+// prompt they are shown by rule and reason only (review of the hook, F6);
+// `kube-belay preview` shows the server's words, quoted as its words.
+var hookServerText = map[string]string{
+	"KB151": "the API server refused this write in the dry run (its message is not shown here, because it can repeat the command's own text; kube-belay preview -- … shows it)",
+	"KB152": "kube-belay could not dry-run this write, so nothing is known about what it does",
+	"KB153": "the API server returned a warning on the dry run (not shown here; kube-belay preview -- … shows it)",
+}
+
 // previewDecision turns preview's JSON report into the hook's answer.
 func previewDecision(out []byte, serr string, code int) hookDecision {
 	var rep previewReport
@@ -543,7 +563,9 @@ func previewDecision(out []byte, serr string, code int) hookDecision {
 		return ask("kube-belay could not preview this command, so it does not know what it would do: " + hookText(first, 200) + ".")
 	}
 	var b strings.Builder
-	b.WriteString("kube-belay preview (a dry run on the API server; nothing was changed): ")
+	// The context and server first: the Bash tool's shell may use another
+	// kubeconfig or an alias, and then this is not the cluster it changes.
+	fmt.Fprintf(&b, "kube-belay preview on context %s (%s), a dry run; nothing was changed: ", hookText(rep.Context, 60), hookText(rep.Cluster, 80))
 	type item struct {
 		f      consequence.Finding
 		target string
@@ -560,12 +582,10 @@ func previewDecision(out []byte, serr string, code int) hookDecision {
 	}
 	sort.SliceStable(items, func(i, j int) bool { return items[i].f.Severity.Rank() > items[j].f.Severity.Rank() })
 	switch n := len(rep.Writes); {
+	case n == 0 && rep.ExitCode != 0:
+		fmt.Fprintf(&b, "%s FAILED (status %d) before it sent a write kube-belay saw, so kube-belay does NOT know what this command would do (its output is not shown).", rep.Client, rep.ExitCode)
 	case n == 0:
-		b.WriteString("the command sent no write")
-		if rep.ExitCode != 0 {
-			fmt.Fprintf(&b, " (%s ended with status %d; its output is not shown)", rep.Client, rep.ExitCode)
-		}
-		b.WriteString(".")
+		b.WriteString("the command sent no write.")
 	default:
 		fmt.Fprintf(&b, "%d write(s)", n)
 		if rep.Worst != "" {
@@ -578,7 +598,11 @@ func previewDecision(out []byte, serr string, code int) hookDecision {
 			fmt.Fprintf(&b, "\n… and %d more finding(s).", len(items)-hookShown)
 			break
 		}
-		fmt.Fprintf(&b, "\n%s %s %s", sevMark(it.f.Severity), hookText(it.f.ID, 8), hookText(it.f.Message, 160))
+		msg := it.f.Message
+		if fixed, ok := hookServerText[it.f.ID]; ok {
+			msg = fixed
+		}
+		fmt.Fprintf(&b, "\n%s %s %s", sevMark(it.f.Severity), hookText(it.f.ID, 8), hookText(msg, 160))
 	}
 	if noFinding > 0 && len(rep.Writes) > 0 {
 		fmt.Fprintf(&b, "\n%d write(s) with no finding.", noFinding)
@@ -588,6 +612,12 @@ func previewDecision(out []byte, serr string, code int) hookDecision {
 	}
 	if rep.Refused > 0 {
 		fmt.Fprintf(&b, "\n%d write(s) were REFUSED in the dry run and NOT judged (the real command may still send them).", rep.Refused)
+	}
+	if n := len(rep.RefusedRequests); n > 0 {
+		fmt.Fprintf(&b, "\n%d request(s) REFUSED by kube-belay and NOT previewed (exec, attach, port-forward, proxy, a token or a protocol upgrade): what they would do is not known.", n)
+	}
+	if len(rep.Writes) > 0 && rep.ExitCode != 0 {
+		fmt.Fprintf(&b, "\n%s ended with status %d: writes it would send after that point are not shown.", rep.Client, rep.ExitCode)
 	}
 	if rep.Stopped != "" {
 		b.WriteString("\nThe client was stopped before it finished; writes after that are not shown.")
@@ -628,7 +658,7 @@ func hookPrintSettings(stdout, stderr io.Writer, budget time.Duration) int {
 		"hooks": map[string]any{
 			"PreToolUse": []any{
 				map[string]any{
-					"matcher": "Bash",
+					"matcher": "Bash|PowerShell",
 					"hooks": []any{map[string]any{
 						"type":          "command",
 						"command":       exe,
