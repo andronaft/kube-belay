@@ -60,17 +60,22 @@ type previewWrite struct {
 }
 
 type previewReport struct {
-	Command  []string       `json:"command"`
-	Context  string         `json:"context"`
-	Cluster  string         `json:"cluster"`
-	Changed  bool           `json:"changed"` // always false
-	Writes   []previewWrite `json:"writes"`
-	Worst    string         `json:"worstSeverity,omitempty"`
-	Unknown  int            `json:"couldNotPreview"`
-	Client   string         `json:"client"`
-	ExitCode int            `json:"clientExitCode"`
-	Stopped  string         `json:"clientStopped,omitempty"`
-	Note     string         `json:"note,omitempty"`
+	Command []string       `json:"command"`
+	Context string         `json:"context"`
+	Cluster string         `json:"cluster"`
+	Changed bool           `json:"changed"` // always false
+	Writes  []previewWrite `json:"writes"`
+	Worst   string         `json:"worstSeverity,omitempty"`
+	Unknown int            `json:"couldNotPreview"`
+	// Refused are writes the API server refused in the dry run. One that
+	// is refused only because an earlier write of the same command did not
+	// really happen (its namespace, its CRD) would be sent in a real run,
+	// and what it does was not judged.
+	Refused  int    `json:"refusedInDryRun"`
+	Client   string `json:"client"`
+	ExitCode int    `json:"clientExitCode"`
+	Stopped  string `json:"clientStopped,omitempty"`
+	Note     string `json:"note,omitempty"`
 }
 
 // Preview runs `kube-belay preview`.
@@ -83,7 +88,7 @@ func Preview(args []string, stdout, stderr io.Writer) int {
 	timeout := fs.Duration("timeout", 60*time.Second, "stop the command after this long")
 	settle := fs.Duration("settle", 5*time.Second, "stop the command when it is still running this long after its last write (it waits for something a preview never does)")
 	output := fs.String("o", "text", "output: text or json")
-	failOn := fs.String("fail-on", "", "exit with status 3 when a finding is at least this severe (info, warn, high, critical) or a write could not be previewed")
+	failOn := fs.String("fail-on", "", "exit with status 3 when a finding is at least this severe (info, warn, high, critical), or a write could not be dry-run or was refused in the dry run (it was not judged)")
 	full := fs.Bool("full", false, "show every changed field and each request body")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -158,7 +163,12 @@ func Preview(args []string, stdout, stderr io.Writer) int {
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, cargs...)
-	cmd.Env = previewEnv(os.Environ(), kc)
+	noPlugins := filepath.Join(dir, "no-plugins")
+	if err := os.Mkdir(noPlugins, 0o700); err != nil {
+		fmt.Fprintln(stderr, "kube-belay preview:", err)
+		return 1
+	}
+	cmd.Env = previewEnv(os.Environ(), kc, noPlugins)
 	cmd.Stdin = PreviewStdin
 	var cout, cerr tail
 	cmd.Stdout, cmd.Stderr = &cout, &cerr
@@ -203,6 +213,7 @@ wait:
 		rep.ExitCode = ee.ExitCode()
 	}
 	var worst consequence.Severity
+	created := map[string]bool{}
 	for _, a := range asks {
 		w := previewWrite{ID: a.ID, Action: a.Req.Action(), Target: a.Req.Target(), DryRun: a.Sim.State(), Findings: a.Findings, Changes: a.Changes}
 		if w.Findings == nil {
@@ -220,6 +231,20 @@ wait:
 		if a.Sim.Err != nil {
 			rep.Unknown++
 		}
+		// Helm's last update of the record it created in this same command
+		// is always refused (the record was never stored): Helm's own
+		// bookkeeping, judged when it was created.
+		if rec := strings.HasPrefix(a.Req.Name+a.Req.CreateName, "sh.helm.release.v1."); rec && a.Req.GroupResource() == "secrets" {
+			if a.Req.Verb == "create" && a.Sim.Rejected == nil {
+				created[a.Req.Namespace+"/"+a.Req.CreateName] = true
+			} else if a.Sim.Rejected != nil && created[a.Req.Namespace+"/"+a.Req.Name] {
+				rep.Writes = append(rep.Writes, w)
+				continue
+			}
+		}
+		if a.Sim.Rejected != nil {
+			rep.Refused++
+		}
 		rep.Writes = append(rep.Writes, w)
 	}
 	rep.Worst = string(worst)
@@ -231,7 +256,10 @@ wait:
 	} else {
 		previewText(stdout, &rep, asks, version, *full, cerr.String())
 	}
-	if failRank > 0 && (worst.Rank() >= failRank || rep.Unknown > 0) {
+	// A write that was not judged is not a pass: one that could not be
+	// dry-run, and one the dry run refused (it may be refused only because
+	// the write before it did not really happen).
+	if failRank > 0 && (worst.Rank() >= failRank || rep.Unknown > 0 || rep.Refused > 0) {
 		return 3
 	}
 	return 0
@@ -275,6 +303,9 @@ func previewText(w io.Writer, rep *previewReport, asks []*approve.Ask, version s
 		fmt.Fprintf(w, "%d write(s) previewed, none sent: %s.\n", n, strings.Join(parts, ", "))
 		if rep.Unknown > 0 {
 			fmt.Fprintf(w, "%d of them could NOT be dry-run: kube-belay cannot tell what they do.\n", rep.Unknown)
+		}
+		if rep.Refused > 0 {
+			fmt.Fprintf(w, "%d of them were REFUSED by the API server in the dry run, so their consequences were NOT judged. If one is refused only because something an earlier write of this command creates does not exist yet (\"not found\": its namespace, its CRD), the real command would send it: look at it yourself, or preview it again after the first part is applied.\n", rep.Refused)
 		}
 		fmt.Fprintf(w, "%s was answered with dry-run results, so what it printed (\"deleted\", \"configured\", \"deployed\") is not true and is not shown here.\n", rep.Client)
 		if rep.Client == "helm" {

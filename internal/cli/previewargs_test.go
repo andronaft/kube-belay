@@ -75,14 +75,14 @@ func TestPreviewCommandRefused(t *testing.T) {
 func TestPreviewEnv(t *testing.T) {
 	env := previewEnv([]string{"PATH=/bin", "HOME=/home/me", "KUBECONFIG=/home/me/.kube/config", "HELM_KUBEAPISERVER=https://x", "HELM_KUBETOKEN=t",
 		"HELM_DRIVER=sql", "HELM_DRIVER_SQL_CONNECTION_STRING=postgres://x", "KUBECTL_EXTERNAL_DIFF=/tmp/evil", "KUBERNETES_SERVICE_HOST=10.0.0.1",
-		"KUBECTL_KUBERC=true", "KUBERC=/tmp/rc", "HELM_CACHE_HOME=/c", "HTTPS_PROXY=http://p"}, "/tmp/kb/agent.kubeconfig")
+		"KUBECTL_KUBERC=true", "KUBERC=/tmp/rc", "HELM_CACHE_HOME=/c", "HTTPS_PROXY=http://p", "HELM_PLUGINS=/home/me/plugins"}, "/tmp/kb/agent.kubeconfig", "/tmp/kb/no-plugins")
 	got := strings.Join(env, " ")
-	for _, bad := range []string{"/home/me/.kube/config", "HELM_KUBE", "sql", "evil", "KUBERNETES_SERVICE_HOST", "KUBERC=/tmp/rc", "KUBECTL_KUBERC=true"} {
+	for _, bad := range []string{"/home/me/.kube/config", "HELM_KUBE", "sql", "evil", "KUBERNETES_SERVICE_HOST", "KUBERC=/tmp/rc", "KUBECTL_KUBERC=true", "/home/me/plugins"} {
 		if strings.Contains(got, bad) {
 			t.Errorf("%s reached the client: %s", bad, got)
 		}
 	}
-	for _, want := range []string{"PATH=/bin", "HOME=/home/me", "HELM_CACHE_HOME=/c", "KUBECONFIG=/tmp/kb/agent.kubeconfig", "KUBECTL_KUBERC=false", "HELM_DRIVER=secret", "HTTPS_PROXY=http://p"} {
+	for _, want := range []string{"PATH=/bin", "HOME=/home/me", "HELM_CACHE_HOME=/c", "KUBECONFIG=/tmp/kb/agent.kubeconfig", "KUBECTL_KUBERC=false", "HELM_DRIVER=secret", "HTTPS_PROXY=http://p", "HELM_PLUGINS=/tmp/kb/no-plugins"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("%s is missing: %s", want, got)
 		}
