@@ -245,12 +245,6 @@ func QuietWarning(id, what string) string {
 	return fmt.Sprintf("kube-belay: request %s passed without asking your user, under quiet mode, which your user turned on for this cluster: kube-belay recognised it as %s. It is logged", id, consequence.SafeText(what, 200))
 }
 
-// RestWarning goes with a write a person approved as "the rest of this
-// command".
-func RestWarning(id string) string {
-	return fmt.Sprintf("kube-belay: your user approved this with request %s, as part of the same command", id)
-}
-
 // HelmWarning goes with a release-record request of this client's Helm covered by a
 // yes to the same release.
 func HelmWarning(id, release string) string {

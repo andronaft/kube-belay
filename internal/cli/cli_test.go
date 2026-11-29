@@ -306,7 +306,7 @@ func TestW1ObserveBannerIsTruthful(t *testing.T) {
 		t.Errorf("observe banner hides a weaker rule:\n%s", obs)
 	}
 	gate := strings.Join(rulesLines(false, nil, 100*time.Second), "\n")
-	if !strings.Contains(gate, "a write that changes something waits for you, unless your [r] or Helm yes covers it") || strings.Contains(gate, "passes without you") || !strings.Contains(gate, "a held request waits 1m40s") {
+	if !strings.Contains(gate, "a write that changes something waits for you, unless your Helm yes covers it") || strings.Contains(gate, "passes without you") || !strings.Contains(gate, "a held request waits 1m40s") {
 		t.Errorf("gate banner:\n%s", gate)
 	}
 	if gate := strings.Join(rulesLines(false, []string{"writes: allow"}, time.Second), "\n"); strings.Contains(gate, gateLine) {

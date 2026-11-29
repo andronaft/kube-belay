@@ -49,7 +49,7 @@ func (p *Policy) LetsThrough(t Target) []string {
 		if r, ok := consequence.Lookup(id); ok {
 			name = fmt.Sprintf("%s %s (%s)", id, r.Name, r.Severity)
 		}
-		out = append(out, fmt.Sprintf("consequences.disable: rule %s is off: what it finds counts as no risk, also for [r] and a batch yes", name))
+		out = append(out, fmt.Sprintf("consequences.disable: rule %s is off: what it finds counts as no risk, also for quiet mode", name))
 	}
 	for id, v := range p.Consequences.Thresholds {
 		if def := map[string]int{"KB106": 10, "KB114": 50}[id]; v > def {

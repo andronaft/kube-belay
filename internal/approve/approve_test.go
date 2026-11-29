@@ -131,21 +131,20 @@ func TestRenderEscapesAgentText(t *testing.T) {
 	}
 }
 
-// Wave 2: the [a] key ("yes to similar for 10 minutes") is gone. No prompt
-// offers it, whatever the request, and the help under the box does not
-// mention it.
-func TestNoSimilarKey(t *testing.T) {
-	a := ask("#5")
-	a.Req = classify.Classify(httptest.NewRequest("PATCH", "/apis/apps/v1/namespaces/shop/deployments/web", nil), []byte("{}"))
-	a.Target = policy.Target{Context: "kind-dev"}
-	a.Peer = "127.0.0.1:5"
-	for _, text := range []string{Keys(a), strings.Join(KeyHelp(a, true), "\n"), strings.Join(KeyHelp(a, false), "\n"), Render(a, true)} {
-		if strings.Contains(text, "[a]") || strings.Contains(text, "similar") {
-			t.Fatalf("[a] is still offered: %s", text)
+// Wave 2: the [a] key ("yes to similar for 10 minutes") is gone. Wave 3:
+// so is [r] ("yes to this and the rest"). No prompt offers either,
+// whatever the request, and the box does not mention them.
+func TestNoGrantKeys(t *testing.T) {
+	for _, path := range []string{"/apis/apps/v1/namespaces/shop/deployments/web", "/api/v1/namespaces/shop/configmaps/a"} {
+		a := ask("#5")
+		a.Req = classify.Classify(httptest.NewRequest("PATCH", path, nil), []byte("{}"))
+		a.Target = policy.Target{Context: "kind-dev"}
+		a.Peer = "127.0.0.1:5"
+		for _, text := range []string{Keys(a), Render(a, true)} {
+			if strings.Contains(text, "[a]") || strings.Contains(text, "similar") || strings.Contains(text, "[r]") || strings.Contains(text, "the rest") {
+				t.Fatalf("a grant key is still offered: %s", text)
+			}
 		}
-	}
-	if !strings.Contains(Keys(a), "[r] yes to this and the rest") {
-		t.Fatalf("[r] stays until quiet mode ships: %s", Keys(a))
 	}
 }
 

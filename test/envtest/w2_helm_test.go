@@ -24,12 +24,12 @@ func TestW2HelmUpgradeThatAddsAnObject(t *testing.T) {
 	cm := "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: {{ .Release.Name }}-NAME\ndata: {a: {{ .Values.a | quote }}}\n"
 	os.WriteFile(filepath.Join(chart, "templates", "cm.yaml"), []byte(strings.ReplaceAll(cm, "NAME", "cm")), 0o644)
 	os.WriteFile(filepath.Join(chart, "values.yaml"), []byte("a: b\n"), 0o644)
-	if _, out, err := e.helmRun(t, false, "install", "rel", chart, "-n", ns); err != nil {
+	if _, out, err := e.helmRun(t, "install", "rel", chart, "-n", ns); err != nil {
 		t.Fatalf("install: %v\n%s", err, out)
 	}
 
 	// Values change, the objects are the same: the record is not asked.
-	asked, out, err := e.helmRun(t, false, "upgrade", "rel", chart, "-n", ns, "--set", "a=c")
+	asked, out, err := e.helmRun(t, "upgrade", "rel", chart, "-n", ns, "--set", "a=c")
 	if err != nil {
 		t.Fatalf("upgrade: %v\n%s", err, out)
 	}
@@ -42,7 +42,7 @@ func TestW2HelmUpgradeThatAddsAnObject(t *testing.T) {
 
 	// The chart gains a ConfigMap: the record that says so is asked.
 	os.WriteFile(filepath.Join(chart, "templates", "extra.yaml"), []byte(strings.ReplaceAll(cm, "NAME", "extra")), 0o644)
-	asked, out, err = e.helmRun(t, false, "upgrade", "rel", chart, "-n", ns)
+	asked, out, err = e.helmRun(t, "upgrade", "rel", chart, "-n", ns)
 	if err != nil {
 		t.Fatalf("upgrade: %v\n%s", err, out)
 	}

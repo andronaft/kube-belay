@@ -65,9 +65,9 @@ func TestNoChangePatchPasses(t *testing.T) {
 	t.Logf("kubectl printed for a no-op patch:\n%s%s", r.stdout, r.stderr)
 }
 
-// One kubectl apply of several objects: one answer covers the rest of the
-// command, except an object with a high finding, which is asked on its own.
-func TestRestOfOneApply(t *testing.T) {
+// One kubectl apply of several objects: each is asked on its own ([r],
+// one answer for the rest of the command, is gone since wave 3).
+func TestEachObjectOfOneApplyIsAsked(t *testing.T) {
 	e := need(t)
 	ns := e.namespace(t, "fr-rest")
 	e.setup(t, strings.ReplaceAll(deploy, "NS", ns), "apply", "-f", "-")
@@ -77,22 +77,21 @@ func TestRestOfOneApply(t *testing.T) {
 	}
 	docs = append(docs, strings.Replace(strings.SplitN(strings.ReplaceAll(deploy, "NS", ns), "---", 2)[0], "replicas: 3", "replicas: 0", 1))
 	ch := e.kubectlAsync(strings.Join(docs, "---\n"), "apply", "-f", "-")
-	a := e.next(t)
-	if !approve.RestAllowed(a) || a.Req.CreateName != "cfg-a" || !strings.Contains(a.Req.Target(), "configmap/cfg-a") {
-		t.Fatalf("first ask: %s %v", a.Req.Target(), approve.RestAllowed(a))
+	for _, n := range []string{"a", "b", "c", "d", "e"} {
+		a := e.next(t)
+		if a.Req.CreateName != "cfg-"+n || strings.Contains(approve.Keys(a), "[r]") {
+			t.Fatalf("ask for cfg-%s: %s %s", n, a.Req.Target(), approve.Keys(a))
+		}
+		e.q.Answer(a, approve.Verdict{Action: policy.Allow})
 	}
-	e.q.Answer(a, approve.Verdict{Action: policy.Allow, Rest: true})
-	b := e.next(t) // the scale to zero, asked on its own
+	b := e.next(t) // the scale to zero
 	hasFinding(t, b, "KB114")
-	if approve.RestAllowed(b) {
-		t.Error("[r] offered on a high finding")
-	}
 	e.answer(b, policy.Deny, "")
 	r := wait(t, ch)
 	if strings.Count(r.stdout, "created") != 5 {
 		t.Fatalf("apply: %s", r)
 	}
-	t.Logf("one apply of 6 objects: 2 prompts; kubectl printed:\n%s%s", r.stdout, r.stderr)
+	t.Logf("one apply of 6 objects: 6 prompts; kubectl printed:\n%s%s", r.stdout, r.stderr)
 }
 
 // A no to exec reaches kubectl with its note, and kubectl's retry over
@@ -149,8 +148,9 @@ func TestObserveModeWithKubectl(t *testing.T) {
 	t.Logf("kubectl printed in observe mode:\n%s", r.stderr)
 }
 
-// Helm through kube-belay: its release records are labelled as Helm release records
-// bookkeeping, and "the rest of this command" covers the install.
+// Helm through kube-belay: its release records are labelled as Helm release
+// records. Each of the chart's two objects is asked (until wave 3, [r] on
+// the first covered the second: 3 prompts, now 4).
 func TestHelmInstall(t *testing.T) {
 	e := need(t)
 	helm, err := exec.LookPath("helm")
@@ -181,7 +181,7 @@ func TestHelmInstall(t *testing.T) {
 			if helmNotes == 0 {
 				t.Error("no prompt said it was a Helm release record")
 			}
-			if len(asked) > 3 {
+			if len(asked) > 4 {
 				t.Errorf("helm install of 2 objects asked %d times", len(asked))
 			}
 			if _, err := e.adminCS.CoreV1().ConfigMaps(ns).Get(context.Background(), "tiny-cfg", metav1.GetOptions{}); err != nil {
@@ -195,7 +195,7 @@ func TestHelmInstall(t *testing.T) {
 				if approve.HelmNote(a.Req, nil) != "" || strings.Contains(renderAsk(a), "Helm") {
 					helmNotes++
 				}
-				e.q.Answer(a, approve.Verdict{Action: policy.Allow, Rest: approve.RestAllowed(a)})
+				e.q.Answer(a, approve.Verdict{Action: policy.Allow})
 			}
 		}
 	}

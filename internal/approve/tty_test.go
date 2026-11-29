@@ -200,41 +200,39 @@ func TestPromptClosesWhenTheAgentStopsWaiting(t *testing.T) {
 	}
 }
 
-// Several writes from one client are one review; y answers those without
-// high findings and starts "the rest of this command".
-func TestBatchOnTheTerminal(t *testing.T) {
+// Wave 3: several writes from one client are asked one by one (the batch
+// review and its "yes to the plain ones and the rest" went with [r]), and
+// the key r answers nothing.
+func TestOneByOneOnTheTerminal(t *testing.T) {
 	r := newPTYRig(t)
-	mk := func(sev consequence.Severity) *Ask {
+	mk := func() *Ask {
 		r.n++
 		a := NewAsk("#" + string(rune('0'+r.n)))
 		a.Req = classify.Classify(httptest.NewRequest("PATCH", "/api/v1/namespaces/shop/configmaps/c", nil), []byte("{}"))
 		a.Peer = "127.0.0.1:5000"
 		a.Sim = &simulate.Simulation{After: map[string]any{"kind": "ConfigMap"}} // a new object
-		if sev != "" {
-			a.Findings = []consequence.Finding{{ID: "KB114", Severity: sev}}
-		}
 		return a
 	}
-	a, b, c := mk(""), mk(""), mk(consequence.High)
-	r.q.Submit(a, b, c) // at once: one by one, the prompt could take a before b and c arrive
-
-	if !r.waitFor("3 requests from one client", 3*time.Second) {
-		t.Fatal("no batch review")
+	a, b := mk(), mk()
+	r.q.Submit(a, b)
+	if !r.waitFor("#1 patch configmap/c in shop. Approve?", 3*time.Second) {
+		t.Fatal("the first write was not asked on its own")
 	}
 	time.Sleep(Guard + 300*time.Millisecond)
-	r.master.Write([]byte("y"))
-	for _, x := range []*Ask{a, b} {
-		if v, ok := result(x, 3*time.Second); !ok || v.Action != policy.Allow || !v.Rest {
-			t.Fatalf("%s: %+v %v", x.ID, v, ok)
-		}
+	r.master.Write([]byte("r"))
+	if _, ok := result(a, 500*time.Millisecond); ok {
+		t.Fatal("r answered the prompt")
 	}
-	// The high one is asked on its own.
-	if !r.waitFor("CHANGE", 100*time.Millisecond) && !r.waitFor("PATCH  configmap/c", 3*time.Second) {
-		t.Fatal("the high one was not asked")
+	r.master.Write([]byte("y"))
+	if v, ok := result(a, 3*time.Second); !ok || v.Action != policy.Allow {
+		t.Fatalf("first: %+v %v", v, ok)
+	}
+	if !r.waitFor("#2 patch configmap/c in shop. Approve?", 3*time.Second) {
+		t.Fatal("the second write was not asked on its own")
 	}
 	time.Sleep(Guard + 300*time.Millisecond)
 	r.master.Write([]byte("n"))
-	if v, ok := result(c, 3*time.Second); !ok || v.Action != policy.Deny {
-		t.Fatalf("high: %+v %v", v, ok)
+	if v, ok := result(b, 3*time.Second); !ok || v.Action != policy.Deny {
+		t.Fatalf("second: %+v %v", v, ok)
 	}
 }

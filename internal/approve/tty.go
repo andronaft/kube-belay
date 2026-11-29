@@ -13,7 +13,6 @@ import (
 
 	"golang.org/x/term"
 
-	"github.com/andronaft/kube-belay/internal/consequence"
 	"github.com/andronaft/kube-belay/internal/policy"
 	"github.com/andronaft/kube-belay/internal/textsafe"
 )
@@ -191,10 +190,6 @@ type TTY struct {
 
 	mu      sync.Mutex
 	restore func()
-	// explained is set once [r] was explained in full; later prompts show
-	// one short line (the round-2 real-agent run: two long help lines on
-	// every prompt).
-	explained bool
 }
 
 // IsTerminal reports whether f is an interactive terminal.
@@ -238,16 +233,10 @@ func (t *TTY) Run(ctx context.Context, q *Queue) error {
 	}
 }
 
-// answer shows one ask (or the batch it belongs to) and records the
-// answer. stop is set when kube-belay is being stopped.
+// answer shows one ask and records the answer. stop is set when
+// kube-belay is being stopped.
 func (t *TTY) answer(q *Queue, a *Ask) (stop bool, err error) {
 	c := t.Console
-	if batch := q.Batch(a); len(batch) > 1 && anyRestCovered(batch) {
-		done, err := t.askBatch(q, batch)
-		if err != nil || done {
-			return false, err
-		}
-	}
 	v, err := t.ask(a)
 	if errors.Is(err, errCancelled) {
 		c.Now("  → CLOSED %s: the agent stopped waiting (its command was cancelled or timed out). Nothing was sent.", a.ID)
@@ -260,8 +249,6 @@ func (t *TTY) answer(q *Queue, a *Ask) (stop bool, err error) {
 	switch {
 	case v.By != "":
 		c.Now("  → REJECTED %s: %s", a.ID, v.Note)
-	case v.Action == policy.Allow && v.Rest:
-		c.Now("  → APPROVED %s by you, and up to %d more plain creates in %s from this connection ([r])", a.ID, RestMaxCount, consequence.SafeText(a.Req.Namespace, 63))
 	case v.Action == policy.Allow:
 		c.Now("  → APPROVED %s by you", a.ID)
 	case v.Pause:
@@ -277,57 +264,6 @@ func (t *TTY) answer(q *Queue, a *Ask) (stop bool, err error) {
 	return v.By != "", nil
 }
 
-// askBatch shows several waiting writes from one client as one review.
-// It returns true when they were answered here, false for "one by one".
-func (t *TTY) askBatch(q *Queue, batch []*Ask) (bool, error) {
-	c := t.Console
-	if t.Bell {
-		c.Bell()
-	}
-	if t.Notify != nil {
-		t.Notify(batch[0], len(batch)-1)
-	}
-	for {
-		c.Block(RenderBatch(batch))
-		key, err := t.key(BatchKeys(batch)+" ", batch[0].Done(), nil)
-		if errors.Is(err, errCancelled) {
-			return false, nil
-		}
-		if err != nil {
-			return false, err
-		}
-		now := time.Now()
-		switch key {
-		case 'y', 'Y':
-			n := 0
-			for _, a := range batch {
-				if RestCovers(a.Req, a.Sim, a.Findings) {
-					q.Answer(a, Verdict{Action: policy.Allow, Rest: true, At: now})
-					c.Now("  → APPROVED %s by you: %s %s", a.ID, a.Req.Action(), consequence.SafeText(a.Req.Target(), 100))
-					n++
-				}
-			}
-			c.Now("  → APPROVED %d of %d by you, and up to %d more plain creates from this connection; the others are asked one by one", n, len(batch), RestMaxCount)
-			return true, nil
-		case 'n', 'N':
-			for _, a := range batch {
-				q.Answer(a, Verdict{Action: policy.Deny, At: now})
-			}
-			c.Now("  → REJECTED all %d by you", len(batch))
-			return true, nil
-		case 'o', 'O':
-			return false, nil
-		case 3: // Ctrl-C: refuse them all and stop kube-belay.
-			for _, a := range batch {
-				q.Answer(a, Verdict{Action: policy.Deny, Note: StopNote, By: "kube-belay", At: now})
-			}
-			p, _ := os.FindProcess(os.Getpid())
-			_ = p.Signal(os.Interrupt)
-			return true, nil
-		}
-	}
-}
-
 // StopNote is the note of asks refused because kube-belay was stopped.
 const StopNote = "kube-belay was stopped while the request waited"
 
@@ -340,14 +276,8 @@ func (t *TTY) ask(a *Ask) (Verdict, error) {
 		t.Notify(a, 0)
 	}
 	full := false
-	help := KeyHelp(a, !t.explained)
-	t.explained = t.explained || RestAllowed(a)
 	for {
-		box := Render(a, full)
-		for _, h := range help {
-			box += "  (" + h + ")\n"
-		}
-		c.Block(box)
+		c.Block(Render(a, full))
 		key, err := t.key(Keys(a)+" ", a.Done(), a.nudge)
 		if err != nil {
 			return Verdict{Action: policy.Deny}, err
@@ -367,10 +297,6 @@ func (t *TTY) ask(a *Ask) (Verdict, error) {
 			return Verdict{Action: policy.Allow, At: time.Now()}, nil
 		case 'n', 'N':
 			return Verdict{Action: policy.Deny, At: time.Now()}, nil
-		case 'r', 'R':
-			if RestAllowed(a) {
-				return Verdict{Action: policy.Allow, Rest: true, At: time.Now()}, nil
-			}
 		case 'm', 'M':
 			note, err := t.line("  note> ", a.Done())
 			if err != nil {
@@ -485,15 +411,4 @@ func (t *TTY) line(prompt string, cancel <-chan struct{}) (string, error) {
 		}
 	}
 	return strings.TrimSpace(sb.String()), nil
-}
-
-// anyRestCovered reports whether a batch has an ask a batch answer may
-// cover; a batch of only high or critical asks goes one by one.
-func anyRestCovered(batch []*Ask) bool {
-	for _, a := range batch {
-		if RestCovers(a.Req, a.Sim, a.Findings) {
-			return true
-		}
-	}
-	return false
 }

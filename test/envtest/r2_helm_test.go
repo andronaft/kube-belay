@@ -14,9 +14,8 @@ import (
 )
 
 // helmRun runs one helm command through kube-belay, answering every
-// prompt with yes (rest: with [r] where it is offered), and returns the
-// prompts it saw and helm's output.
-func (e *Env) helmRun(t *testing.T, rest bool, args ...string) ([]string, string, error) {
+// prompt with yes, and returns the prompts it saw and helm's output.
+func (e *Env) helmRun(t *testing.T, args ...string) ([]string, string, error) {
 	t.Helper()
 	helm, err := exec.LookPath("helm")
 	if err != nil {
@@ -47,7 +46,10 @@ func (e *Env) helmRun(t *testing.T, rest bool, args ...string) ([]string, string
 					}
 				}
 				asked = append(asked, line)
-				e.q.Answer(a, approve.Verdict{Action: policy.Allow, Rest: rest && approve.RestAllowed(a)})
+				if a.Quiet != "" {
+					line += " [quiet asked: " + a.Quiet + "]"
+				}
+				e.q.Answer(a, approve.Verdict{Action: policy.Allow})
 			}
 		}
 	}
@@ -75,11 +77,12 @@ func TestR2HelmPromptCounts(t *testing.T) {
 	if err != nil {
 		t.Skip("helm is not installed")
 	}
-	for _, rest := range []bool{false, true} {
+	for _, quiet := range []bool{false, true} {
 		ns := "r2-helm"
-		if rest {
-			ns = "r2-helm-r"
+		if quiet {
+			ns = "r2-helm-q"
 		}
+		e.srv.SetQuiet(quiet)
 		e.namespace(t, ns)
 		dir := filepath.Join(e.home, "charts-"+ns)
 		os.MkdirAll(dir, 0o700)
@@ -95,11 +98,11 @@ func TestR2HelmPromptCounts(t *testing.T) {
 			{"uninstall", "web2", "-n", ns},
 		} {
 			mark := e.rec.mark()
-			asked, out, err := e.helmRun(t, rest, args...)
+			asked, out, err := e.helmRun(t, args...)
 			if args[0] != "rollback" {
 				total += len(asked)
 			}
-			t.Logf("rest=%v helm %s: %d prompt(s): %q", rest, args[0], len(asked), asked)
+			t.Logf("quiet=%v helm %s: %d prompt(s): %q", quiet, args[0], len(asked), asked)
 			if err != nil {
 				t.Fatalf("helm %s: %v\n%s", args[0], err, out)
 			}
@@ -124,27 +127,30 @@ func TestR2HelmPromptCounts(t *testing.T) {
 			if want := map[string]int{"install": 1}[args[0]]; creates != want {
 				t.Errorf("helm %s: %d record create(s) asked, want %d", args[0], creates, want)
 			}
-			// Every write that reached the API server was either asked, a
-			// release record, or (with [r]) a plain kind.
+			// Every write that reached the API server was asked, passed
+			// quietly, or was a release record.
 			for _, w := range e.rec.writes(mark) {
 				if strings.Contains(w.Path, "/secrets/") && !strings.Contains(w.Path, "sh.helm.release.v1.web2.") {
 					t.Errorf("a Secret that is not a release record was written: %s %s", w.Method, w.Path)
 				}
 			}
 		}
-		t.Logf("rest=%v: %d prompts for install, upgrade and uninstall", rest, total)
-		// Measured on 29.11.2026 with Helm 4.3.1: 11 with y alone and 10 with
-		// [r] (the upgrade's record create is no longer asked: wave 2); 12
-		// and 11 after round 4, 10 and 9 before it, when every record
-		// create passed on the grant unseen (R4-C1), and 21 on 5b49737. The
-		// three deletes of uninstall, the Deployment and the install's
-		// record are always asked.
+		e.srv.SetQuiet(false)
+		t.Logf("quiet=%v: %d prompts for install, upgrade and uninstall", quiet, total)
+		// Measured on 29.11.2026 with Helm 4.3.1: 11 (install 5, upgrade 2,
+		// uninstall 4), and 10 in quiet mode (the upgrade's replicas 1 → 2
+		// of the Deployment passes quietly). Until wave 3 [r] made it 10
+		// outside quiet mode (the install's Service passed on it); 12 and
+		// 11 after round 4, 10 and 9 before it, when every record create
+		// passed on the grant unseen (R4-C1), and 21 on 5b49737. The
+		// three deletes of uninstall, the creates and the install's record
+		// are always asked.
 		limit := 11
-		if rest {
+		if quiet {
 			limit = 10
 		}
 		if total > limit {
-			t.Errorf("rest=%v: %d prompts, want at most %d", rest, total, limit)
+			t.Errorf("quiet=%v: %d prompts, want at most %d", quiet, total, limit)
 		}
 	}
 }

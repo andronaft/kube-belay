@@ -33,6 +33,5 @@ func FuzzR2Render(f *testing.F) {
 		_ = Render(ask, true)
 		_ = Facts(a)
 		_ = Keys(ask)
-		_ = RenderBatch([]*Ask{ask, ask})
 	})
 }

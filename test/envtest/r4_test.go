@@ -179,28 +179,29 @@ func TestR4BootstrapTokenSecretIsCredential(t *testing.T) {
 }
 
 // R4-M3: after [r] on a ConfigMap create, a new ClusterIP Service named
-// "kubernetes" in the same namespace passes unseen. On a real cluster the
+// "kubernetes" in the same namespace passed unseen. [r] is gone (wave 3):
+// after a yes, both it and an ordinary Service are asked. On a real cluster the
 // kubelet gives every new pod of that namespace KUBERNETES_SERVICE_HOST of
 // this Service instead of the API server's (from reading, no kubelet here).
 func TestR4RestSkipsServiceNamedKubernetes(t *testing.T) {
 	e := need(t)
 	ns := e.namespace(t, "r4-rest")
 	c := e.conn(t)
-	code, _, held := c.do("POST", "/api/v1/namespaces/"+ns+"/configmaps", "", "application/json", `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"first"}}`, restTo)
+	code, _, held := c.do("POST", "/api/v1/namespaces/"+ns+"/configmaps", "", "application/json", `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"first"}}`, yesTo)
 	if held == nil || code != 201 {
 		t.Fatalf("first: %d", code)
 	}
 	code, _, held = c.do("POST", "/api/v1/namespaces/"+ns+"/services", "", "application/json",
 		`{"apiVersion":"v1","kind":"Service","metadata":{"name":"kubernetes"},"spec":{"ports":[{"name":"https","port":443,"targetPort":6443}]}}`, nil)
-	t.Logf("service/kubernetes in %s under [r]: HTTP %d asked=%v", ns, code, held != nil)
+	t.Logf("service/kubernetes in %s after a yes: HTTP %d asked=%v", ns, code, held != nil)
 	if held == nil {
-		t.Fatalf("service/kubernetes (shadows the API server's env vars for new pods of the namespace) passed under [r] unseen: HTTP %d", code)
+		t.Fatalf("service/kubernetes (shadows the API server's env vars for new pods of the namespace) passed unseen: HTTP %d", code)
 	}
 	hasFinding(t, held, "KB119", "KUBERNETES_SERVICE_HOST")
-	// An ordinary ClusterIP Service right after is still covered by [r].
+	// An ordinary ClusterIP Service right after is asked too.
 	if code, _, held = c.do("POST", "/api/v1/namespaces/"+ns+"/services", "", "application/json",
-		`{"apiVersion":"v1","kind":"Service","metadata":{"name":"web"},"spec":{"ports":[{"port":80}]}}`, nil); held != nil || code != 201 {
-		t.Errorf("service/web under [r]: HTTP %d asked=%v", code, held != nil)
+		`{"apiVersion":"v1","kind":"Service","metadata":{"name":"web"},"spec":{"ports":[{"port":80}]}}`, nil); held == nil {
+		t.Errorf("service/web after a yes to another write: HTTP %d, not asked", code)
 	}
 }
 

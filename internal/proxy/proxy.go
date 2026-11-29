@@ -403,13 +403,6 @@ func (s *Server) handle(w http.ResponseWriter, p *request, repeat string) {
 		}
 		repeat = fmt.Sprintf("a person approved %s, but what it does is not what they saw any more", g.AskID)
 	}
-	batch := p.r.RemoteAddr + "\x00" + req.UserAgent
-	if g, ok := s.Grants.TakeRest(batch, req, p.sim, p.findings); ok {
-		s.forward(w, p, audit.Verdict{Action: "allow", By: "grant", Grant: fmt.Sprintf("the rest of %s's command (%d of at most %d)", g.AskID, g.Count, approve.RestMaxCount)},
-			[]string{message.RestWarning(g.AskID)})
-		return
-	}
-
 	rev := reviewed(p)
 	a, joined := s.Queue.Reattach(fp, rev)
 	if joined {
@@ -491,9 +484,6 @@ func (s *Server) handle(w http.ResponseWriter, p *request, repeat string) {
 		s.deny(w, p, audit.Verdict{Action: "deny", By: verdictBy(v), Reason: v.Note, WaitMs: s.since(p)}, text)
 		return
 	}
-	if v.Rest && req.Class == classify.Write && req.Namespace != "" && consequence.MaxSeverity(p.findings).Rank() < consequence.High.Rank() {
-		s.Grants.AddRest(batch, a.ID, req.Namespace)
-	}
 	s.helmApproved(p, a.ID)
 	if req.Class == classify.Connect {
 		// kubectl tries exec and port-forward over WebSocket first and falls
@@ -544,7 +534,7 @@ func (s *Server) pause() string {
 	defer s.floodMu.Unlock()
 	s.pausedUntil = s.now().Add(approve.PauseFor)
 	until := s.pausedUntil.Format("15:04:05")
-	s.printf("%s  PAUSED the agent until %s: requests that would ask you are refused, and the agent is told to stop. It ends by itself then; there is no key to end it sooner (stop and start kube-belay serve for that). Grants you gave before ([r], a Helm release, a late yes) still let their requests through.", s.clock(), until)
+	s.printf("%s  PAUSED the agent until %s: requests that would ask you are refused, and the agent is told to stop. It ends by itself then; there is no key to end it sooner (stop and start kube-belay serve for that). Grants you gave before (a Helm release, a late yes) still let their requests through.", s.clock(), until)
 	return until
 }
 
@@ -906,8 +896,6 @@ func (s *Server) forward(w http.ResponseWriter, p *request, v audit.Verdict, war
 	switch {
 	case v.By == "kube-belay":
 		suffix = ": " + v.Reason
-	case v.By == "grant" && strings.HasPrefix(v.Grant, "the rest of"):
-		suffix = ": " + v.Grant
 	case v.By == "grant" && strings.HasPrefix(v.Grant, "helm"):
 		suffix = ": a record of this client's Helm, status only, covered by your yes to the " + v.Grant
 	}

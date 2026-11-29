@@ -124,43 +124,10 @@ func Keys(a *Ask) string {
 	if a.Req.Class == classify.Write || a.Req.Class == classify.Connect {
 		k += "  [d] details"
 	}
-	if RestAllowed(a) {
-		k += "  [r] yes to this and the rest"
-	}
 	if a.Flood > 0 {
 		k += "  [p] no, and pause this agent 5 min"
 	}
 	return fmt.Sprintf("  %s %s %s. Approve? %s", a.ID, a.Req.Action(), consequence.SafeText(a.Req.Target(), 70), k)
-}
-
-// KeyHelp says what [r] would cover, under the box. long is the
-// whole explanation (the first time in a session); otherwise one short
-// line each.
-func KeyHelp(a *Ask, long bool) []string {
-	var out []string
-	if RestAllowed(a) {
-		if long {
-			out = append(out, "[r] also lets through "+RestScope(a))
-		} else {
-			out = append(out, fmt.Sprintf("[r]: this and up to %d more plain creates in %s from this connection (new ConfigMaps, ServiceAccounts, Events, ClusterIP Services)", RestMaxCount, consequence.SafeText(a.Req.Namespace, 63)))
-		}
-	}
-	return out
-}
-
-// RestAllowed reports whether "yes to the rest of this command" is offered:
-// for a write in a namespace, from a known connection, with no finding at
-// or above high. It covers the ask itself (shown in full) and later plain
-// writes (RestCovers).
-func RestAllowed(a *Ask) bool {
-	return a.Peer != "" && a.Req.Class == classify.Write && a.Req.Namespace != "" && !ProtectedNamespace(a.Req.Namespace) &&
-		consequence.MaxSeverity(a.Findings).Rank() < consequence.High.Rank()
-}
-
-// RestScope says in words what [r] covers after the ask itself.
-func RestScope(a *Ask) string {
-	return fmt.Sprintf("up to %d more creates of %s in namespace %s, from this same connection (%s, %s), each with no finding above info and each printed here; changes, deletes and everything else are asked; it ends after %s without a write from it, or after %s",
-		RestMaxCount, PlainKinds, consequence.SafeText(a.Req.Namespace, 63), ShortUA(a.Req.UserAgent), consequence.SafeText(a.Peer, 60), RestIdle, RestMax)
 }
 
 // NeedsTypedYes reports whether approving needs the word yes typed out, not
@@ -353,84 +320,9 @@ func connectBody(b *strings.Builder, a *Ask, full bool) {
 	}
 }
 
-// RenderBatch is the review of several writes from one client that wait
-// at the same time: a list, the dangerous ones first.
-func RenderBatch(asks []*Ask) string {
-	var b strings.Builder
-	first := asks[0]
-	sc := consequence.SafeText
-	title := fmt.Sprintf("──── kube-belay ─ %d requests from one client ─ %s ", len(asks), sc(first.Target.Context, 60))
-	if n := 76 - len([]rune(title)); n > 0 {
-		title += strings.Repeat("─", n)
-	}
-	b.WriteString(title + "\n")
-	fmt.Fprintf(&b, "  From: %s from %s\n", sc(first.Req.UserAgent, 60), first.Peer)
-	sorted := append([]*Ask(nil), asks...)
-	sortDangerFirst(sorted)
-	separate := 0
-	for _, a := range sorted {
-		ids := FindingSet(a.Findings)
-		mark := " "
-		sev := consequence.MaxSeverity(a.Findings)
-		if m, ok := marks[sev]; ok {
-			mark = m
-		}
-		if !RestCovers(a.Req, a.Sim, a.Findings) {
-			separate++
-		}
-		line := fmt.Sprintf("  %s %-5s %s %s", mark, a.ID, strings.ToUpper(a.Req.Action()), sc(a.Req.Target(), 90))
-		if ids != "" {
-			line += "  (" + ids + ")"
-		}
-		if HelmNote(a.Req, simAfter(a)) != "" {
-			line += "  [Helm release record]"
-		}
-		b.WriteString(line + "\n")
-		// What a one-line title hides (R2-M5): the changed fields and the
-		// facts that reach past the container.
-		if n := len(a.Changes); n > 0 {
-			for i, ch := range a.Changes {
-				if i == 3 {
-					fmt.Fprintf(&b, "          … %d more changed fields\n", n-3)
-					break
-				}
-				fmt.Fprintf(&b, "          %s\n", ch.String())
-			}
-		}
-		for _, f := range Facts(simAfter(a)) {
-			if strings.HasPrefix(f, "⚠") {
-				fmt.Fprintf(&b, "          %s\n", f)
-			}
-		}
-	}
-	if separate > 0 {
-		fmt.Fprintf(&b, "  %d of them are not plain (plain: creates of %s, with no finding above info): they are asked one by one whatever you answer here.\n", separate, PlainKinds)
-	}
-	return b.String()
-}
-
-// BatchKeys is the key line for a batch review.
-func BatchKeys(asks []*Ask) string {
-	safe := 0
-	for _, a := range asks {
-		if RestCovers(a.Req, a.Sim, a.Findings) {
-			safe++
-		}
-	}
-	return fmt.Sprintf("  %d requests. Approve? [y] yes to the %d plain ones, and the rest of this command  [n] no to all %d  [o] one by one", len(asks), safe, len(asks))
-}
-
 func simAfter(a *Ask) map[string]any {
 	if a.Sim == nil {
 		return nil
 	}
 	return a.Sim.After
-}
-
-func sortDangerFirst(asks []*Ask) {
-	for i := 1; i < len(asks); i++ {
-		for j := i; j > 0 && consequence.MaxSeverity(asks[j].Findings).Rank() > consequence.MaxSeverity(asks[j-1].Findings).Rank(); j-- {
-			asks[j], asks[j-1] = asks[j-1], asks[j]
-		}
-	}
 }

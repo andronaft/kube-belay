@@ -302,11 +302,11 @@ func Serve(args []string, stdout, stderr io.Writer) int {
 
 // gateLine is the banner line for the built-in strength of the gate. It
 // used to say "nothing that changes the cluster passes without you", which
-// was not true: no-op writes, the agent's own dry runs, writes covered by
-// [r], and a Helm release's status-only record writes after the
-// person's yes to its record read all pass without a prompt. A no-op and a
-// dry run change nothing; the rest pass under a yes of the person's.
-const gateLine = "a write that changes something waits for you, unless your [r] or Helm yes covers it"
+// was not true: no-op writes, the agent's own dry runs, and a Helm
+// release's status-only record writes after the person's yes to its record
+// read all pass without a prompt. A no-op and a dry run change nothing; the
+// rest pass under a yes of the person's.
+const gateLine = "a write that changes something waits for you, unless your Helm yes covers it"
 
 // rulesLines are the banner lines under "rules": what the rules let
 // through, and how long a held request waits. In observe mode nothing is

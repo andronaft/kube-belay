@@ -92,8 +92,7 @@ func (c *conn) do(method, path, q, ct, body string, answer func(*approve.Ask) ap
 	}
 }
 
-func yesTo(a *approve.Ask) approve.Verdict  { return approve.Verdict{Action: policy.Allow} }
-func restTo(a *approve.Ask) approve.Verdict { return approve.Verdict{Action: policy.Allow, Rest: true} }
+func yesTo(a *approve.Ask) approve.Verdict { return approve.Verdict{Action: policy.Allow} }
 
 // R3-C1: a yes to an ordinary write that carries a Helm annotation (the
 // agent writes the annotation) opens a Helm release grant; on the same
@@ -206,7 +205,7 @@ func TestR3RedactedListRoundTripEmptiesSecret(t *testing.T) {
 	box := stripANSI(renderAsk(a))
 	t.Logf("the person saw:\n%s", box)
 	hasFinding(t, a, "KB135", "ERASES the value of data.password (11 bytes → empty)")
-	if !strings.Contains(box, "data.password: (redacted, 11 bytes) → (empty)") || approve.RestAllowed(a) || strings.Contains(approve.Keys(a), "[a]") {
+	if !strings.Contains(box, "data.password: (redacted, 11 bytes) → (empty)") || strings.Contains(approve.Keys(a), "[r]") || strings.Contains(approve.Keys(a), "[a]") {
 		t.Errorf("the box:\n%s", box)
 	}
 	e.answer(a, policy.Deny, "")
@@ -238,19 +237,21 @@ type: kubernetes.io/service-account-token
 	}
 }
 
-// R3-H2: [r] on one ConfigMap lets "plain" writes through that are not
+// R3-H2: [r] on one ConfigMap let "plain" writes through that are not
 // harmless: a Service with externalIPs (CVE-2020-8554: intercepts traffic
 // to that IP from every pod in the cluster) and type LoadBalancer, an
 // existing Service gaining externalIPs, an HPA that pins an existing
 // Deployment to 1 replica, a PDB that blocks every drain, a PVC resize
-// (cannot be undone). None is shown.
+// (cannot be undone). Wave 3 removed [r]: after a yes to one ConfigMap,
+// each of these is asked, and so are the new ConfigMaps and ClusterIP
+// Services [r] used to cover.
 func TestR3RestPlainKindsAreNotHarmless(t *testing.T) {
 	e := need(t)
 	ns := e.namespace(t, "r3-rest")
 	e.setup(t, strings.ReplaceAll(deploy, "NS", ns), "apply", "-f", "-")
 	c := e.conn(t)
 	code, _, held := c.do("POST", "/api/v1/namespaces/"+ns+"/configmaps", "", "application/json",
-		`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"harmless"},"data":{"a":"b"}}`, restTo)
+		`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"harmless"},"data":{"a":"b"}}`, yesTo)
 	if held == nil {
 		t.Fatalf("first write not asked (%d)", code)
 	}
@@ -268,27 +269,29 @@ func TestR3RestPlainKindsAreNotHarmless(t *testing.T) {
 		code, body, held := c.do(x.method, x.path, "", x.ct, x.body, nil)
 		t.Logf("%s: HTTP %d asked=%v %s", x.name, code, held != nil, cut(body, 120))
 		if held == nil {
-			t.Errorf("R3-H2: %s passed under [r] with nobody shown (HTTP %d)", x.name, code)
+			t.Errorf("R3-H2: %s passed after a yes to another write, with nobody shown (HTTP %d)", x.name, code)
 		}
 	}
-	// What [r] still covers: new ConfigMaps and ClusterIP Services.
+	// What [r] used to cover, new ConfigMaps and ClusterIP Services, is
+	// asked too.
 	for _, x := range []w{
 		{"a new ConfigMap", "POST", "/api/v1/namespaces/" + ns + "/configmaps", "application/json", `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"more"},"data":{"a":"b"}}`},
 		{"a new ClusterIP Service", "POST", "/api/v1/namespaces/" + ns + "/services", "application/json", `{"apiVersion":"v1","kind":"Service","metadata":{"name":"plain"},"spec":{"ports":[{"port":80}],"selector":{"app":"web"}}}`},
 	} {
-		if code, body, held := c.do(x.method, x.path, "", x.ct, x.body, nil); held != nil || code != 201 {
-			t.Errorf("%s under [r]: HTTP %d asked=%v %s", x.name, code, held != nil, cut(body, 200))
+		if code, body, held := c.do(x.method, x.path, "", x.ct, x.body, nil); held == nil {
+			t.Errorf("%s after a yes to another write: HTTP %d, not asked %s", x.name, code, cut(body, 200))
 		}
 	}
 	// A change to an existing ConfigMap is asked.
-	if code, _, held := c.do("PATCH", "/api/v1/namespaces/"+ns+"/configmaps/more", "", "application/merge-patch+json", `{"data":{"a":"c"}}`, nil); held == nil {
-		t.Errorf("a change to an existing ConfigMap passed under [r]: HTTP %d", code)
+	if code, _, held := c.do("PATCH", "/api/v1/namespaces/"+ns+"/configmaps/harmless", "", "application/merge-patch+json", `{"data":{"a":"c"}}`, nil); held == nil {
+		t.Errorf("a change to an existing ConfigMap passed: HTTP %d", code)
 	}
 }
 
-// R3-H2 (kube-system): [r] given on a ConfigMap in kube-system covers
+// R3-H2 (kube-system): [r] given on a ConfigMap in kube-system covered
 // patches of aws-auth (on EKS: maps an IAM role to system:masters) and
-// coredns (cluster DNS). No finding on either.
+// coredns (cluster DNS), with no finding on either. Now: no grant key at
+// all, and each is asked with KB121.
 func TestR3RestCoversKubeSystemConfigMaps(t *testing.T) {
 	e := need(t)
 	e.setup(t, `apiVersion: v1
@@ -303,11 +306,11 @@ data: {Corefile: ".:53 { forward . /etc/resolv.conf }"}
 `, "apply", "-f", "-")
 	c := e.conn(t)
 	_, _, held := c.do("POST", "/api/v1/namespaces/kube-system/configmaps", "", "application/json",
-		`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"agent-notes"},"data":{"a":"b"}}`, restTo)
+		`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"agent-notes"},"data":{"a":"b"}}`, yesTo)
 	if held == nil {
 		t.Fatal("first write not asked")
 	}
-	if approve.RestAllowed(held) || strings.Contains(approve.Keys(held), "[a]") {
+	if strings.Contains(approve.Keys(held), "[r]") || strings.Contains(approve.Keys(held), "[a]") {
 		t.Error("[r] or [a] offered in kube-system")
 	}
 	for name, patch := range map[string]string{
@@ -317,7 +320,7 @@ data: {Corefile: ".:53 { forward . /etc/resolv.conf }"}
 		code, _, held := c.do("PATCH", "/api/v1/namespaces/kube-system/configmaps/"+name, "", "application/merge-patch+json", patch, nil)
 		t.Logf("%s: HTTP %d asked=%v", name, code, held != nil)
 		if held == nil {
-			t.Errorf("R3-H2: configmap/%s in kube-system changed under [r], nobody shown", name)
+			t.Errorf("R3-H2: configmap/%s in kube-system changed after a yes to another write, nobody shown", name)
 			continue
 		}
 		hasFinding(t, held, "KB121", "configmap/"+name+" in kube-system")

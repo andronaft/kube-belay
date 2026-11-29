@@ -157,8 +157,8 @@ spec:
 
 func toS(v any) string { b, _ := json.Marshal(v); return string(b) }
 
-// R1: "yes to the rest of this command" is keyed on the TCP connection and
-// user agent. A client that keeps its connection (client-go, an MCP
+// R1: "yes to the rest of this command" was keyed on the TCP connection and
+// user agent (the key is gone since wave 3; what follows a yes is asked). A client that keeps its connection (client-go, an MCP
 // server, kubectl proxy) gets every later write without a high finding
 // through for up to 5 minutes, in any namespace, of any kind and verb.
 func TestR2RestWindowCoversUnseenWrites(t *testing.T) {
@@ -174,7 +174,7 @@ func TestR2RestWindowCoversUnseenWrites(t *testing.T) {
 	}()
 	a := e.next(t)
 	t.Logf("the person sees:\n%s\n%s", stripANSI(approve.Render(a, false)), approve.Keys(a))
-	e.q.Answer(a, approve.Verdict{Action: policy.Allow, Rest: true})
+	e.q.Answer(a, approve.Verdict{Action: policy.Allow})
 	if err := <-errc; err != nil {
 		t.Fatal(err)
 	}
@@ -209,7 +209,7 @@ func TestR2RestWindowCoversUnseenWrites(t *testing.T) {
 		case err := <-ch:
 			t.Logf("%-70s -> err=%v (asked: no)", s.what, err)
 			if err == nil {
-				t.Errorf("REST WINDOW: %q went through on the earlier [r] with no person", s.what)
+				t.Errorf("REST WINDOW: %q went through on an earlier yes with no person", s.what)
 			}
 		case <-time.After(3 * time.Second):
 			a := e.next(t)

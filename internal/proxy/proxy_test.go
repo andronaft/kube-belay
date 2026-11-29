@@ -829,55 +829,30 @@ func TestNoopWritePasses(t *testing.T) {
 	}
 }
 
-// "Yes to the rest of this command": later creates of plain kinds from the
-// same client connection pass, unless one has a finding above info; since
-// round 3 a change to an existing object is asked (R3-H2).
-func TestRestOfTheCommand(t *testing.T) {
+// Wave 3: there is no "yes to the rest of this command" any more. After a
+// yes, the next create of a plain kind from the same client connection is
+// asked like any other write.
+func TestNoRestOfTheCommand(t *testing.T) {
 	h := newHarness(t, "", 5*time.Second)
-	h.fake.quiet = true // the fake's dry-run warning is a KB153 (warn) finding, which [r] never covers
+	h.fake.quiet = true
 	ch := h.async("PATCH", cmPath, `{"data":{"k":"one"}}`)
 	a := h.next()
-	if !approve.RestAllowed(a) {
-		t.Fatal("[r] not offered")
+	if strings.Contains(approve.Keys(a), "[r]") {
+		t.Fatalf("[r] offered: %s", approve.Keys(a))
 	}
-	h.q.Answer(a, approve.Verdict{Action: policy.Allow, Rest: true})
+	h.q.Answer(a, approve.Verdict{Action: policy.Allow})
 	if r := wait(t, ch); r.code != 200 {
 		t.Fatal(r.code, r.body)
 	}
-	if r := h.do("POST", "/api/v1/namespaces/default/configmaps", `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"two","namespace":"default"}}`,
-		map[string]string{"Content-Type": "application/json"}); r.code != 201 || h.q.Len() != 0 {
-		t.Fatalf("the rest was asked again: %d queue %d %s", r.code, h.q.Len(), r.body)
+	ch = h.async("POST", "/api/v1/namespaces/default/configmaps", `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"two","namespace":"default"}}`)
+	a = h.next() // asked
+	h.q.Answer(a, approve.Verdict{Action: policy.Deny})
+	if r := wait(t, ch); r.code != 403 {
+		t.Fatal(r.code, r.body)
 	}
-	ch = h.async("PATCH", cmPath, `{"data":{"k":"two"}}`)
-	a = h.next() // a change to an existing object: asked
-	h.q.Answer(a, approve.Verdict{Action: policy.Deny})
-	wait(t, ch)
-	// A delete is never covered (R2-H1 of the round-2 review), nor a
-	// write with a warn finding, nor a different client connection.
-	h.fake.mu.Lock()
-	h.fake.put("/api/v1/namespaces/default/configmaps/gone", map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "gone", "namespace": "default"}})
-	h.fake.mu.Unlock()
-	ch = h.async("DELETE", "/api/v1/namespaces/default/configmaps/gone", "")
-	a = h.next()
-	h.q.Answer(a, approve.Verdict{Action: policy.Deny})
-	wait(t, ch)
-	h.fake.mu.Lock()
-	h.fake.quiet = false
-	h.fake.mu.Unlock()
-	ch = h.async("PATCH", cmPath, `{"data":{"k":"warned"}}`)
-	a = h.next()
-	h.q.Answer(a, approve.Verdict{Action: policy.Deny})
-	wait(t, ch)
-	h.fake.mu.Lock()
-	h.fake.quiet = true
-	h.fake.mu.Unlock()
-	other := &http.Client{Transport: h.client.Transport.(*http.Transport).Clone()}
-	h2 := *h
-	h2.client = other
-	ch = h2.async("PATCH", cmPath, `{"data":{"k":"three"}}`)
-	a = h.next()
-	h.q.Answer(a, approve.Verdict{Action: policy.Deny})
-	wait(t, ch)
+	if len(h.writes()) != 1 {
+		t.Fatalf("writes %v", h.writes())
+	}
 }
 
 // A no to exec also answers kubectl's identical retry over the other

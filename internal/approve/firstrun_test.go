@@ -8,7 +8,6 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/andronaft/kube-belay/internal/classify"
-	"github.com/andronaft/kube-belay/internal/consequence"
 	"github.com/andronaft/kube-belay/internal/simulate"
 )
 
@@ -76,40 +75,4 @@ func TestHelmNote(t *testing.T) {
 	if HelmNote(r, nil) != "" {
 		t.Fatal("not Helm")
 	}
-}
-
-// Writes from one client that wait together are one review, dangerous
-// first; the ones with high or critical findings are never answered by it.
-func TestBatchReview(t *testing.T) {
-	q := NewQueue()
-	mk := func(id, path string, fs ...consequence.Finding) *Ask {
-		a := NewAsk(id)
-		a.Req = classify.Classify(httptest.NewRequest("PATCH", path, nil), []byte("{}"))
-		a.Req.UserAgent = "kubectl/v1.34.1"
-		a.Peer = "127.0.0.1:5000"
-		a.Findings = fs
-		a.Sim = &simulate.Simulation{After: map[string]any{"kind": "ConfigMap"}} // a new object (server-side apply)
-		q.Submit(a)
-		return a
-	}
-	a := mk("#1", "/api/v1/namespaces/shop/configmaps/a")
-	b := mk("#2", "/apis/apps/v1/namespaces/shop/deployments/web", consequence.Finding{ID: "KB114", Severity: consequence.High})
-	c := mk("#3", "/api/v1/namespaces/shop/configmaps/c")
-	other := NewAsk("#4")
-	other.Req = a.Req
-	other.Peer = "127.0.0.1:6000"
-	q.Submit(other)
-	batch := q.Batch(a)
-	if len(batch) != 3 {
-		t.Fatalf("batch %d", len(batch))
-	}
-	out := RenderBatch(batch)
-	if i, j := strings.Index(out, "#2"), strings.Index(out, "#1"); i < 0 || j < 0 || i > j {
-		t.Fatalf("dangerous first:\n%s", out)
-	}
-	if !strings.Contains(out, "1 of them are not plain (plain: creates of new ConfigMaps") || !strings.Contains(BatchKeys(batch), "yes to the 2 plain ones") {
-		t.Fatalf("%s\n%s", out, BatchKeys(batch))
-	}
-	_ = b
-	_ = c
 }

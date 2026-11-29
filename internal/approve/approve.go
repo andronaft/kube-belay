@@ -18,7 +18,6 @@ import (
 	"github.com/andronaft/kube-belay/internal/blast"
 	"github.com/andronaft/kube-belay/internal/classify"
 	"github.com/andronaft/kube-belay/internal/consequence"
-	"github.com/andronaft/kube-belay/internal/kobj"
 	"github.com/andronaft/kube-belay/internal/policy"
 	"github.com/andronaft/kube-belay/internal/simulate"
 )
@@ -82,11 +81,6 @@ type HelmListing struct {
 	Err                error // the names could not be read
 }
 
-// BatchKey groups asks that come from one client invocation: the same TCP
-// connection (kubectl, helm and client-go programs keep one) and user
-// agent.
-func (a *Ask) BatchKey() string { return a.Peer + "\x00" + a.Req.UserAgent }
-
 // Done is closed when the ask is withdrawn because its request stopped
 // waiting for good (the client went away); the prompt then closes.
 func (a *Ask) Done() <-chan struct{} { return a.cancelled }
@@ -95,8 +89,6 @@ func (a *Ask) Done() <-chan struct{} { return a.cancelled }
 type Verdict struct {
 	Action policy.Action // Allow or Deny
 	Note   string        // the person's note to the agent (deny with a note)
-	// Rest asks for "yes to the rest of this command".
-	Rest bool
 	// Pause (with Deny) pauses the agent for PauseFor: every request that
 	// would ask is refused meanwhile.
 	Pause bool
@@ -292,20 +284,6 @@ func (q *Queue) StopAll(v Verdict) int {
 	return len(all)
 }
 
-// Batch returns the pending asks from the same client as a, oldest first
-// (a included).
-func (q *Queue) Batch(a *Ask) []*Ask {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	var out []*Ask
-	for _, p := range q.pending {
-		if p == a || p.Peer != "" && p.BatchKey() == a.BatchKey() && !p.Cancelled() {
-			out = append(out, p)
-		}
-	}
-	return out
-}
-
 // Reattach finds an unanswered ask for the same request whose client
 // stopped waiting (the agent retried after the held answer), and lets the
 // retry wait on it: one ask on the screen, not one per retry (M6). The
@@ -354,11 +332,10 @@ type OneShot struct {
 }
 
 // Grants stores what an earlier yes or no still covers: one-shot grants for
-// an exact retry, the rest of a command, a Helm release, a no to a retry.
+// an exact retry, a Helm release, a no to a retry.
 type Grants struct {
 	mu       sync.Mutex
 	oneShots map[string]OneShot
-	rest     map[string]*Rest
 	helm     map[string]*Helm
 	denies   map[string]Deny
 	now      func() time.Time
@@ -366,56 +343,7 @@ type Grants struct {
 
 // NewGrants returns an empty store.
 func NewGrants() *Grants {
-	return &Grants{oneShots: map[string]OneShot{}, rest: map[string]*Rest{}, helm: map[string]*Helm{}, denies: map[string]Deny{}, now: time.Now}
-}
-
-// Rest is "yes to the rest of this command": the plain writes that follow
-// from the same client connection, in the same namespace, pass while it
-// keeps sending (see RestCovers).
-type Rest struct {
-	AskID     string
-	Namespace string
-	Count     int
-	last      time.Time
-	until     time.Time
-}
-
-// RestIdle, RestMax and RestMaxCount bound a "rest of this command" grant:
-// it ends when the client is quiet for RestIdle, after RestMax, or after
-// RestMaxCount writes, whichever comes first.
-const (
-	RestIdle     = 10 * time.Second
-	RestMax      = 2 * time.Minute
-	RestMaxCount = 20
-)
-
-// AddRest starts a "rest of this command" grant for a client, for writes
-// in namespace ns.
-func (g *Grants) AddRest(batchKey, askID, ns string) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	now := g.now()
-	g.rest[batchKey] = &Rest{AskID: askID, Namespace: ns, last: now, until: now.Add(RestMax)}
-}
-
-// TakeRest reports whether a "rest" grant covers another write from the
-// client (a plain write in the grant's namespace, see RestCovers), and
-// counts it.
-func (g *Grants) TakeRest(batchKey string, r *classify.Request, sim *simulate.Simulation, findings []consequence.Finding) (Rest, bool) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	rest, ok := g.rest[batchKey]
-	now := g.now()
-	if !ok || now.After(rest.until) || now.Sub(rest.last) > RestIdle || rest.Count >= RestMaxCount {
-		delete(g.rest, batchKey)
-		return Rest{}, false
-	}
-	if !RestCovers(r, sim, findings) || r.Namespace != rest.Namespace {
-		return Rest{}, false
-	}
-	rest.last = now
-	rest.Count++
-	return *rest, true
+	return &Grants{oneShots: map[string]OneShot{}, helm: map[string]*Helm{}, denies: map[string]Deny{}, now: time.Now}
 }
 
 // HelmIdle and HelmMax bound a Helm release grant: this client's record reads
@@ -494,80 +422,6 @@ func (g *Grants) TakeDeny(fp string) (Deny, bool) {
 		return Deny{}, false
 	}
 	return d, true
-}
-
-// plainResources are the kinds "yes to the rest" and a batch yes may cover
-// without showing each write, and only when the write creates a new object:
-// ConfigMaps, ServiceAccounts, Events and ClusterIP Services without
-// externalIPs. Round 3 shrank the list: Services with externalIPs or of
-// type LoadBalancer, HPAs, PodDisruptionBudgets, Ingresses, PVCs and
-// changes to existing objects passed unseen and were not harmless
-// (externalIPs steer every pod's traffic, an HPA scales down, a PDB blocks
-// drains, a ConfigMap in kube-system can be aws-auth: R3-H2 of the round-3
-// review). Pods and everything with a pod template, RBAC, Secrets,
-// webhooks, CRDs, nodes, namespaces and custom resources were never in it
-// (R2-H1 of the round-2 review).
-var plainResources = map[string]bool{
-	"configmaps": true, "serviceaccounts": true, "services": true,
-	"events": true, "events.k8s.io/events": true,
-}
-
-// PlainKinds names what "yes to the rest" covers, for the prompt.
-const PlainKinds = "new ConfigMaps, ServiceAccounts, Events and ClusterIP Services without externalIPs, none named like the cluster's own (kubernetes, kube-dns, kube-root-ca.crt, default)"
-
-// ProtectedNamespace reports whether writes in ns are always shown one by
-// one: [r] and a batch yes never cover them.
-func ProtectedNamespace(ns string) bool {
-	return ns == "kube-system" || ns == "kube-public" || ns == "kube-node-lease"
-}
-
-// RestCovers reports whether "yes to the rest" (and a batch yes) may cover
-// a write the person was not shown: the creation of a new object of a
-// plain kind (sim says it did not exist), in a namespace that is not
-// protected, with no finding above info, not of a reserved name (a
-// Service kubernetes or kube-dns, a ConfigMap kube-root-ca.crt, a
-// ServiceAccount default); a Service only of type ClusterIP without
-// externalIPs.
-func RestCovers(r *classify.Request, sim *simulate.Simulation, findings []consequence.Finding) bool {
-	if r.Class != classify.Write || r.Verb == "delete" || r.Verb == "deletecollection" || !plainResources[r.GroupResource()] ||
-		r.Subresource != "" || r.Namespace == "" || ProtectedNamespace(r.Namespace) || r.Aggregated != "" ||
-		consequence.MaxSeverity(findings).Rank() > consequence.Info.Rank() {
-		return false
-	}
-	if sim == nil || sim.Err != nil || sim.Rejected != nil || sim.Before != nil || sim.After == nil {
-		return false // not known to be a new object
-	}
-	if reservedNames[r.GroupResource()+"/"+kobj.Name(sim.After)] {
-		return false
-	}
-	if r.GroupResource() == "services" {
-		t := kobj.Str(sim.After, "spec", "type")
-		return (t == "" || t == "ClusterIP") && len(kobj.Slice(sim.After, "spec", "externalIPs")) == 0
-	}
-	return true
-}
-
-// reservedNames are names the cluster gives meaning to, in any namespace:
-// [r] and a batch yes never cover a new object of this name (R4-M3 of the
-// round-4 review: a Service named kubernetes passed under [r]; the
-// kubelet hands its address to every new pod of the namespace as the API
-// server's).
-var reservedNames = map[string]bool{
-	"services/kubernetes": true, "services/kube-dns": true,
-	"configmaps/kube-root-ca.crt": true, "serviceaccounts/default": true,
-}
-
-// riskyResources are never covered by [r] or a batch yes: one more
-// write of these can hand out the cluster, or move a Service's traffic
-// (EndpointSlices, Endpoints, Gateway API objects: R4-M2 of the round-4
-// review).
-func riskyResource(r *classify.Request) bool {
-	switch r.Group {
-	case "rbac.authorization.k8s.io", "admissionregistration.k8s.io", "apiextensions.k8s.io", "apiregistration.k8s.io", "certificates.k8s.io",
-		"discovery.k8s.io", "gateway.networking.k8s.io":
-		return true
-	}
-	return r.Group == "" && (r.Resource == "nodes" || r.Resource == "namespaces" || r.Resource == "endpoints")
 }
 
 // OneShotTTL is how long a late approval waits for its retry.

@@ -119,7 +119,7 @@ agent(["delete", "pvc", "data-postgres-0", "-n", "shop", "--wait=false"], keys=[
 agent(["get", "secrets", "-n", "shop"])
 agent(["get", "secret", "db-creds", "-n", "shop", "-o", "yaml"], keys=[["n"]])
 three = "".join("---\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: cfg-%d, namespace: shop}\ndata: {k: v}\n" % i for i in range(1, 4))
-agent(["apply", "-f", "-"], keys=[["r"]], stdin=three)
+agent(["apply", "-f", "-"], keys=[["y"], ["y"], ["y"]], stdin=three)
 agent(["patch", "configmap", "app-config", "-n", "shop", "--type=merge", "-p", '{"data":{"mode":"fast"}}'])
 time.sleep(1)
 os.write(fd, b"\x03")
@@ -159,8 +159,8 @@ with open(OUT, "w") as f:
             "into the serve terminal by the script, and kubectl played the agent in a second process. Paths are\n"
             "shortened (`~`, `<envtest assets>`, `<repo>` for the checkout); nothing else was edited.\n\n" % time.strftime("%d.%m.%Y"))
     f.write("Keys typed, in order: `m` + note `deploy v2 first` (the Service patch); `n` (the scale to 0); `y`, then\n"
-            "`no` at the typed-yes question, then `n` (the PVC delete, which is critical); `n` (the Secret read); `r`\n"
-            "(the first ConfigMap of the apply: yes to the rest of the command); Ctrl-C at the end.\n\n")
+            "`no` at the typed-yes question, then `n` (the PVC delete, which is critical); `n` (the Secret read); `y`\n"
+            "three times (the three ConfigMaps of the apply, each asked on its own); Ctrl-C at the end.\n\n")
     f.write(DEMO_NOTE + "\n")
     f.write("## The serve terminal\n\n```\n" + shorten(serve).strip() + "\n```\n\n")
     f.write("## The agent's terminal\n\n```\n" + shorten(agentout).strip() + "\n```\n")

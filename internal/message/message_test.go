@@ -77,7 +77,6 @@ func TestR2PinnedTexts(t *testing.T) {
 			"What to do now: stop and tell your user. Do not use another kubeconfig, context or tool to reach the cluster."},
 		"approved":  {ApprovedWarning("#8", "07:57:40"), "kube-belay: your user approved request #8 at 07:57:40"},
 		"late":      {ApprovedWarning("#18", ""), "kube-belay: your user approved request #18 earlier; this exact retry went through"},
-		"rest":      {RestWarning("#15"), "kube-belay: your user approved this with request #15, as part of the same command"},
 		"helm":      {HelmWarning("#21", "web2"), "kube-belay: a record of release web2 read or rewritten by this Helm (status only), covered by your user's yes to request #21"},
 		"no-op":     {NoChangeWarning("#15"), "kube-belay: request #15 changes nothing (its dry run stores the same object), so it passed without asking your user"},
 		"no values": {SecretValuesRemoved(), "kube-belay: Secret values were removed from this answer (keys kept, values and annotations empty, marked with the annotation kube-belay.dev/values-removed). The stored Secret is not changed by this; never write this answer back, it would erase the values. To read a value, ask your user."},
