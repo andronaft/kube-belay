@@ -148,10 +148,11 @@ kube-belay cannot read, or whose name, labels and content disagree, is asked too
 
 A record create that follows a stored revision of the same release (what every upgrade and rollback writes) is
 compared with that revision, which kube-belay reads itself. The same objects and the same hooks (the labels of a
-hook's object aside: every chart version changes `helm.sh/chart`) is an info finding and passes on the grant: Helm
-gets nothing new to manage, delete or run. Objects that are no longer listed are a warning. It stays high, and is
-asked, when the new revision adds an object, adds or changes a hook, changes an RBAC object, or holds a pod spec that
-newly reaches its node (privileged, host namespaces, hostPath: what a rollback to it would re-apply). Not compared:
+hook's object aside: every chart version changes `helm.sh/chart`) is an info finding and passes on the grant: no new
+object for Helm to manage or delete, no new hook to run. The finding names the objects whose text differs. Objects that are no longer listed are a warning. It stays high, and is
+asked, when the new revision adds an object, adds or changes a hook, changes an RBAC object or how a Service is
+exposed, or holds a pod spec that newly reaches its node (privileged, host namespaces, hostPath: what a rollback to
+it would re-apply). Not compared:
 the rest of the manifests' text. A forged revision with the same object names and other content in them passes as
 info; your own `helm rollback` to that revision would apply it. Only genuine records (the name, the type, the namespace) reach Helm with their
 values: any other Secret is removed from the answer. The grant starts from nothing else: not from a chart object's

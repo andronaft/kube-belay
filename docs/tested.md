@@ -235,6 +235,16 @@ before the controller deletes it" is proven on envtest with hand-made volumes on
 | W2-11 | `preview` refuses to start a command that reaches the cluster another way (`--kubeconfig`, `-s`, `--token`, `--as`, Helm's `--kube-…`, `--post-renderer`, plugins, `exec`, another program) and drops `KUBECONFIG`, `HELM_KUBE…`, `HELM_DRIVER…`, `KUBECTL_EXTERNAL_DIFF` and kuberc from the client's environment; with the real credentials in `KUBECONFIG` the namespace was not deleted | `cli` `TestPreviewCommandAllowed`, `TestPreviewCommandRefused` (32 commands), `TestPreviewEnv`; envtest `TestW2PreviewRefusesWaysAround` | unit, envtest |
 | W2-12 | `--notify`: hostile text (a second line, an escape sequence, a quote, markup, bidi and zero-width characters, `$(…)`, an option, 5000 characters) reaches the notifier as one plain argument after `--`; one notification per prompt | `notify` `TestTextIsPlain`, `TestCommand`; `approve` `TestNotifyOncePerPrompt`; by hand on macOS: `osascript` ran with a text that tried `do shell script` and nothing ran (the notification itself was not looked at) | unit; macOS by hand |
 
+**The review of the rules** (an independent reviewer with probe tests on envtest, 29.11.2026) found three things,
+all fixed (`consequence` `TestWave2ReviewFixes`, `TestHelmNewRevision`): KB154's info text said Helm "gets nothing
+new to run" although a rollback applies the revision's text (it now names the objects whose text differs; a Service
+exposed under the same name is high); a namespace's `/finalize` had only "could not preview" (now KB126); KB128 was a
+warning on a scale up inside the autoscaler's range (now info). Left as a known limit: an image or a value changed in
+a forged revision with the same object names is info. It held: scale-down through replace, server-side apply and an
+apply without `replicas`; `ordinals.start`; an unreadable volume; a failed dry run on a StatefulSet or a custom
+resource delete (still critical or KB155); `ingress: [{}]` against `[]`; the beta default-class annotation;
+`gateway.networking.k8s.io` and `snapshot.storage.k8s.io` as custom; no injection through `--notify`.
+
 Not proven in wave 2: `preview` on kind or a cloud cluster; `preview` with Helm hooks, `--wait` or `kubectl drain`
 (it stops the waiting client and says so; no test); `notify-send` on Linux; the new rules with a real agent.
 

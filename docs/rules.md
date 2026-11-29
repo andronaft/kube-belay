@@ -82,9 +82,9 @@ weakens nothing (a weaker one must be named), else its built-in defaults (`kube-
 | KB123 | a container is created with, or changed to, an image with the tag `latest` or no tag (a digest is pinned) | warn |
 | KB124 | a container's memory limit goes down (OOM kills above the new limit); a memory or cpu limit or request is removed, or a cpu limit goes down | high; warn for the removals and the cpu limit |
 | KB125 | a Deployment, StatefulSet or DaemonSet has `maxUnavailable: 100%` (or a number that covers its replicas): on create, when the setting changes to it, and when the pod template changes with it in place | high |
-| KB126 | a finalizer is removed. Removing the last one from an object that is being deleted deletes it at once, and that delete is judged like any other (KB102, KB104 …) | high |
+| KB126 | a finalizer is removed, or a namespace's `/finalize` is written. Removing the last one from an object that is being deleted deletes it at once, and that delete is judged like any other (KB102, KB104 …) | high |
 | KB127 | a PodDisruptionBudget is deleted (the pods it guards counted) | warn |
-| KB128 | replicas are set by hand on a workload a HorizontalPodAutoscaler targets (it sets them again within seconds) | warn |
+| KB128 | replicas are set by hand on a workload a HorizontalPodAutoscaler targets (it sets them again within seconds) | warn; info for a scale up inside its range |
 | KB129 | a NetworkPolicy allows no incoming or no outgoing traffic for the pods it selects (counted; every pod of the namespace when its selector is empty) | high |
 | KB130 | the default StorageClass is deleted or loses its default annotation | high |
 | KB131 | a binding grants cluster-admin, admin, edit or a role with dangerous rules, or binds a broad group; a role gains `*`, escalate, bind, impersonate, pods/exec or attach (create or get), pods/ephemeralcontainers, token minting, nodes/proxy, CSR approval, webhook changes or an aggregation label | critical (reading Secrets, creating pods or workloads, changing nodes: high) |
