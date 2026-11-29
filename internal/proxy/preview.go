@@ -33,6 +33,18 @@ import (
 // what the dry run and the rules said about it.
 func (s *Server) SetPreview(sink func(*approve.Ask)) { s.preview = sink }
 
+// SetPreviewRefused gets, in preview mode, every request kube-belay refused
+// to send at all (exec, attach, port-forward, proxy, a token, a protocol
+// upgrade), as "METHOD path (why)": what those would do is not previewed,
+// and the preview must say so (review of the hook, F5).
+func (s *Server) SetPreviewRefused(sink func(string)) { s.previewRefused = sink }
+
+func (s *Server) refusedInPreview(r *http.Request, why string) {
+	if s.preview != nil && s.previewRefused != nil {
+		s.previewRefused(r.Method + " " + r.URL.Path + " (" + why + ")")
+	}
+}
+
 // previewed answers one request in preview mode.
 func (s *Server) previewed(w http.ResponseWriter, p *request) {
 	req := p.req
@@ -87,6 +99,7 @@ func (s *Server) previewed(w http.ResponseWriter, p *request) {
 		}
 		s.forward(w, p, v, nil)
 	default:
+		s.refusedInPreview(p.r, string(req.Class)+" requests are not sent in a preview")
 		s.deny(w, p, audit.Verdict{Action: "deny", By: "kube-belay", Reason: "preview: " + string(req.Class) + " requests are not sent"}, message.PreviewRefused(p.id, req))
 	}
 }

@@ -71,15 +71,36 @@ type previewReport struct {
 	// is refused only because an earlier write of the same command did not
 	// really happen (its namespace, its CRD) would be sent in a real run,
 	// and what it does was not judged.
-	Refused  int    `json:"refusedInDryRun"`
-	Client   string `json:"client"`
-	ExitCode int    `json:"clientExitCode"`
-	Stopped  string `json:"clientStopped,omitempty"`
-	Note     string `json:"note,omitempty"`
+	Refused int `json:"refusedInDryRun"`
+	// RefusedRequests are requests of the command that kube-belay refused
+	// to send at all (exec, attach, port-forward, proxy, a token, a
+	// protocol upgrade): what they would do was not previewed.
+	RefusedRequests []string `json:"refusedRequests"`
+	Client          string   `json:"client"`
+	ClientPath      string   `json:"clientPath"`
+	ClientVersion   string   `json:"clientVersion"`
+	// VersionWarning is set when the client is not the version whose flags
+	// kube-belay knows: a flag may then be read wrong.
+	VersionWarning string `json:"versionWarning,omitempty"`
+	ExitCode       int    `json:"clientExitCode"`
+	Stopped        string `json:"clientStopped,omitempty"`
+	Note           string `json:"note,omitempty"`
 }
 
 // Preview runs `kube-belay preview`.
 func Preview(args []string, stdout, stderr io.Writer) int {
+	return preview(context.Background(), args, previewOpts{stdin: PreviewStdin}, stdout, stderr)
+}
+
+// previewOpts are what the caller of preview decides: the client's
+// standard input.
+type previewOpts struct {
+	stdin io.Reader
+}
+
+// preview is Preview with its options given. When parent ends, the client
+// and everything it started are killed.
+func preview(parent context.Context, args []string, opts previewOpts, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("preview", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() { fmt.Fprint(stderr, previewUsage); fs.PrintDefaults() }
@@ -107,10 +128,25 @@ func Preview(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "kube-belay preview: %v\n", err)
 		return 2
 	}
+	// The client is looked up once and its symlinks resolved; that file is
+	// probed for its version and run, by its path.
 	bin, err := exec.LookPath(client)
 	if err != nil {
 		fmt.Fprintf(stderr, "kube-belay preview: %s is not on PATH\n", client)
 		return 1
+	}
+	if real, err := filepath.EvalSymlinks(bin); err == nil {
+		if abs, err := filepath.Abs(real); err == nil {
+			bin = abs
+		}
+	}
+	cver, verr := clientVersion(client, bin, "")
+	vwarn := ""
+	switch {
+	case verr != nil:
+		vwarn = fmt.Sprintf("kube-belay could not read the version of %s (%v): it knows the flags of %s %s only, and a flag of another version may be read wrong", bin, verr, client, generatedVersions[client])
+	case majorMinor(cver) != generatedVersions[client]:
+		vwarn = fmt.Sprintf("this %s is %s; kube-belay knows the flags of %s %s only, and a flag of another version may be read wrong: check the command yourself", client, cver, client, generatedVersions[client])
 	}
 
 	// Every transport to the API server carries reads and dry runs only.
@@ -141,13 +177,15 @@ func Preview(args []string, stdout, stderr io.Writer) int {
 	}
 	defer os.RemoveAll(dir)
 	kc := filepath.Join(dir, "kubeconfig")
-	if err := sess.WriteKubeconfig(kc, "https://"+ln.Addr().String(), up.Context, up.Namespace); err != nil {
+	err = sess.WriteKubeconfig(kc, "https://"+ln.Addr().String(), up.Context, up.Namespace)
+	if err != nil {
 		fmt.Fprintln(stderr, "kube-belay preview:", err)
 		return 1
 	}
 
 	var mu sync.Mutex
 	var asks []*approve.Ask
+	var refusedReqs []string
 	lastWrite := time.Time{}
 	srv := proxy.New(up, sess, policy.Default(), approve.NewQueue(), nil, nil)
 	srv.SetPreview(func(a *approve.Ask) {
@@ -156,11 +194,16 @@ func Preview(args []string, stdout, stderr io.Writer) int {
 		lastWrite = time.Now()
 		mu.Unlock()
 	})
+	srv.SetPreviewRefused(func(what string) {
+		mu.Lock()
+		refusedReqs = append(refusedReqs, what)
+		mu.Unlock()
+	})
 	hs := &http.Server{Handler: srv, TLSConfig: sess.TLS.Clone(), ReadHeaderTimeout: 30 * time.Second, ErrorLog: log.New(io.Discard, "", 0)}
 	go func() { _ = hs.ServeTLS(ln, "", "") }()
 	defer hs.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
+	ctx, cancel := context.WithTimeout(parent, *timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, cargs...)
 	noPlugins := filepath.Join(dir, "no-plugins")
@@ -168,8 +211,17 @@ func Preview(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "kube-belay preview:", err)
 		return 1
 	}
-	cmd.Env = previewEnv(os.Environ(), kc, noPlugins)
-	cmd.Stdin = PreviewStdin
+	cmd.Env = previewEnv(os.Environ(), kc, noPlugins, clientPath())
+	// kubectl's (and Helm's) discovery and HTTP cache goes into the
+	// preview's own folder, not ~/.kube/cache: what is there is shaped by
+	// the cluster and the proxy's random port. Helm's homes stay yours (a
+	// chart reference needs your repositories).
+	cmd.Env = append(cmd.Env, "KUBECACHEDIR="+filepath.Join(dir, "kube-cache"))
+	// The client gets a process group of its own, and the whole group is
+	// killed when the preview stops it and when it ends: nothing it
+	// started outlives the preview (or the hook that runs it).
+	setProcessGroup(cmd)
+	cmd.Stdin = opts.stdin
 	var cout, cerr tail
 	cmd.Stdout, cmd.Stderr = &cout, &cerr
 	cmd.WaitDelay = 2 * time.Second
@@ -200,6 +252,10 @@ wait:
 			}
 		}
 	}
+	killProcessGroup(cmd)
+	if stopped == "" && parent.Err() != nil {
+		stopped = fmt.Sprintf("%s was stopped before it finished (the caller's time was up). Writes it would send after that are not shown", client)
+	}
 	if stopped == "" && errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		stopped = fmt.Sprintf("%s was stopped after %s (--timeout). Writes it would send after that are not shown", client, *timeout)
 	}
@@ -207,7 +263,7 @@ wait:
 
 	mu.Lock()
 	defer mu.Unlock()
-	rep := previewReport{Command: append([]string{client}, cargs...), Context: up.Context, Cluster: up.Server.String(), Client: client, Stopped: stopped, Note: note, Writes: []previewWrite{}}
+	rep := previewReport{Command: append([]string{client}, cargs...), Context: up.Context, Cluster: up.Server.String(), Client: client, ClientPath: bin, ClientVersion: cver, VersionWarning: vwarn, Stopped: stopped, Note: note, Writes: []previewWrite{}, RefusedRequests: append([]string{}, refusedReqs...)}
 	var ee *exec.ExitError
 	if errors.As(werr, &ee) {
 		rep.ExitCode = ee.ExitCode()
@@ -259,7 +315,7 @@ wait:
 	// A write that was not judged is not a pass: one that could not be
 	// dry-run, and one the dry run refused (it may be refused only because
 	// the write before it did not really happen).
-	if failRank > 0 && (worst.Rank() >= failRank || rep.Unknown > 0 || rep.Refused > 0) {
+	if failRank > 0 && (worst.Rank() >= failRank || rep.Unknown > 0 || rep.Refused > 0 || len(rep.RefusedRequests) > 0) {
 		return 3
 	}
 	return 0
@@ -268,6 +324,10 @@ wait:
 func previewText(w io.Writer, rep *previewReport, asks []*approve.Ask, version string, full bool, clientErr string) {
 	fmt.Fprintf(w, "kube-belay preview: %s\n", consequence.SafeText(strings.Join(rep.Command, " "), 300))
 	fmt.Fprintf(w, "  cluster   %s (%s, Kubernetes %s)\n", rep.Context, rep.Cluster, version)
+	fmt.Fprintf(w, "  client    %s %s\n", rep.ClientPath, rep.ClientVersion)
+	if rep.VersionWarning != "" {
+		fmt.Fprintf(w, "  WARNING   %s\n", rep.VersionWarning)
+	}
 	fmt.Fprintf(w, "  NOTHING WAS CHANGED. Reads went to the cluster. Every write stopped at kube-belay: it was sent to the\n  API server as a dry run only (dryRun=All), and %s got the dry run's answer.\n", rep.Client)
 	if rep.Note != "" {
 		fmt.Fprintf(w, "  (%s)\n", rep.Note)
@@ -278,14 +338,18 @@ func previewText(w io.Writer, rep *previewReport, asks []*approve.Ask, version s
 		fmt.Fprintln(w)
 	}
 	switch n := len(asks); {
-	case n == 0:
-		fmt.Fprintf(w, "The command sent no write.\n")
-		if rep.ExitCode != 0 && strings.TrimSpace(clientErr) != "" {
-			fmt.Fprintf(w, "%s ended with status %d and said:\n", rep.Client, rep.ExitCode)
+	case n == 0 && rep.ExitCode != 0:
+		// Review of the hook, F5: a client that failed has not shown what
+		// it would do; "sent no write" would read as harmless.
+		fmt.Fprintf(w, "%s FAILED (status %d) before it sent a write kube-belay saw: kube-belay does NOT know what the command would do.\n", rep.Client, rep.ExitCode)
+		if strings.TrimSpace(clientErr) != "" {
+			fmt.Fprintf(w, "%s said:\n", rep.Client)
 			for _, l := range strings.Split(strings.TrimSpace(clientErr), "\n") {
 				fmt.Fprintf(w, "  %s\n", textsafe.Cut(l, 300))
 			}
 		}
+	case n == 0:
+		fmt.Fprintf(w, "The command sent no write.\n")
 	default:
 		counts := map[consequence.Severity]int{}
 		for _, a := range asks {
@@ -310,6 +374,16 @@ func previewText(w io.Writer, rep *previewReport, asks []*approve.Ask, version s
 		fmt.Fprintf(w, "%s was answered with dry-run results, so what it printed (\"deleted\", \"configured\", \"deployed\") is not true and is not shown here.\n", rep.Client)
 		if rep.Client == "helm" {
 			fmt.Fprintf(w, "Helm reads back what it wrote, finds nothing and ends with an error: that is the preview, not your chart.\n")
+		}
+	}
+	if n := len(rep.RefusedRequests); n > 0 {
+		fmt.Fprintf(w, "kube-belay REFUSED %d request(s) of the command that a preview never sends (exec, attach, port-forward, proxy, a token, a protocol upgrade), so what they would do was NOT previewed:\n", n)
+		for i, r := range rep.RefusedRequests {
+			if i == 5 {
+				fmt.Fprintf(w, "  … and %d more\n", n-5)
+				break
+			}
+			fmt.Fprintf(w, "  %s\n", textsafe.Cut(r, 200))
 		}
 	}
 	if rep.Stopped != "" {

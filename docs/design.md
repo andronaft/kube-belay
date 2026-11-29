@@ -635,6 +635,54 @@ second terminal connects to `serve` over a unix socket.
 **Why not in v0.1.** Each of these is a place where a small mistake hands the agent its own approvals, which is worse
 than the honest seat belt v0.1 is. It gets built with tests for each point above and reviewed as its own round.
 
+### Tried, not shipped: a Claude Code hook over preview
+
+**What it was, at the end.** `kube-belay hook claude-code`, a PreToolUse hook for Claude Code's Bash tool. For one
+plain kubectl write (or `helm uninstall` / `helm rollback`) it ran `preview` on the agent's command before the
+permission prompt and put the findings in it, as "ask"; it never answered "allow". By round 7 it refused any shell
+metacharacter, rendered no chart, copied the `-f` files into a private folder, ran the client found once and checked
+(not in a folder the agent can write, not a script or shim, the right version), pinned your kubeconfig's credential
+plugin and ran it under a supervisor in an empty folder with an allowlisted environment, handed the client its token
+through a pipe, previewed only your current context, and counted as "the agent's" every folder Claude Code's
+settings let it write.
+
+**What each review round proved** (each was an independent reviewer with probes on envtest, 29.11.2026):
+
+1. A flag in front of the subcommand moved it: `kubectl --helm-command apply kustomize …` ran the agent's program,
+   in `preview` too (7 holes).
+2. `--` as a flag's value moved it again; a chart the agent wrote read your files and kubeconfig into the prompt and
+   fetched a host (3).
+3. A comma in `-f` and a symlinked folder read files outside the project; a second lookup of kubectl raced with the
+   agent; a version-manager shim chose another kubectl by folder (6).
+4. Your credential plugin, a bare `aws`, was found on an agent-writable `PATH` and run before consent; one joined
+   file stream hid a cluster-admin binding the real command applied; paths were compared by text (8).
+5. A case-insensitive temporary folder let one copied file overwrite another; the session token was on disk while a
+   preview ran; `BASH_ENV` from Claude Code's environment ran agent code in your plugin (5).
+6. With `~/.kube` writable (the sandbox page's own example), a poisoned discovery cache made `delete cm x` a
+   Namespace delete, and the agent's program named in your kubeconfig ran; the token file had a name for a moment (3).
+7. An `Edit(~/.kube/**)` allow rule grants the same write access as `allowWrite`, and both round-6 holes came back (1).
+   The round-6 fixes held everywhere else.
+
+**Lessons.**
+
+- A hook runs the agent's text before you agree. So every program it starts, every file it reads, the cache and
+  kubeconfig its clients use, every environment variable it passes and every settings rule that decides what the
+  agent can write is attack surface: the agent only has to reach one of them.
+- "The preview equals the real run" is only as true as every input the two runs share: the binary, the discovery
+  cache, the kubeconfig and its plugin, the environment, the files. Each round found one more input that differed.
+- "What can the agent write" is defined by Claude Code's settings in more places than one (`allowWrite`,
+  `additionalDirectories`, `Edit` allow rules, the sandbox's temp folder, managed settings, `--add-dir`), and a hook
+  that re-reads them will be one step behind.
+
+**What would have to be true to ship it.** The agent cannot write anything the hook or the preview reads or runs
+(Claude Code's settings and environment, `~/.kube`, the credential plugin and its folder, kubectl, helm,
+kube-belay), and the hook can learn that from Claude Code itself instead of re-reading its settings; the sandbox is
+on (without it any approved Bash command can write `~/.kube`); and the previewed run and the real run share every
+input or the hook refuses. Until then, `preview` is for a person at a terminal and `serve` is the gate.
+
+The code and its tests, with round 7's fix, are on the branch `feat/w3-hook`. What shipped from the work is the
+hardening of `preview` itself ([preview.md](preview.md#what-the-command-may-be), [tested.md](tested.md#wave-3)).
+
 ### Out of scope
 
 Being a security boundary against a malicious agent or another process of the same user; anything in the cluster;

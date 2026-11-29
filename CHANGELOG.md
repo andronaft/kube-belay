@@ -6,6 +6,8 @@ Wave 2: prompts that say something new, and one command to see what kube-belay s
 
 ### New
 
+- `kube-belay preview` is stricter about what it runs (from seven review rounds of a Claude Code hook over preview,
+  which is not shipped, see "Not shipped" below). Details under Security and Changed.
 - `kube-belay preview -- kubectl|helm …` runs the command against your cluster and changes nothing: reads pass, every
   write is dry-run on the API server, explained, and answered with the dry run's result, so Helm and a multi-object
   apply show every write. Nothing leaves kube-belay without `dryRun=All` (a guard on every transport applies the API
@@ -18,12 +20,41 @@ Wave 2: prompts that say something new, and one command to see what kube-belay s
   hand under an autoscaler, KB129 a NetworkPolicy that denies everything, KB130 the default StorageClass, KB155 a
   delete of a custom resource. [docs/rules.md](docs/rules.md).
 
-### Not shipped
+### Security
 
-- Not shipped: quiet mode (`--policy quiet`), see [docs/design.md](docs/design.md#tried-not-shipped-quiet-mode).
-  Seven review rounds; six proved a silent pass. `[r]` stays. The code is on branch `feat/w3-quiet`.
+- **`preview` could be made to run a different subcommand than the one it checked.** A flag in front of the
+  subcommand that kube-belay took for a boolean swallowed the next word in kubectl's and Helm's own reading, so
+  `kubectl --helm-command apply kustomize kz --enable-helm --helm-command=./evil` was checked as `apply` and ran
+  `kubectl kustomize`, which ran `./evil`; `helm --version install plugin install ./plg` ran a plugin's install hook;
+  `kubectl apply --field-manager -- edit-last-applied …` ran an editor. `preview` merged to `main` after v0.2.0 and is
+  in no release (`git tag --contains` the merge lists none), so no released version has the hole. Fixed: the
+  subcommand comes first (only `-n V`, `--namespace V`, `--namespace=V` may come before it); a subcommand with
+  children names a built-in child next; every flag must be in a table of the flags kubectl 1.34 and Helm 4.3 take on
+  that command, with whether it takes a value (measured on the binaries by `scripts/gen_preview_flags.py`, measured
+  again by an envtest test); unknown flags are refused; `--` is no flag's value and ends the flags only for `kubectl
+  run` and `create deployment|job|cronjob`; `create -f` and `apply -f` take no other word. A seeded fuzz of 1500
+  accepted argument lists finds no case where the real client runs another subcommand.
+- Also refused: `--edit` and `apply edit-last-applied` (an editor), `create token`, `--cache-dir`, `--profile`,
+  `--profile-output`, Helm `--output-dir`, `--dependency-update` and `--enable-dns`.
+- The client gets a `PATH` of the system folders only and is started by its resolved absolute path (no plugin or
+  editor from a folder your `PATH` adds); no `KUBECTL_*`, `EDITOR`, `VISUAL`; it runs in its own process group, killed
+  with everything it started when the preview stops it; its discovery cache goes to the preview's own folder, not
+  `~/.kube/cache`. The version probe gets an allowlisted environment and a time limit.
+- KB151 quotes the API server's message as the server's words, with "kube-belay" in it defused (an object name the
+  agent wrote could read as kube-belay's own line); words of the command in preview's refusals are quoted the same way.
 
 ### Changed
+
+- **Commands `preview` now refuses** (put flags after the subcommand, use a built-in subcommand): a flag in front of
+  the subcommand other than `-n`/`--namespace` (`kubectl -A get pods`, `kubectl --context x …`: `preview` has its own
+  `--context`); a flag kube-belay does not know for that command; an unknown child of `create`, `set`, `rollout`,
+  `auth`, `apply` or `helm get`; a bare `--` outside `run`/`create deployment|job|cronjob`; the flags listed under
+  Security.
+- **A WARNING line** when the client is not kubectl 1.34 or Helm 4.3 (`versionWarning` in `-o json`): another
+  version's flags may be read wrong. The report names the client's path and version (`clientPath`, `clientVersion`).
+- **Requests kube-belay refuses to send** (exec, attach, port-forward, proxy, a token, a protocol upgrade) are listed
+  (`refusedRequests`) and count for `--fail-on`; a client that fails before any write says "FAILED … kube-belay does
+  NOT know what the command would do" instead of "sent no write".
 
 - **KB102 (data loss, critical) fires in three more cases**: a StatefulSet scale-down with `whenScaled: Delete` (on
   kind, scale 3 → 2 destroyed a volume and the prompt said "no known risk"); a write that stops the last pod a claim
@@ -52,6 +83,14 @@ Wave 2: prompts that say something new, and one command to see what kube-belay s
 - [docs/sandbox.md](docs/sandbox.md): settings for Claude Code's sandbox on macOS so the agent's commands cannot read
   kubeconfigs or cloud credentials and reach the cluster only through kube-belay, with what it does not close (Linux,
   local clusters, hooks and MCP servers) and a check list. Nobody has run it yet.
+
+### Not shipped
+
+- Not shipped: quiet mode (`--policy quiet`), see [docs/design.md](docs/design.md#tried-not-shipped-quiet-mode).
+  Seven review rounds; six proved a silent pass. `[r]` stays. The code is on branch `feat/w3-quiet`.
+- The Claude Code hook over `preview` (`kube-belay hook claude-code`): seven review rounds each proved a hole, the
+  last one after the fixes held everywhere else; it stays on the branch `feat/w3-hook`. What it was, what each round
+  found and what would have to be true to ship it: [docs/design.md](docs/design.md#tried-not-shipped-a-claude-code-hook-over-preview).
 
 ## v0.2.0 (2026-11-28)
 

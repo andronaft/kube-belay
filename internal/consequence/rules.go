@@ -424,7 +424,10 @@ var workloads = map[string]bool{"deployments": true, "replicasets": true, "state
 func (c *checker) rejected() {
 	rej := c.in.Sim.Rejected
 	r := c.in.Req
-	c.add("KB151", "the API server refuses this change in a dry run (HTTP %d): %s", rej.Code, safeText(rej.Message, 300))
+	// The server's message can repeat text of the request (an object name
+	// the agent wrote): it is quoted as the server's words, and a
+	// "kube-belay" in it is defused (review of the hook, F6).
+	c.add("KB151", "the API server refuses this change in a dry run (HTTP %d); the API server's words: \"%s\"", rej.Code, safeText(textsafe.Defuse(rej.Message), 300))
 	if rej.Status == nil || rej.Status.Details == nil {
 		return
 	}
