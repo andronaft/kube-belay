@@ -19,9 +19,9 @@ Wave 2: prompts that say something new, and one command to see what kube-belay s
 - **`preview` checks that the subcommand it previews is the one that runs** (review of the hook, round 1, F1,
   critical; `preview` had the hole since wave 2): an unknown flag in front of the subcommand moved it, and
   `kubectl --helm-command apply kustomize kz --enable-helm --helm-command=./evil` ran the agent's program. Now the
-  subcommand comes first, a subcommand with children names a built-in one, and every flag must be in a table of
+  subcommand comes first (only `-n`, `--namespace` and the context flag, with a plain value, may come before it), a subcommand with children names a built-in one, and every flag must be in a table of
   kubectl 1.34's and Helm 4.3's flags with whether it takes a value (measured on the binaries; unknown flags are
-  refused). `kubectl -n x delete …` is now refused: put flags after the subcommand. Also refused: `--edit`,
+  refused). Another flag in front of the subcommand (`kubectl -A get pods`) is now refused: put it after. Also refused: `--edit`,
   `apply edit-last-applied`, `create token`, `--cache-dir`, `--profile*`, Helm `--output-dir` and
   `--dependency-update`. The client gets a `PATH` of its own folder and the system folders, no `KUBECTL_*`,
   `EDITOR` or `VISUAL`, and runs in its own process group. Requests kube-belay refuses (exec, attach, proxy, an

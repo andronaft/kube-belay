@@ -68,7 +68,9 @@ auth; helm: install, upgrade, uninstall, rollback, test, status, list, get, hist
 
 So that exactly the subcommand it checked is the one that runs (since the review of the Claude Code hook, round 1):
 
-- **The subcommand comes first**: `kubectl delete ns shop -n x`, not `kubectl -n x delete ns shop`. kubectl and
+- **The subcommand comes first**, after at most the namespace and the context: only `-n V`, `--namespace V`, `--namespace=V` and the context flag in the same forms may come before the subcommand (`kubectl -n x delete ns
+  shop`), with a value that is a plain name, not starting with `-` and not a subcommand's name (`-n apply`, `-n
+  proxy`, `-n plugin` are refused). Any other flag goes after the subcommand. kubectl and
   Helm find their subcommand by skipping flags, and a flag they do not know takes the next word as its value; before
   this rule, `kubectl --helm-command apply kustomize kz --enable-helm --helm-command=./evil` was checked as `apply`
   and ran `kubectl kustomize`, which ran `./evil`.

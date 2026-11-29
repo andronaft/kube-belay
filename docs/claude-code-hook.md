@@ -89,7 +89,7 @@ kubeconfig, before you have agreed to anything**. That is the dangerous part. Wh
   refuses anything else ([preview.md](preview.md#how-nothing-gets-through)). The envtest test records what really
   went out.
 - **Exactly the subcommand that was checked runs.** This is `preview`'s own rule, shared with the hook
-  ([preview.md](preview.md#what-the-command-may-be)): the subcommand is the first argument, a subcommand with
+  ([preview.md](preview.md#what-the-command-may-be)): the subcommand is the first argument (after `-n`/`--namespace`/the context flag, in plain forms), a subcommand with
   children names a built-in child next (`create secret generic`, `rollout restart`), and every flag must be one
   kube-belay knows for that command, with whether it takes the next argument as its value. The table is measured on
   kubectl 1.34 and Helm 4.3 (`scripts/gen_preview_flags.py`) and measured again by an envtest test; a flag it does not
@@ -99,11 +99,17 @@ kubeconfig, before you have agreed to anything**. That is the dangerous part. Wh
 - **No way past the proxy.** `--kubeconfig`, `--server`/`-s`, `--token`, `--as…`, the TLS flags, Helm's `--kube-…`
   and `--post-renderer` are refused (by `preview`); `KUBECONFIG` and the other variables are dropped from the
   client's environment.
-- **`--context` (Helm: `--kube-context`) is allowed after the subcommand**: the hook takes it off the client's
+- **`--context` (Helm: `--kube-context`) is allowed**, before or after the subcommand: the hook takes it off the client's
   arguments (found by the same flag reading that checked the command, so a `--context` that is another flag's value
   is not taken) and gives it to `preview`'s own `--context`, which picks that context of your kubeconfig, as the real
-  command would. Given twice, it is refused. **`-n`/`--namespace` is allowed** after the subcommand. Nothing is
-  allowed in front of the subcommand, not even these: `kubectl -n shop delete …` is "did not preview".
+  command would. Given twice, it is refused. **`-n`/`--namespace` is allowed**, before or after. In front of the subcommand
+  nothing else is allowed: only `-n V`, `--namespace V`, `--namespace=V`, `--context V`, `--context=V` (Helm:
+  `--kube-context`), any number of them, with a value that is a plain name (not empty, not starting with `-`, not a
+  subcommand or child name such as `apply`, `proxy` or `plugin`). These are root flags whose arity kubectl, Helm
+  and the checker read the same way; envtest `TestW3PrefixFormsRunTheCheckedSubcommand` runs the real clients and
+  checks that the subcommand they run is the one the checker read, for 17 accepted forms, and that 16 others (the
+  reviewer's F1 commands with `-n x` in front, `-n apply`, `-n proxy`, `-n plugin`, `-n -h`, `-nshop`, `-A`) are
+  refused. `kubectl -n shop get pods` is a read again, and `kubectl -n shop delete …` is previewed.
 - **Your kubeconfig, not the agent's.** The preview reaches the cluster with the kubeconfig in the hook's own
   environment, which is Claude Code's (`$KUBECONFIG` or `~/.kube/config`). A `--kubeconfig` the agent names is
   refused; an exec credential plugin in *your* kubeconfig runs, as it does for any kubectl you run.
@@ -331,5 +337,5 @@ Left as they are: the table is exact only for kubectl 1.34 and Helm 4.3 (another
 table is refused; one whose arity changed between versions would be misread, which the envtest check would show for
 the versions the tests use, not for yours); zsh global aliases and shell functions or aliases named `kubectl` are not
 seen; the client still reads local files the command names and fetches a chart reference from your configured Helm
-repositories; `kubectl -n shop delete …` (a flag in front) is no longer previewed at all, which costs a prompt that
-says "did not preview".
+repositories; any other flag in front of the subcommand (`kubectl -A get pods`, `-nshop`) is not previewed, which
+costs a prompt that says "did not preview".
