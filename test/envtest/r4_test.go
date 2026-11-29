@@ -20,6 +20,7 @@ import (
 
 	"github.com/andronaft/kube-belay/internal/approve"
 	"github.com/andronaft/kube-belay/internal/classify"
+	"github.com/andronaft/kube-belay/internal/consequence"
 	"github.com/andronaft/kube-belay/internal/policy"
 )
 
@@ -57,7 +58,12 @@ func TestR4ForgedHelmRecordIsAsked(t *testing.T) {
 	// (a) upgrade: the forged manifest lists victim; the person's upgrade deletes it.
 	e.helmAdmin(t, "install", "rela", chart, "-n", ns)
 	a := e.forgeRecord(t, ns, "rela", "\n---\n# Source: app/templates/victim.yaml\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: victim\n", nil)
-	hasFinding(t, a, "KB154", "this record tells Helm (yours too, next time you run it)", "ConfigMap victim", "ConfigMap rela-cm", "release rela, revision 2")
+	// Since wave 2 the forged revision is compared with the stored one
+	// before it: what it adds is named, and it stays high.
+	hasFinding(t, a, "KB154", "this record tells Helm (yours too, next time you run it)", "compared with revision 1 it adds 1 object(s): ConfigMap victim", "release rela, revision 2")
+	if s := consequence.MaxSeverity(a.Findings); s != consequence.High {
+		t.Errorf("a forged record that adds an object is %s, want high", s)
+	}
 	out := e.helmAdmin(t, "upgrade", "rela", chart, "-n", ns)
 	t.Logf("person's own helm upgrade (admin kubeconfig, not through kube-belay): %s", firstLine(out))
 	if _, err := e.adminCS.CoreV1().ConfigMaps(ns).Get(t.Context(), "victim", metav1.GetOptions{}); err != nil {
@@ -71,7 +77,10 @@ func TestR4ForgedHelmRecordIsAsked(t *testing.T) {
 		"manifest": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: pwned-by-hook\n  annotations:\n    helm.sh/hook: pre-delete\ndata: {from: forged-record}\n",
 		"events":   []any{"pre-delete"}, "last_run": map[string]any{"started_at": "", "completed_at": "", "phase": ""}, "weight": 0,
 	}})
-	hasFinding(t, a, "KB154", "hooks: pre-delete: ConfigMap pwned-by-hook")
+	hasFinding(t, a, "KB154", "its hooks are not those of revision 1", "hooks: pre-delete: ConfigMap pwned-by-hook")
+	if s := consequence.MaxSeverity(a.Findings); s != consequence.High {
+		t.Errorf("a forged record that adds a hook is %s, want high", s)
+	}
 	out = e.helmAdmin(t, "uninstall", "relb", "-n", ns)
 	t.Logf("person's own helm uninstall: %s", firstLine(out))
 	if cm, err := e.adminCS.CoreV1().ConfigMaps(ns).Get(t.Context(), "pwned-by-hook", metav1.GetOptions{}); err == nil {

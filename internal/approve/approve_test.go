@@ -111,14 +111,6 @@ func TestGrants(t *testing.T) {
 	if _, ok := g.TakeOneShot("old"); ok {
 		t.Fatal("expired grant used")
 	}
-	g.AddSimilar("k")
-	if !g.Similar("k") || g.Similar("j") {
-		t.Fatal("similar")
-	}
-	now = now.Add(SimilarTTL + time.Second)
-	if g.Similar("k") {
-		t.Fatal("similar grant did not expire")
-	}
 }
 
 func TestRenderEscapesAgentText(t *testing.T) {
@@ -134,35 +126,26 @@ func TestRenderEscapesAgentText(t *testing.T) {
 	if !strings.Contains(out, "✖ KB102") {
 		t.Fatalf("finding missing: %s", out)
 	}
-	if SimilarAllowed(a) {
-		t.Fatal("yes-to-similar must not be offered with a critical finding")
-	}
-	if strings.Contains(Keys(a), "[a]") {
-		t.Fatal("[a] shown with a critical finding")
+	if strings.Contains(Keys(a), "[a]") || strings.Contains(Keys(a), "[r]") {
+		t.Fatalf("a grant key is shown with a critical finding: %s", Keys(a))
 	}
 }
 
-// H5: "yes to similar" is never offered on a high or critical finding or a
-// delete, and its key includes the finding ids.
-func TestSimilarScope(t *testing.T) {
+// Wave 2: the [a] key ("yes to similar for 10 minutes") is gone. No prompt
+// offers it, whatever the request, and the help under the box does not
+// mention it.
+func TestNoSimilarKey(t *testing.T) {
 	a := ask("#5")
 	a.Req = classify.Classify(httptest.NewRequest("PATCH", "/apis/apps/v1/namespaces/shop/deployments/web", nil), []byte("{}"))
 	a.Target = policy.Target{Context: "kind-dev"}
-	if !SimilarAllowed(a) || !strings.Contains(strings.Join(KeyHelp(a, true), "\n"), "patch apps/deployments in shop") || !strings.Contains(Keys(a), "[a] yes to similar") {
-		t.Fatalf("plain patch: %v %s %q", SimilarAllowed(a), Keys(a), KeyHelp(a, true))
+	a.Peer = "127.0.0.1:5"
+	for _, text := range []string{Keys(a), strings.Join(KeyHelp(a, true), "\n"), strings.Join(KeyHelp(a, false), "\n"), Render(a, true)} {
+		if strings.Contains(text, "[a]") || strings.Contains(text, "similar") {
+			t.Fatalf("[a] is still offered: %s", text)
+		}
 	}
-	a.Findings = []consequence.Finding{{ID: "KB114", Severity: consequence.High}}
-	if SimilarAllowed(a) {
-		t.Fatal("offered with a high finding")
-	}
-	info := []consequence.Finding{{ID: "KB116", Severity: consequence.Info}}
-	if SimilarKey(a.Target, a.Req, nil) == SimilarKey(a.Target, a.Req, info) {
-		t.Fatal("the finding set is not in the key")
-	}
-	del := ask("#6")
-	del.Req = classify.Classify(httptest.NewRequest("DELETE", "/api/v1/namespaces/shop/pods/p", nil), nil)
-	if SimilarAllowed(del) {
-		t.Fatal("offered for a delete")
+	if !strings.Contains(Keys(a), "[r] yes to this and the rest") {
+		t.Fatalf("[r] stays until quiet mode ships: %s", Keys(a))
 	}
 }
 

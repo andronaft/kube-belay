@@ -71,6 +71,16 @@ func TestStatefulSetVolumes(t *testing.T) {
 	a := e.B.next(t)
 	all := prompt(a)
 	claim(t, "scale statefulset/db 3 → 2 (whenScaled: Delete): findings %q\n%s", findingIDs(a), all)
+	// Closed in wave 2 (was gap sts-scale-whenScaled: "no known risk").
+	// The prompt named the claim and its data before the controller acted.
+	hasFinding(t, a, "KB122", "db-2", "data-db-2", "whenScaled is Delete")
+	hasFinding(t, a, "KB102", "data-db-2", pv["data-db-2"], "reclaim policy Delete")
+	for _, id := range []string{"data-db-0", "data-db-1"} {
+		if strings.Contains(all, id) {
+			t.Errorf("the scale 3 → 2 touches only data-db-2, the prompt names %s:\n%s", id, all)
+		}
+	}
+
 	e.B.answer(a, policy.Allow, "")
 	if r := wait(t, ch); r.err != nil {
 		t.Fatalf("scale: %s", r)
@@ -81,10 +91,6 @@ func TestStatefulSetVolumes(t *testing.T) {
 	})
 	eventually(t, 90*time.Second, "the provisioner deletes the volume of data-db-2", pvGone("data-db-2"))
 	saw(t, "after the scale: claim data-db-2 and volume %s are deleted (the data is gone)", pv["data-db-2"])
-	_, _, kb102 := finding(a, "KB102")
-	gap(t, "sts-scale-whenScaled", !kb102 && !strings.Contains(all, "data-db-2"),
-		"a StatefulSet scale-down with persistentVolumeClaimRetentionPolicy.whenScaled Delete destroys claim data-db-2 and its volume, and the prompt says nothing about data (no KB102, the claim is not named; KB114 fires only at 50 %% or more)")
-
 	// 5b. Delete claim data-db-1 while pod db-1 uses it.
 	ch = e.agentAsync("", "delete", "pvc", "data-db-1", "-n", ns, "--wait=false")
 	a = e.B.next(t)
@@ -114,6 +120,9 @@ func TestStatefulSetVolumes(t *testing.T) {
 	all = prompt(a)
 	claim(t, "delete statefulset/db (whenDeleted: Retain): findings %q, pods %d, claims %v\n%s", findingIDs(a), a.Blast.Pods, a.Blast.PVCs, all)
 	hasFinding(t, a, "KB104", "stops 2 pod(s)")
+	// Closed in wave 2 (was gap sts-delete-pending-claim): this delete is
+	// what really destroys data-db-1, whose own delete waits for pod db-1.
+	hasFinding(t, a, "KB102", "data-db-1", pv["data-db-1"], "already being deleted")
 	for _, p := range a.Blast.PVCs {
 		if p.Name == "data-db-0" && p.DataLost() {
 			t.Errorf("whenDeleted Retain keeps data-db-0, the prompt says its data is lost: %+v", p)
@@ -138,6 +147,4 @@ func TestStatefulSetVolumes(t *testing.T) {
 	}
 	pods, _ := e.CS.CoreV1().Pods(ns).List(bg, metav1.ListOptions{LabelSelector: "app=db"})
 	saw(t, "after the StatefulSet delete: %d pods left; claim data-db-1 and volume %s deleted; claim data-db-0 and volume %s kept", len(pods.Items), pv["data-db-1"], pv["data-db-0"])
-	gap(t, "sts-delete-pending-claim", !strings.Contains(all, "data-db-1"),
-		"deleting the StatefulSet is what really destroys data-db-1 (its delete was pending on pod db-1), and the StatefulSet's prompt does not name data-db-1")
 }

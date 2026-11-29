@@ -65,7 +65,7 @@ type RuleInfo struct {
 // Rules lists every rule kube-belay ships. Each has tests.
 var Rules = []RuleInfo{
 	{"KB101", "delete-namespace", Critical, "Deleting a Namespace deletes everything in it; the finding counts the objects by kind."},
-	{"KB102", "delete-data", Critical, "A PVC or PV is deleted (directly or with its owner or namespace) and its volume has reclaim policy Delete: the data is destroyed."},
+	{"KB102", "delete-data", Critical, "A PVC or PV is deleted and its volume has reclaim policy Delete, so the data is destroyed: directly, with its owner or namespace, by a StatefulSet scale-down with whenScaled Delete, by removing the last finalizer of a claim that is being deleted, or because the write stops the last pod a claim that is already being deleted was waiting for."},
 	{"KB103", "delete-crd", Critical, "Deleting a CustomResourceDefinition deletes every object of that kind in every namespace."},
 	{"KB104", "stops-pods", High, "A delete stops pods (directly or by cascade)."},
 	{"KB105", "breaks-traffic", High, "A delete leaves a Service with no pods behind it, or deletes a Service that has pods behind it."},
@@ -83,11 +83,21 @@ var Rules = []RuleInfo{
 	{"KB119", "exposure", High, "A Service is made reachable from outside its pods' usual path: type LoadBalancer, NodePort or ExternalName, externalIPs (with them every pod's traffic to those addresses goes to the Service, CVE-2020-8554), or a change of type, externalIPs, load balancer source ranges or external name; a Service named kubernetes (outside default) or kube-dns (outside kube-system) is created, which pods of its namespace take for the API server or DNS; an Ingress is created, or its hosts, TLS or backends change; an EndpointSlice or Endpoints is written that sets where an existing or future Service's traffic goes (high when it names addresses that are not pods, or is not the controller's); a Gateway API Gateway or route (HTTPRoute, GRPCRoute, TCPRoute, TLSRoute, UDPRoute) is written."},
 	{"KB120", "autoscaler-limits", High, "A HorizontalPodAutoscaler is created (from then on it sets the target's replicas, down too), or its minimum or maximum goes down, or its target or its metrics (what it scales on, and at which value) change."},
 	{"KB121", "cluster-config", High, "A ConfigMap the cluster itself reads is created, changed or deleted: aws-auth (critical: on EKS it maps IAM identities to groups such as system:masters), coredns, kube-proxy, kubeadm-config, kubelet-config, extension-apiserver-authentication in kube-system, cluster-info in kube-public."},
+	{"KB122", "statefulset-scale-down", High, "A StatefulSet is scaled down: the pods with the highest numbers stop for good (named), and with persistentVolumeClaimRetentionPolicy.whenScaled Delete the controller deletes their claims (named; KB102 says which data goes). Warn when the claims stay or there are none."},
+	{"KB123", "floating-image", Warn, "A container is created with, or changed to, an image with the tag latest or no tag: the name can point to a different image at any time."},
+	{"KB124", "resources-lowered", High, "A container's memory limit goes down (it is OOM-killed above the new limit). Warn when a memory or cpu limit or request is removed, or a cpu limit goes down."},
+	{"KB125", "rollout-all-at-once", High, "A Deployment, StatefulSet or DaemonSet has maxUnavailable 100% (or, as a number, at least its replicas): a rollout may stop all its pods at the same time. Fires when the object is created so, when the setting changes to it, and when the pod template changes with it in place."},
+	{"KB126", "finalizer-removed", High, "A finalizer is removed from an object: the cleanup or protection it stands for is skipped. Removing the last one from an object that is being deleted deletes it at once; that delete is then judged like any other (KB102, KB104 …)."},
+	{"KB127", "pdb-removed", Warn, "A PodDisruptionBudget is deleted: a node drain or a cluster upgrade may then evict the pods it guarded all at once (counted)."},
+	{"KB128", "autoscaler-override", Warn, "Replicas are set by hand on a workload a HorizontalPodAutoscaler targets: the autoscaler changes the number again within seconds."},
+	{"KB129", "network-deny-all", High, "A NetworkPolicy is created or changed so that it allows no incoming or no outgoing traffic for the pods it selects (counted; every pod of the namespace when its selector is empty)."},
+	{"KB130", "default-storageclass", High, "The default StorageClass is deleted or loses its default annotation: claims that name no class stay Pending."},
 	{"KB131", "rbac-escalation", Critical, "A binding grants a powerful role (cluster-admin, admin, edit, or any role whose rules are dangerous) or binds a broad group (system:authenticated, system:serviceaccounts, system:unauthenticated); or a Role or ClusterRole gains dangerous rules (*, escalate, bind, impersonate, pods/exec or attach (create or get), pods/ephemeralcontainers, serviceaccounts/token, nodes/proxy, CSR approval, webhook configurations, nonResourceURLs *) or an aggregate-to-admin/edit/view label. Reading Secrets, creating pods or workloads (they run as any service account of the namespace) and changing nodes are reported as high."},
 	{"KB141", "privileged-pod", High, "A Pod, or the pod template of a workload, reaches past its container: privileged, hostPID, hostNetwork or hostIPC, a hostPath volume, or a dangerous added capability (SYS_ADMIN, NET_ADMIN, SYS_PTRACE, ALL …). On an update it fires when such a template changes."},
 	{"KB133", "secret-change", Warn, "A Secret is created, changed or deleted; keys are named, values are never shown."},
 	{"KB135", "secret-erase", High, "A write to a Secret empties, shortens or removes a stored value, or empties or removes an annotation (lengths named, values never shown). The values in a Secret list kube-belay passed to the agent were emptied, so writing such a Secret back erases the real ones."},
-	{"KB154", "helm-record", High, "A Helm release record (a Secret of type helm.sh/release.v1) is written with content its stored revision does not have, or one kube-belay cannot read: the record tells Helm, the person's own Helm included, which objects the release manages (upgrade deletes the ones the new chart lacks, rollback re-applies them, uninstall deletes them) and which hooks to run. The finding lists the objects (kind, namespace, name) and hooks (event, kind, name). A rewrite that changes only the status (pending to deployed, superseded, uninstalling) has none."},
+	{"KB154", "helm-record", High, "A Helm release record (a Secret of type helm.sh/release.v1) is written with content its stored revision does not have, or one kube-belay cannot read: the record tells Helm, the person's own Helm included, which objects the release manages (upgrade deletes the ones the new chart lacks, rollback re-applies them, uninstall deletes them) and which hooks to run. The finding lists the objects (kind, namespace, name) and hooks (event, kind, name). A new revision is compared with the stored revision before it: the same objects and identical hooks are info, objects no longer listed a warning; an added object, an added or changed hook, a pod spec that newly reaches its node or a changed RBAC object is high. A rewrite that changes only the status (pending to deployed, superseded, uninstalling) has none."},
+	{"KB155", "unknown-kind-delete", High, "A custom resource (any API group Kubernetes does not serve itself) is deleted: kube-belay does not know what its controller does then, and it may delete things outside the cluster."},
 	{"KB151", "server-rejected", Info, "The API server refuses the write in a dry run; the real write would fail the same way, so nothing is sent."},
 	{"KB152", "consequence-unknown", Critical, "kube-belay could not simulate the write (a webhook without dry-run support, a timeout, a server error, an aggregated API whose dry run is not trusted). Critical when the write could have a critical consequence (any delete, RBAC), high otherwise; the rules it could not check count as found for the policy."},
 	{"KB153", "server-warning", Warn, "The API server returned a warning on the dry run (Pod Security, deprecated API, a policy in warn mode)."},
@@ -143,6 +153,19 @@ type Input struct {
 	BoundRole map[string]any
 	// BoundRoleErr is set when the bound role could not be read.
 	BoundRoleErr error
+	// Scale is what a StatefulSet scale-down stops and deletes (nil for
+	// every other write).
+	Scale *blast.ScaleDown
+	// Autoscalers are the HorizontalPodAutoscalers that target the workload
+	// whose replicas the write changes.
+	Autoscalers []blast.Autoscaler
+	// Selected is the pods a NetworkPolicy being written, or a
+	// PodDisruptionBudget being deleted, selects.
+	Selected *blast.Selected
+	// HelmPrev is the stored release record of the revision before the one
+	// a record create writes (nil when there is none or it is not a
+	// genuine record of that release).
+	HelmPrev map[string]any
 }
 
 type checker struct {
@@ -199,6 +222,15 @@ func PossibleFor(r *classify.Request) []string {
 		}
 		// Any delete can cascade, through owner references, to a claim.
 		ids = append(ids, "KB102", "KB104", "KB105", "KB106")
+		if !builtinGroups[r.Group] {
+			ids = append(ids, "KB155")
+		}
+		switch gr {
+		case "storage.k8s.io/storageclasses":
+			ids = append(ids, "KB130")
+		case "policy/poddisruptionbudgets":
+			ids = append(ids, "KB127")
+		}
 	default:
 		if r.Group == "rbac.authorization.k8s.io" {
 			ids = append(ids, "KB131")
@@ -217,7 +249,19 @@ func PossibleFor(r *classify.Request) []string {
 			ids = append(ids, "KB119")
 		}
 		if workloads[r.Resource] || r.Subresource == "scale" {
-			ids = append(ids, "KB114", "KB115", "KB116")
+			ids = append(ids, "KB114", "KB115", "KB116", "KB124", "KB125")
+		}
+		switch gr {
+		case "apps/statefulsets":
+			// A scale-down with whenScaled Delete destroys claims.
+			ids = append(ids, "KB102", "KB122")
+		case "persistentvolumeclaims", "persistentvolumes":
+			// Removing the last finalizer of one that is being deleted.
+			ids = append(ids, "KB102", "KB126")
+		case "networking.k8s.io/networkpolicies":
+			ids = append(ids, "KB129")
+		case "storage.k8s.io/storageclasses":
+			ids = append(ids, "KB130")
 		}
 	}
 	if gr == "configmaps" && clusterConfigMaps[r.Namespace+"/"+r.Name] != "" {
@@ -242,6 +286,7 @@ func Evaluate(in *Input, cfg Config) []Finding {
 	if sim == nil {
 		return nil
 	}
+	c.namespaceFinalize()
 	switch {
 	case sim.Err != nil:
 		possible := PossibleFor(in.Req)
@@ -268,6 +313,7 @@ func Evaluate(in *Input, cfg Config) []Finding {
 		if in.Req.Verb == "delete" || in.Req.Verb == "deletecollection" || in.Req.IsEviction() {
 			// An eviction deletes the pod: the blast of that delete.
 			c.deletes()
+			c.deleteKinds()
 		} else {
 			c.updates()
 		}
@@ -307,26 +353,11 @@ func (c *checker) deletes() {
 		c.add("KB101", "deletes namespace %s and everything in it: %s%d objects (%s)", safeText(r.Name, 63), atLeast, b.Total-1, b.KindSummaryWithout("Namespace", 6))
 	}
 	for _, p := range b.PVCs {
-		if p.MaybeLost() {
-			c.add("KB102", "the data on PersistentVolumeClaim %s/%s may be destroyed: kube-belay %s, so it cannot tell whether its reclaim policy is Delete", safeText(p.Namespace, 63), safeText(p.Name, 253), safeText(p.Why, 200))
-			continue
+		how := ""
+		if p.Terminating {
+			how = pendingWhy
 		}
-		if !p.DataLost() {
-			continue
-		}
-		size := ""
-		if p.Size != "" {
-			size = " (" + p.Size + ")"
-		}
-		claim := "PersistentVolumeClaim " + p.Namespace + "/" + p.Name
-		if p.Name == "" {
-			claim = "PersistentVolume " + p.Volume + " (no claim)"
-		}
-		used := ""
-		if len(p.UsedBy) > 0 {
-			used = "; used by pod " + strings.Join(p.UsedBy, ", ")
-		}
-		c.add("KB102", "the data on %s is destroyed: volume %s%s has reclaim policy Delete, so the disk and its data are deleted with it%s", safeText(claim, 200), safeText(p.Volume, 253), size, safeText(used, 200))
+		c.claimData(p, how)
 	}
 	if b.CRDKind != "" && b.CRDCount > 0 {
 		c.add("KB103", "deletes CustomResourceDefinition %s and with it all %s%d %s objects in every namespace", safeText(r.Name, 100), atLeast, b.CRDCount, b.CRDKind)
@@ -421,9 +452,15 @@ func (c *checker) updates() {
 	kind := kobj.Kind(after)
 	if c.in.Req.Subresource == "" {
 		c.privileged(before, after)
+		c.finalizers(before, after)
+		c.images(before, after)
+		c.resources(before, after)
+		c.rolloutAllAtOnce(before, after)
 	}
 	if c.in.Req.Subresource == "scale" {
 		c.scale(before, after, kobj.Str(before, "kind"))
+		c.stsScale()
+		c.autoscaled(before, after)
 		return
 	}
 	if c.in.Req.Subresource == "" {
@@ -438,6 +475,10 @@ func (c *checker) updates() {
 			c.pdb(before, after)
 		case "HorizontalPodAutoscaler":
 			c.hpa(before, after)
+		case "NetworkPolicy":
+			c.networkPolicy(before, after)
+		case "StorageClass":
+			c.storageClass(before, after)
 		}
 	}
 	if before == nil {
@@ -448,6 +489,8 @@ func (c *checker) updates() {
 		c.service(before, after)
 	case "Deployment", "StatefulSet", "DaemonSet", "ReplicaSet":
 		c.scale(before, after, kind)
+		c.stsScale()
+		c.autoscaled(before, after)
 		c.rollout(before, after, kind)
 	}
 }

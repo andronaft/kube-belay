@@ -118,9 +118,6 @@ func Keys(a *Ask) string {
 	if NeedsTypedYes(a) {
 		k = "[y] then type yes  [n] no  [m] no, with a note"
 	}
-	if SimilarAllowed(a) {
-		k += "  [a] yes to similar"
-	}
 	if a.Req.Class == classify.Write || a.Req.Class == classify.Connect {
 		k += "  [d] details"
 	}
@@ -133,14 +130,11 @@ func Keys(a *Ask) string {
 	return fmt.Sprintf("  %s %s %s. Approve? %s", a.ID, a.Req.Action(), consequence.SafeText(a.Req.Target(), 70), k)
 }
 
-// KeyHelp says what [a] and [r] would cover, under the box. long is the
+// KeyHelp says what [r] would cover, under the box. long is the
 // whole explanation (the first time in a session); otherwise one short
 // line each.
 func KeyHelp(a *Ask, long bool) []string {
 	var out []string
-	if SimilarAllowed(a) {
-		out = append(out, "[a] also lets through, for 10 minutes: "+SimilarScope(a))
-	}
 	if RestAllowed(a) {
 		if long {
 			out = append(out, "[r] also lets through "+RestScope(a))
@@ -166,34 +160,28 @@ func RestScope(a *Ask) string {
 		RestMaxCount, PlainKinds, consequence.SafeText(a.Req.Namespace, 63), ShortUA(a.Req.UserAgent), consequence.SafeText(a.Peer, 60), RestIdle, RestMax)
 }
 
-// SimilarAllowed reports whether "yes to similar" is offered: only for
-// writes that are not deletes and have no finding at or above high.
-func SimilarAllowed(a *Ask) bool { return SimilarCovers(a.Req, a.Findings) }
-
-// SimilarScope says in words what [a] covers.
-func SimilarScope(a *Ask) string {
-	r := a.Req
-	where := "cluster-wide"
-	if r.Namespace != "" {
-		where = "in " + consequence.SafeText(r.Namespace, 63)
-	}
-	res := r.GroupResource()
-	if r.Subresource != "" {
-		res += "/" + r.Subresource
-	}
-	f := FindingSet(a.Findings)
-	if f == "" {
-		f = "no findings"
-	} else {
-		f = "findings " + f
-	}
-	return fmt.Sprintf("%s %s %s from %s with %s", r.Action(), consequence.SafeText(res, 80), where, ShortUA(r.UserAgent), f)
-}
-
 // NeedsTypedYes reports whether approving needs the word yes typed out, not
 // one key: every critical finding (H1 of the round-1 review).
 func NeedsTypedYes(a *Ask) bool {
 	return consequence.MaxSeverity(a.Findings).Rank() >= consequence.Critical.Rank()
+}
+
+// RenderPreview is the box for one write of `kube-belay preview`: what the
+// request is, what the dry run said and what follows. There is nothing to
+// approve, so it has no rule, no sender and no keys.
+func RenderPreview(a *Ask, full bool) string {
+	var b strings.Builder
+	s := consequence.SafeText
+	title := fmt.Sprintf("──── %s ─ %s %s ", a.ID, strings.ToUpper(a.Req.Action()), s(a.Req.Target(), 120))
+	if n := 76 - len([]rune(title)); n > 0 {
+		title += strings.Repeat("─", n)
+	}
+	b.WriteString(title + "\n")
+	if note := HelmNote(a.Req, simAfter(a)); note != "" {
+		fmt.Fprintf(&b, "  Helm: %s.\n", note)
+	}
+	writeBody(&b, a, full)
+	return b.String()
 }
 
 func writeBody(b *strings.Builder, a *Ask, full bool) {

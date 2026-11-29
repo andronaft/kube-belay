@@ -21,7 +21,7 @@ type Summary struct {
 	Rejected   int
 	TimedOut   int // the hold ran out and nobody answered
 	GaveUp     int // the agent stopped waiting
-	Covered    int // passed on an earlier yes: [r], [a], a Helm release, a late yes
+	Covered    int // passed on an earlier yes: [r], a Helm release, a late yes
 	Denied     int // by a rule or by kube-belay, nobody asked
 	Refused    int // by the API server's dry run
 	Stopped    int // refused because serve was stopped
@@ -126,7 +126,7 @@ func (s *Summary) Print(w io.Writer) {
 	fmt.Fprintf(w, "  passed without asking you: %d\n", s.Passed)
 	fmt.Fprintf(w, "  asked you: %d (approved %d, rejected %d, unanswered when the agent was told to wait %d, the agent gave up %d, refused when you stopped kube-belay %d)\n",
 		s.Asked, s.Approved, s.Rejected, s.TimedOut, s.GaveUp, s.Stopped)
-	fmt.Fprintf(w, "  passed on an earlier yes of yours ([r], [a], a Helm release, a late yes): %d\n", s.Covered)
+	fmt.Fprintf(w, "  passed on an earlier yes of yours ([r], a Helm release, a late yes): %d\n", s.Covered)
 	fmt.Fprintf(w, "  denied by a rule, nobody asked: %d; refused by the API server's dry run: %d\n", s.Denied, s.Refused)
 	if s.PolicyEdit > 0 {
 		fmt.Fprintf(w, "  THE POLICY FILE CHANGED %d time(s) while serve ran (not loaded)\n", s.PolicyEdit)

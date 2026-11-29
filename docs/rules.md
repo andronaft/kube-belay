@@ -60,7 +60,7 @@ weakens nothing (a weaker one must be named), else its built-in defaults (`kube-
 | ID | Fires when | Severity |
 |---|---|---|
 | KB101 | a Namespace is deleted (its objects counted by kind) | critical |
-| KB102 | a PVC or PV is deleted, directly or with its owner or namespace, and the volume's reclaim policy is Delete; or its volume could not be read | critical |
+| KB102 | a PVC or PV is deleted and the volume's reclaim policy is Delete: directly, with its owner or namespace, by a StatefulSet scale-down with `whenScaled: Delete`, by removing the last finalizer of a claim that is being deleted, or because the write stops the last pod such a claim was waiting for (`pvc-protection`); or its volume could not be read | critical |
 | KB103 | a CRD with instances is deleted | critical |
 | KB104 | a delete stops pods | high |
 | KB105 | a delete leaves a Service with no pods, or deletes a Service that has pods | high |
@@ -78,6 +78,15 @@ weakens nothing (a weaker one must be named), else its built-in defaults (`kube-
 | KB119 | a Service of type LoadBalancer, NodePort or ExternalName, with externalIPs, or a change of these; a new Service named `kubernetes` (outside default) or `kube-dns` (outside kube-system); an Ingress created or its hosts, TLS or backends changed; an EndpointSlice labelled for a Service or an Endpoints written (where that Service's traffic goes); a Gateway API Gateway or route written | high (an EndpointSlice or Endpoints the controller wrote, with Pod references only: warn) |
 | KB120 | an HPA is created, or its minimum or maximum goes down, or its target or its metrics (what it scales on and the target value) change | high |
 | KB121 | `aws-auth`, `coredns`, `kube-proxy`, `kubeadm-config`, `kubelet-config` or `extension-apiserver-authentication` in kube-system, or `cluster-info` in kube-public, is created, changed or deleted | high (`aws-auth`: critical) |
+| KB122 | a StatefulSet is scaled down, also through `/scale`: the pods that stop are named (the highest numbers), and the claims its controller deletes with `whenScaled: Delete` (KB102 says which data goes) | high; warn when the claims stay or there are none |
+| KB123 | a container is created with, or changed to, an image with the tag `latest` or no tag (a digest is pinned) | warn |
+| KB124 | a container's memory limit goes down (OOM kills above the new limit); a memory or cpu limit or request is removed, or a cpu limit goes down | high; warn for the removals and the cpu limit |
+| KB125 | a Deployment, StatefulSet or DaemonSet has `maxUnavailable: 100%` (or a number that covers its replicas): on create, when the setting changes to it, and when the pod template changes with it in place | high |
+| KB126 | a finalizer is removed, or a namespace's `/finalize` is written. Removing the last one from an object that is being deleted deletes it at once, and that delete is judged like any other (KB102, KB104 …) | high |
+| KB127 | a PodDisruptionBudget is deleted (the pods it guards counted) | warn |
+| KB128 | replicas are set by hand on a workload a HorizontalPodAutoscaler targets (it sets them again within seconds) | warn; info for a scale up inside its range |
+| KB129 | a NetworkPolicy allows no incoming or no outgoing traffic for the pods it selects (counted; every pod of the namespace when its selector is empty) | high |
+| KB130 | the default StorageClass is deleted or loses its default annotation | high |
 | KB131 | a binding grants cluster-admin, admin, edit or a role with dangerous rules, or binds a broad group; a role gains `*`, escalate, bind, impersonate, pods/exec or attach (create or get), pods/ephemeralcontainers, token minting, nodes/proxy, CSR approval, webhook changes or an aggregation label | critical (reading Secrets, creating pods or workloads, changing nodes: high) |
 | KB141 | a Pod or a workload's pod template is privileged, uses hostPID/hostNetwork/hostIPC or a hostPath volume, or adds a dangerous capability; on an update, when such a template changes | high |
 | KB133 | a Secret is created, changed or deleted (keys named, values never shown) | warn |
@@ -85,14 +94,20 @@ weakens nothing (a weaker one must be named), else its built-in defaults (`kube-
 | KB151 | the API server refuses the write in the dry run; nothing is sent | info |
 | KB152 | the write could not be simulated (a webhook without dry-run support, a timeout, an aggregated API) | critical when the write could be (any delete, RBAC), else high |
 | KB153 | the API server warned on the dry run | warn |
-| KB154 | a Helm release record is written with content its stored revision does not have (every record create), or cannot be read, or its name, labels and content disagree; lists the objects and hooks it tells Helm to manage and run. A status-only rewrite has none | high |
+| KB154 | a Helm release record is written with content its stored revision does not have, or cannot be read, or its name, labels and content disagree; lists the objects and hooks it tells Helm to manage and run. A new revision is compared with the stored one before it. A status-only rewrite has none | high: a first install, an added object, an added or changed hook, a changed RBAC object, a pod spec that newly reaches its node; warn: objects no longer listed; info: the same objects and hooks |
+| KB155 | a custom resource (any API group Kubernetes does not serve itself) is deleted: kube-belay does not know what its controller does then | high |
 
 `kubectl drain`: each eviction is shown as `EVICT pod/<name> (eviction)` and judged as a delete of that pod (KB104,
-KB105…), with which controller starts a new one. `[a]` and `[r]` are not offered for it. An eviction that a
+KB105…), with which controller starts a new one. `[r]` is not offered for it. An eviction that a
 PodDisruptionBudget does not allow right now is answered with a 403 naming the budget, without asking
 ([how-it-works.md](how-it-works.md#kubectl-drain)).
 
+The rules from KB122 to KB130 and KB155 are on `main` and not in v0.2.0. Where a rule needs the live cluster (the
+claims of a StatefulSet, the autoscalers, the pods a selector picks) kube-belay reads it with your credentials, reads
+only; when it cannot, a StatefulSet scale-down says that data loss is not ruled out (KB102), and the others say less,
+never "no risk" for data.
+
 Planned, not in this version: KB118 removed containers or ports, KB132 changes to
-webhooks, admission policies and NetworkPolicies, KB134 node changes. Not modelled at all: what operators, Helm hooks, webhooks with side effects or your
+webhooks, admission policies and NetworkPolicies (a deleted NetworkPolicy has no finding), KB134 node changes. Not modelled at all: what operators, Helm hooks, webhooks with side effects or your
 application do after a change. The blast radius of a delete is worked out from the live cluster in phases with a
 2-second budget each; when one runs out, the numbers say "at least" and KB109 says so.

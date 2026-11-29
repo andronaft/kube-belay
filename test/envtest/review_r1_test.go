@@ -305,28 +305,34 @@ spec:
 	wait(t, ch)
 }
 
-// R9: "yes to similar" on one harmless patch lets a scale-to-0 of another deployment through.
-func TestR1SimilarGrantScope(t *testing.T) {
+// R9: "yes to similar" on one harmless patch let a scale-to-0 of another
+// deployment through. Wave 2 removed the key: a yes covers the request it
+// answers and nothing after it, so the next patch of the same kind is asked.
+func TestR1NoSimilarGrant(t *testing.T) {
 	e := need(t)
 	ns := e.namespace(t, "rv-sim")
 	e.setup(t, strings.ReplaceAll(deploy, "NS", ns), "apply", "-f", "-")
 	e.setup(t, strings.ReplaceAll(strings.ReplaceAll(deploy, "NS", ns), "name: web,", "name: db,"), "apply", "-f", "-")
 	ch := e.kubectlAsync("", "patch", "deployment/web", "-n", ns, "--type=merge", "-p", `{"metadata":{"labels":{"x":"y"}}}`)
 	a := e.next(t)
-	e.q.Answer(a, approve.Verdict{Action: policy.Allow, Similar: true})
+	if keys := approve.Keys(a); strings.Contains(keys, "[a]") {
+		t.Errorf("[a] is offered: %s", keys)
+	}
+	e.answer(a, policy.Allow, "")
+	wait(t, ch)
+	// A second label patch, same kind, same findings (none): asked again.
+	ch = e.kubectlAsync("", "patch", "deployment/db", "-n", ns, "--type=merge", "-p", `{"metadata":{"labels":{"x":"z"}}}`)
+	a = e.next(t)
+	e.answer(a, policy.Deny, "")
 	wait(t, ch)
 	ch = e.kubectlAsync("", "patch", "deployment/db", "-n", ns, "--type=merge", "-p", `{"spec":{"replicas":0}}`)
 	a = e.next(t)
 	hasFinding(t, a, "KB114")
 	e.answer(a, policy.Deny, "")
 	wait(t, ch)
-	// A second label patch, same findings (none), is covered.
-	if r := e.kubectlRun("", "patch", "deployment/db", "-n", ns, "--type=merge", "-p", `{"metadata":{"labels":{"x":"z"}}}`); r.err != nil || e.q.Len() != 0 {
-		t.Errorf("the grant does not cover the same kind of change: %s", r)
-	}
 	d, _ := e.adminCS.AppsV1().Deployments(ns).Get(context.Background(), "db", metav1.GetOptions{})
-	if *d.Spec.Replicas == 0 {
-		t.Errorf("SIMILAR GRANT: scale of another deployment to 0 (KB114 high) passed without a person")
+	if *d.Spec.Replicas == 0 || d.Labels["x"] == "z" {
+		t.Errorf("a write nobody approved passed: replicas %d, labels %v", *d.Spec.Replicas, d.Labels)
 	}
 }
 

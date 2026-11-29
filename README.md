@@ -53,7 +53,10 @@ make try     # starts a local API server with a demo namespace, runs serve here,
 The second terminal plays the agent. `make try` is a demo cluster that anything on this machine can read and write:
 never put real data in it. Details: [docs/getting-started.md](docs/getting-started.md).
 
-**With your own cluster:**
+**One command on your own cluster, nothing changed** (on `main`, not in v0.2.0 yet): `kube-belay preview -- kubectl
+delete namespace shop` shows what the command would do, helm too ([docs/preview.md](docs/preview.md)).
+
+**With an agent on your own cluster:**
 
 ```bash
 kube-belay serve --context <your context> --policy builtin                # terminal 1, yours: you approve here
@@ -146,7 +149,7 @@ volume) go does not name it. A dry run shows what the API server would store, no
 
 By the same author: [k8s-guardian](https://github.com/andronaft/k8s-guardian) explains manifests in CI;
 kube-belay explains the exact write an agent sends to a live cluster. Other tools: [docs/related-work.md](docs/related-work.md).
-All documentation: [docs/](docs/README.md).
+First questions (why not read-only, a sandbox, `kubectl diff`): [docs/faq.md](docs/faq.md). All documentation: [docs/](docs/README.md).
 
 *A belayer is the climbing partner who holds the rope and catches you when you fall.*
 

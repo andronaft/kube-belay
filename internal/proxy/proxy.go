@@ -99,6 +99,9 @@ type Server struct {
 	// but nothing is blocked or held. It protects nothing.
 	observe atomic.Bool
 	Stats   Stats
+	// preview is set in preview mode (see preview.go): writes are answered
+	// with their dry run and handed to it, never forwarded.
+	preview func(*approve.Ask)
 
 	floodMu     sync.Mutex
 	asks        []time.Time // when the last asks were raised (FloodWindow)
@@ -331,6 +334,10 @@ func (s *Server) handle(w http.ResponseWriter, p *request, repeat string) {
 		req.Class = classify.Credential
 	}
 	p.decision = s.Policy().Decide(t, req, policy.Facts{Simulated: simulated, Findings: p.findings, Blast: p.blast})
+	if s.preview != nil {
+		s.previewed(w, p)
+		return
+	}
 	if s.observe.Load() {
 		s.observed(w, p)
 		return
@@ -387,10 +394,6 @@ func (s *Server) handle(w http.ResponseWriter, p *request, repeat string) {
 			return
 		}
 		repeat = fmt.Sprintf("a person approved %s, but what it does is not what they saw any more", g.AskID)
-	}
-	if approve.SimilarCovers(req, p.findings) && s.Grants.Similar(approve.SimilarKey(t, req, p.findings)) {
-		s.forward(w, p, audit.Verdict{Action: "allow", By: "grant", Grant: "similar (10 min)"}, nil)
-		return
 	}
 	batch := p.r.RemoteAddr + "\x00" + req.UserAgent
 	if g, ok := s.Grants.TakeRest(batch, req, p.sim, p.findings); ok {
@@ -483,9 +486,6 @@ func (s *Server) handle(w http.ResponseWriter, p *request, repeat string) {
 		s.Grants.AddRest(batch, a.ID, req.Namespace)
 	}
 	s.helmApproved(p, a.ID)
-	if v.Similar && approve.SimilarCovers(req, p.findings) {
-		s.Grants.AddSimilar(approve.SimilarKey(t, req, p.findings))
-	}
 	if req.Class == classify.Connect {
 		// kubectl tries exec and port-forward over WebSocket first and falls
 		// back to SPDY with the same URL when the server does not take it.
@@ -535,7 +535,7 @@ func (s *Server) pause() string {
 	defer s.floodMu.Unlock()
 	s.pausedUntil = s.now().Add(approve.PauseFor)
 	until := s.pausedUntil.Format("15:04:05")
-	s.printf("%s  PAUSED the agent until %s: requests that would ask you are refused, and the agent is told to stop. It ends by itself then; there is no key to end it sooner (stop and start kube-belay serve for that). Grants you gave before ([r], [a], a Helm release, a late yes) still let their requests through.", s.clock(), until)
+	s.printf("%s  PAUSED the agent until %s: requests that would ask you are refused, and the agent is told to stop. It ends by itself then; there is no key to end it sooner (stop and start kube-belay serve for that). Grants you gave before ([r], a Helm release, a late yes) still let their requests through.", s.clock(), until)
 	return until
 }
 
@@ -622,9 +622,6 @@ func (s *Server) late(a *approve.Ask, v approve.Verdict) {
 	}
 	if v.Action == policy.Allow {
 		s.Grants.AddOneShot(approve.OneShot{AskID: a.ID, Fingerprint: a.Fingerprint, Reviewed: a.Reviewed})
-		if v.Similar && approve.SimilarCovers(a.Req, a.Findings) {
-			s.Grants.AddSimilar(approve.SimilarKey(a.Target, a.Req, a.Findings))
-		}
 		verdict = &audit.Verdict{Action: "allow", By: "person", Grant: "one-shot, for the exact retry"}
 	}
 	s.logEvent(audit.Event{Event: "decision", Req: a.ID, Context: a.Target.Context, Method: a.Req.Method, Path: a.Req.Path,
@@ -683,6 +680,9 @@ func (s *Server) simulate(p *request) {
 				p.blast = s.Blast.ForDelete(ctx, req, p.sim)
 				in.Blast = p.blast
 			}
+			if p.sim.Err == nil && req.Verb == "delete" && req.Subresource == "" && req.GroupResource() == "policy/poddisruptionbudgets" && p.sim.Before != nil {
+				in.Selected = s.Blast.PodsSelected(ctx, req.Namespace, kobj.Map(p.sim.Before, "spec", "selector"))
+			}
 		default:
 			if req.GroupResource() == "services" && req.Subresource == "" && p.sim.Before != nil {
 				in.Service = s.Blast.ForService(ctx, p.sim.Before, p.sim.After)
@@ -699,6 +699,7 @@ func (s *Server) simulate(p *request) {
 			if req.Resource == "rolebindings" || req.Resource == "clusterrolebindings" {
 				in.BoundRole, in.BoundRoleErr = s.boundRole(ctx, p.sim.After)
 			}
+			s.liveFacts(ctx, p, in)
 		}
 	}
 	p.findings = consequence.Evaluate(in, s.consequenceConfig())
@@ -810,6 +811,16 @@ func (s *Server) deny(w http.ResponseWriter, p *request, v audit.Verdict, text s
 func (s *Server) forward(w http.ResponseWriter, p *request, v audit.Verdict, warnings []string) {
 	r := p.r
 	req := p.req
+	if s.preview != nil {
+		switch req.Class {
+		case classify.Read, classify.Discovery, classify.DryRun, classify.Review, classify.SensitiveRead:
+		default:
+			// Never reached (previewed does not forward these); kept so that
+			// a later change cannot make preview send a write.
+			writeStatus(w, http.StatusForbidden, metav1.StatusReasonForbidden, message.PreviewRefused(p.id, req), req)
+			return
+		}
+	}
 	if req.Class == classify.Write || len(warnings) > 0 {
 		addWarnings(w.Header(), warnings, p.findings, consequence.Info)
 	}

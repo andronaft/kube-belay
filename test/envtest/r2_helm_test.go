@@ -64,6 +64,11 @@ func (e *Env) helmRun(t *testing.T, rest bool, args ...string) ([]string, string
 // Round 4 (R4-C1): each record create (install, upgrade, rollback) is
 // asked on its own, with the objects and hooks it lists (KB154); Helm's
 // status rewrites of records still pass on the grant.
+//
+// Wave 2: a record create that follows a stored revision is compared with
+// it, and one that gives Helm nothing new to manage or run is info and
+// passes on the grant too. A forged one that adds an object is still asked
+// (TestR4ForgedHelmRecord, TestW2HelmUpgradeThatAddsAnObject).
 func TestR2HelmPromptCounts(t *testing.T) {
 	e := need(t)
 	helm, err := exec.LookPath("helm")
@@ -112,7 +117,11 @@ func TestR2HelmPromptCounts(t *testing.T) {
 					t.Errorf("the record create's box does not list the chart's objects and hooks: %s", a)
 				}
 			}
-			if want := map[string]int{"install": 1, "upgrade": 1, "rollback": 1}[args[0]]; creates != want {
+			// Wave 2: only the install's record is asked. The records an
+			// upgrade and a rollback create list the same objects and
+			// hooks as the stored revision before them (KB154 info), so
+			// they pass on the release grant.
+			if want := map[string]int{"install": 1}[args[0]]; creates != want {
 				t.Errorf("helm %s: %d record create(s) asked, want %d", args[0], creates, want)
 			}
 			// Every write that reached the API server was either asked, a
@@ -124,13 +133,15 @@ func TestR2HelmPromptCounts(t *testing.T) {
 			}
 		}
 		t.Logf("rest=%v: %d prompts for install, upgrade and uninstall", rest, total)
-		// Measured on 28.11.2026 with Helm 4.3.1: 12 with y alone and 11 with
-		// [r]; 10 and 9 before round 4, when the record creates passed on
-		// the grant unseen (R4-C1), and 21 on 5b49737. The three deletes of
-		// uninstall, the Deployment and each record create are always asked.
-		limit := 12
+		// Measured on 29.11.2026 with Helm 4.3.1: 11 with y alone and 10 with
+		// [r] (the upgrade's record create is no longer asked: wave 2); 12
+		// and 11 after round 4, 10 and 9 before it, when every record
+		// create passed on the grant unseen (R4-C1), and 21 on 5b49737. The
+		// three deletes of uninstall, the Deployment and the install's
+		// record are always asked.
+		limit := 11
 		if rest {
-			limit = 11
+			limit = 10
 		}
 		if total > limit {
 			t.Errorf("rest=%v: %d prompts, want at most %d", rest, total, limit)

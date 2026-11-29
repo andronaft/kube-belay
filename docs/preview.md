@@ -1,0 +1,98 @@
+# preview: what would this command do to my cluster?
+
+```
+kube-belay preview -- kubectl delete namespace shop
+kube-belay preview -- kubectl apply -f deploy.yaml
+kube-belay preview -- helm upgrade web ./chart -n shop
+```
+
+`preview` runs the kubectl or helm command against your cluster and **changes nothing**. Reads go to the cluster. Every
+write the command sends stops at kube-belay: it is sent to the API server as a dry run (`dryRun=All`), explained by
+the same rules as in `serve` ([rules.md](rules.md)), and the command gets the dry run's answer. It needs no second
+terminal, no agent and no setup: your kubeconfig, one command.
+
+```
+──── #3 ─ DELETE namespace shop ────────────────────────────────────────────
+  Dry run on the API server: accepted (dryRun=All, nothing changed yet).
+  What changes: the object is deleted.
+  Deleted with it: 6 more object(s) (Pod 3, Deployment 1, ReplicaSet 1, Service 1)
+  What follows (kube-belay's reading, not the API server's):
+    ✖ KB101 deletes namespace shop and everything in it: 6 objects (Pod 3, Deployment 1, ReplicaSet 1, Service 1)
+    ▲ KB104 stops 3 pod(s)
+
+1 write(s) previewed, none sent: 1 critical.
+```
+
+Flags: `--kubeconfig`, `--context` (which cluster, as for `serve`); `-o json` (the same report for scripts);
+`--fail-on high` (exit status 3 when a finding is at least that severe, or a write was not judged: it could not be
+dry-run, or the dry run refused it); `--full`
+(every changed field and each request body); `--timeout` (60 s) and `--settle` (5 s), see below.
+
+## Why the command is answered, not refused
+
+If kube-belay refused each write, Helm would stop at its first one (its release record) and you would see one write
+of five. So a previewed write is answered with what the API server's dry run returned, and the client goes on:
+`helm install` shows its record and every object of the chart, `kubectl apply -f` of ten objects shows ten.
+
+The price: the client believes its writes happened. What it prints ("deleted", "configured", "deployed") is not true,
+so `preview` does not show the client's output; when the command sent no write and failed, its error is shown. Helm
+reads back the record it "wrote", does not find it and ends with an error: that is the preview, not your chart.
+
+## How nothing gets through
+
+- Preview mode never forwards a write. It answers from the dry run.
+- Every connection from kube-belay to the API server in a preview goes through a guard that carries only GET/HEAD
+  requests and requests the API server itself treats as a dry run (the query says `dryRun=All`; for a DELETE with a
+  body, the body's `dryRun: [All]`, because the API server then ignores the query). It refuses protocol upgrades.
+  Anything else is an error before it leaves your machine.
+- exec, attach, port-forward, proxy, token requests and impersonation are refused. An access review
+  (`kubectl auth can-i`) is sent as a dry run too.
+- A write to an aggregated API (metrics-server and the like) is not dry-run, because such a server may ignore
+  `dryRun`; it is shown as "could not preview".
+- Secret values do not reach the client, except Helm's own release records, which Helm cannot work without; and the
+  client's output is not shown.
+
+The tests run the real kubectl and Helm against a real API server with a recorder under the guard: a test fails when
+any request the API server would act on goes out, and the cluster is compared before and after
+([tested.md](tested.md#wave-2)).
+
+## What the command may be
+
+`preview` runs `kubectl` or `helm` only, with a subcommand it knows (kubectl: apply, create, delete, patch, replace,
+scale, set, label, annotate, rollout, autoscale, expose, taint, cordon, uncordon, drain, run, get, describe, diff,
+auth; helm: install, upgrade, uninstall, rollback, test, status, list, get, history). A plugin is another program, and
+`exec`, `port-forward`, `edit` and `cp` have nothing to preview.
+
+The client gets a temporary kubeconfig that points at kube-belay. So that it cannot reach the cluster any other way,
+`preview` refuses flags that name another kubeconfig, server, credential or identity (`--kubeconfig`, `--server`/`-s`,
+`--context`, `--cluster`, `--user`, `--token`, `--as…`, the TLS flags, `--kuberc`; Helm's `--kube-…`), and
+`--post-renderer`, which runs a local program. It drops `KUBECONFIG`, `HELM_KUBE…`, `HELM_DRIVER…`,
+`KUBECTL_EXTERNAL_DIFF` and the in-cluster variables from the client's environment, switches kuberc off, and gives
+Helm an empty plugin folder: a downloader plugin (helm-secrets' `secrets://`, for one) is a local program Helm would
+run for a chart reference, so in a preview such a reference fails with "scheme not supported".
+
+What `preview` does not stop: the client still reads local files and fetches what you name (`kubectl apply -f
+https://…`, `-k` with a remote base, a chart from a repository) by itself, outside kube-belay. What it fetches is
+still only dry-run.
+
+`kubectl delete` gets `--wait=false`: nothing is deleted, so kubectl would wait for the object to go for ever. The
+delete request is the same.
+
+## What a preview does not show
+
+- **Anything after the write.** What controllers, operators, webhooks and Helm hooks do with a change is not modelled,
+  as in `serve`.
+- **Writes that depend on an earlier write having happened.** The cluster does not change between two writes of one
+  command, so the second is judged against the cluster as it is now. `kubectl apply` of a Namespace and a RoleBinding
+  in it shows the binding as refused ("namespace not found"), and **what the binding grants is not judged**: the real
+  command would create both. The summary counts such writes ("REFUSED … NOT judged"), `-o json` has them as
+  `refusedInDryRun`, and `--fail-on` does not pass them. Preview the second part again once the first exists. Helm's
+  last update of the record it created in the same command is refused the same way and is not counted.
+- **What a waiting client would send later.** A command that waits (a Helm hook, `--wait`, `kubectl drain` waiting for
+  pods to go, `rollout status`) never sees what it waits for. `preview` stops it 5 s after its last write
+  (`--settle`) or after 60 s (`--timeout`) and says so; writes it would have sent after the wait are not shown. Helm
+  charts with pre-install or pre-upgrade hooks stop at the hook.
+- **Other tools.** Only kubectl and helm.
+
+`preview` is for you, with your kubeconfig, at your terminal. It is not a gate: a command you then run for real is not
+checked against what you previewed. For an agent, use `serve`.

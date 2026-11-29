@@ -52,11 +52,11 @@ kube-belay serve --context <your context> --policy builtin
 It prints a banner like this one (from the `make try` run in [try.md](try.md), paths shortened):
 
 ```
-kube-belay v0.1.0-30-g3db9929
-  cluster   envtest (https://127.0.0.1:58843/, Kubernetes v1.34.1)
-  proxy     https://127.0.0.1:59023  (session envtest-624686)
+kube-belay v0.2.0-7-g8414a41-dirty
+  cluster   envtest (https://127.0.0.1:57183/, Kubernetes v1.34.1)
+  proxy     https://127.0.0.1:57366  (session envtest-3df84a)
   rules     built-in defaults: reads pass; Secret reads, writes, exec and port-forward wait for you
-            a write that changes something waits for you, unless your [r], [a] or Helm yes covers it
+            a write that changes something waits for you, unless your [r] or Helm yes covers it
   wait      a held request waits 1m40s, then the agent is told to wait for you
   log       ~/.local/state/kube-belay/audit
   agent     export KUBECONFIG=~/.local/state/kube-belay/try/agent.kubeconfig
@@ -66,7 +66,7 @@ Run your agent in another terminal with that KUBECONFIG. Approve here. Ctrl-C st
 ```
 
 The second `rules` line is printed only when the policy weakens nothing; a no-op and a dry run change nothing, and
-what `[r]`, `[a]` and a Helm release yes cover is in [how-it-works.md](how-it-works.md#what-passes-without-you).
+what `[r]` and a Helm release yes cover is in [how-it-works.md](how-it-works.md#what-passes-without-you).
 Reads that pass are counted, not printed one by one (`N read(s) passed since …`); `kube-belay serve --show-reads`
 prints each one. Every read is in the log either way.
 

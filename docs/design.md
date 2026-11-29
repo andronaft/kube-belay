@@ -298,9 +298,8 @@ DELETE  persistentvolumeclaim/data-postgres-0 in shop
 
 `y` allow once (with a critical finding: `y` and then the word `yes`); `n` deny; `m` deny with a note that goes to the
 agent; `d` the details: the whole request body, indented and wrapped, never cut (Secret bodies hidden), and every exec
-argument; `a` allow similar writes for 10 minutes: same context, verb, resource, subresource, namespace, user agent
-**and set of finding ids**, offered only for writes that are not deletes and have no finding at or above high, and
-the prompt prints what it covers. Keys typed before a prompt is drawn, and in the 0.4 s after (`approve.Guard`), are
+argument. (`a`, "allow similar writes for 10 minutes", existed until v0.3 and was removed: a yes covers the request
+it answers.) Keys typed before a prompt is drawn, and in the 0.4 s after (`approve.Guard`), are
 flushed from the terminal and never answer it; keys are read without a buffer (round 1, H1). A bell rings on each new
 prompt. Everything the console prints passes through `internal/textsafe`: control, bidi, format, default-ignorable,
 variation-selector and non-ASCII space characters from the agent or the cluster are shown as visible escapes (round 1,
@@ -318,7 +317,7 @@ ConfigMap, ServiceAccount or Event, or a Service of type ClusterIP without exter
 namespace that is not one of the three. Round 2's list also held updates, patches, Services of every type, PVCs,
 Ingresses, HPAs and PDBs, and the round-3 review showed each doing harm unseen (R3-H2). Pods and everything with a pod
 template, RBAC, Secrets, custom resources (their operators may start pods), webhooks, CRDs, nodes and namespaces were
-never covered (R2-H1). `[a]` (`SimilarCovers`) is not offered in the three namespaces either.
+never covered (R2-H1).
 
 When more than 10 asks were raised in the last minute (`approve.FloodAsks`; everything on the session's kubeconfig
 counts), the box says how many and offers `[p]`: no, and for 5 minutes every request that would ask is refused by
