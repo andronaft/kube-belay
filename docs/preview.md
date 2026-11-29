@@ -24,7 +24,8 @@ terminal, no agent and no setup: your kubeconfig, one command.
 ```
 
 Flags: `--kubeconfig`, `--context` (which cluster, as for `serve`); `-o json` (the same report for scripts);
-`--fail-on high` (exit status 3 when a finding is at least that severe, or a write could not be dry-run); `--full`
+`--fail-on high` (exit status 3 when a finding is at least that severe, or a write was not judged: it could not be
+dry-run, or the dry run refused it); `--full`
 (every changed field and each request body); `--timeout` (60 s) and `--settle` (5 s), see below.
 
 ## Why the command is answered, not refused
@@ -66,7 +67,13 @@ The client gets a temporary kubeconfig that points at kube-belay. So that it can
 `preview` refuses flags that name another kubeconfig, server, credential or identity (`--kubeconfig`, `--server`/`-s`,
 `--context`, `--cluster`, `--user`, `--token`, `--as…`, the TLS flags, `--kuberc`; Helm's `--kube-…`), and
 `--post-renderer`, which runs a local program. It drops `KUBECONFIG`, `HELM_KUBE…`, `HELM_DRIVER…`,
-`KUBECTL_EXTERNAL_DIFF` and the in-cluster variables from the client's environment and switches kuberc off.
+`KUBECTL_EXTERNAL_DIFF` and the in-cluster variables from the client's environment, switches kuberc off, and gives
+Helm an empty plugin folder: a downloader plugin (helm-secrets' `secrets://`, for one) is a local program Helm would
+run for a chart reference, so in a preview such a reference fails with "scheme not supported".
+
+What `preview` does not stop: the client still reads local files and fetches what you name (`kubectl apply -f
+https://…`, `-k` with a remote base, a chart from a repository) by itself, outside kube-belay. What it fetches is
+still only dry-run.
 
 `kubectl delete` gets `--wait=false`: nothing is deleted, so kubectl would wait for the object to go for ever. The
 delete request is the same.
@@ -76,8 +83,11 @@ delete request is the same.
 - **Anything after the write.** What controllers, operators, webhooks and Helm hooks do with a change is not modelled,
   as in `serve`.
 - **Writes that depend on an earlier write having happened.** The cluster does not change between two writes of one
-  command, so the second is judged against the cluster as it is now. `kubectl apply` of a Namespace and a Deployment
-  in it shows the Deployment as refused ("namespace not found"); Helm's last record update is refused the same way.
+  command, so the second is judged against the cluster as it is now. `kubectl apply` of a Namespace and a RoleBinding
+  in it shows the binding as refused ("namespace not found"), and **what the binding grants is not judged**: the real
+  command would create both. The summary counts such writes ("REFUSED … NOT judged"), `-o json` has them as
+  `refusedInDryRun`, and `--fail-on` does not pass them. Preview the second part again once the first exists. Helm's
+  last update of the record it created in the same command is refused the same way and is not counted.
 - **What a waiting client would send later.** A command that waits (a Helm hook, `--wait`, `kubectl drain` waiting for
   pods to go, `rollout status`) never sees what it waits for. `preview` stops it 5 s after its last write
   (`--settle`) or after 60 s (`--timeout`) and says so; writes it would have sent after the wait are not shown. Helm

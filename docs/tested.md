@@ -245,6 +245,18 @@ apply without `replicas`; `ordinals.start`; an unreadable volume; a failed dry r
 resource delete (still critical or KB155); `ingress: [{}]` against `[]`; the beta default-class annotation;
 `gateway.networking.k8s.io` and `snapshot.storage.k8s.io` as custom; no injection through `--notify`.
 
+**The review of `preview`** (an independent reviewer, probes with the real kubectl and Helm on envtest, 29.11.2026)
+could not make a write, an exec, a token request or any request with a side effect leave kube-belay, through the
+request path or the guard, and could not point the client past it with flags or variables. It found two things, both
+fixed: Helm ran a downloader plugin's program during a preview (the client now gets an empty plugin folder: envtest
+`TestW2PreviewRunsNoHelmPlugin`, with a control run that shows the same Helm does run it outside a preview), and a
+write refused only because an earlier write of the command had not happened (a cluster-admin RoleBinding in a
+namespace the same manifest creates) looked like a harmless failure and passed `--fail-on` (now counted, said, and
+exit status 3: `TestW2PreviewKubectl`). Left as they are and written down in [preview.md](preview.md): the client
+fetches remote manifests and charts by itself, and a remote that does not answer holds the preview until
+`--timeout`. Read from the code only, not shown on a server: the path `/api/v1/proxy/…`, removed from Kubernetes in
+1.10, is classed as a read.
+
 Not proven in wave 2: `preview` on kind or a cloud cluster; `preview` with Helm hooks, `--wait` or `kubectl drain`
 (it stops the waiting client and says so; no test); `notify-send` on Linux; the new rules with a real agent.
 
