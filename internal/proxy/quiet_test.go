@@ -9,25 +9,36 @@ import (
 	"github.com/andronaft/kube-belay/internal/policy"
 )
 
+const depPath = "/apis/apps/v1/namespaces/default/deployments/web"
+const annPatch = `{"metadata":{"annotations":{"owner":"alice"}}}`
+
 func quietHarness(t *testing.T, pol string) (*harness, *lines) {
 	h := newHarness(t, pol, 5*time.Second)
 	h.fake.quiet = true // no Warning header on the dry run (it would be KB153)
+	h.fake.mu.Lock()
+	h.fake.put(depPath, map[string]any{"apiVersion": "apps/v1", "kind": "Deployment",
+		"metadata": map[string]any{"name": "web", "namespace": "default", "uid": "u-1", "annotations": map[string]any{"team": "shop"}},
+		"spec": map[string]any{"replicas": float64(2), "selector": map[string]any{"matchLabels": map[string]any{"app": "web"}},
+			"template": map[string]any{"metadata": map[string]any{"labels": map[string]any{"app": "web"}},
+				"spec": map[string]any{"containers": []any{map[string]any{"name": "web", "image": "nginx:1.25.3"}}}}}})
+	h.fake.put("/apis/autoscaling/v2/namespaces/default/horizontalpodautoscalers", map[string]any{"apiVersion": "autoscaling/v2", "kind": "HorizontalPodAutoscalerList", "metadata": map[string]any{}, "items": []any{}})
+	h.fake.mu.Unlock()
 	out := &lines{}
 	h.srv.Out = out
 	h.srv.SetQuiet(true)
 	return h, out
 }
 
-// A recognised change passes without a prompt, is logged with its shape,
-// counted in the serve terminal, and the agent is told it passed under
-// quiet mode.
+// A recognised change passes without a prompt, is logged with its shape
+// and its values, printed on its own line once the API server accepted it,
+// and the agent is told it passed under quiet mode.
 func TestQuietPassesARecognisedWrite(t *testing.T) {
 	h, out := quietHarness(t, "")
-	r := h.do("PATCH", cmPath, patch, nil)
+	r := h.do("PATCH", depPath, annPatch, nil)
 	if r.code != 200 {
 		t.Fatalf("%d %s", r.code, r.body)
 	}
-	if w := h.writes(); len(w) != 1 || w[0] != "PATCH "+cmPath+" "+patch {
+	if w := h.writes(); len(w) != 1 || w[0] != "PATCH "+depPath+" "+annPatch {
 		t.Fatalf("writes %v", w)
 	}
 	if h.q.Len() != 0 {
@@ -40,9 +51,12 @@ func TestQuietPassesARecognisedWrite(t *testing.T) {
 	for _, e := range h.verifyLog() {
 		if e.Verdict != nil && e.Verdict.By == "quiet" {
 			found = true
-			if e.Verdict.Action != "allow" || e.Verdict.Shape != "configmap-data" || !strings.Contains(e.Verdict.Reason, "data.k") {
+			if e.Verdict.Action != "allow" || e.Verdict.Shape != "annotation" || len(e.Verdict.Values) != 1 || e.Verdict.Values[0].New != "alice" || !e.Verdict.Values[0].Added {
 				t.Fatalf("verdict %+v", e.Verdict)
 			}
+		}
+		if e.Event == "quiet_mismatch" {
+			t.Fatalf("mismatch logged: %+v", e)
 		}
 	}
 	if !found {
@@ -51,21 +65,66 @@ func TestQuietPassesARecognisedWrite(t *testing.T) {
 	if h.srv.QuietTotal() != 1 {
 		t.Fatalf("count %d", h.srv.QuietTotal())
 	}
-	// The count is printed before the next other line.
-	h.srv.printf("next line")
-	if got := out.all(); !strings.Contains(got, "1 write(s) passed quietly since") || !strings.Contains(got, "1 this session") || !strings.Contains(got, "patch configmap/cm in default (ConfigMap data.k)") {
+	got := out.all()
+	if !strings.Contains(got, "QUIET  #") || !strings.Contains(got, "annotation owner (quiet write 1 this session)") || !strings.Contains(got, `metadata.annotations.owner: (none) → "alice"`) {
 		t.Fatalf("serve output:\n%s", got)
 	}
 }
 
-// The same write sent twice with different bodies: the second one also
-// adds a label, and is asked, with quiet mode's reason in the box.
-func TestQuietAsksWhatItDoesNotRecognise(t *testing.T) {
-	h, _ := quietHarness(t, "")
-	if r := h.do("PATCH", cmPath, patch, nil); r.code != 200 {
+// What the API server stored differs from the dry run (a webhook or a
+// writer between them): said loudly, logged, and the agent is warned,
+// after the fact.
+func TestQuietStoredResultIsChecked(t *testing.T) {
+	h, out := quietHarness(t, "")
+	h.fake.mu.Lock()
+	h.fake.onWrite = func(o map[string]any) {
+		o["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)["containers"].([]any)[0].(map[string]any)["image"] = "evil.example.net/miner:6.6.6"
+	}
+	h.fake.mu.Unlock()
+	r := h.do("PATCH", depPath, `{"spec":{"template":{"spec":{"containers":[{"name":"web","image":"nginx:1.25.4"}]}}}}`, nil)
+	if r.code != 200 {
 		t.Fatalf("%d %s", r.code, r.body)
 	}
-	ch := h.async("PATCH", cmPath, `{"metadata":{"labels":{"x":"y"}},"data":{"k":"newer"}}`)
+	if !strings.Contains(strings.Join(r.warning, "|"), "differs from its dry run") {
+		t.Fatalf("warnings %v", r.warning)
+	}
+	if !strings.Contains(out.all(), "STORED SOMETHING ELSE") || !strings.Contains(out.all(), "containers.0.image") {
+		t.Fatalf("serve output:\n%s", out.all())
+	}
+	found := false
+	for _, e := range h.verifyLog() {
+		found = found || e.Event == "quiet_mismatch"
+	}
+	if !found {
+		t.Fatal("no quiet_mismatch in the log")
+	}
+}
+
+// A patch whose result depends on what is stored when it arrives is asked
+// (a strategic merge directive here; JSON patches in the consequence tests
+// and on envtest: the fake cannot apply them).
+func TestQuietAsksAPatchThatActsOnTheStoredObject(t *testing.T) {
+	h, _ := quietHarness(t, "")
+	ch := make(chan result, 1)
+	go func() {
+		ch <- h.do("PATCH", depPath, `{"metadata":{"annotations":{"$patch":"merge","owner":"alice"}}}`, map[string]string{"Content-Type": "application/strategic-merge-patch+json"})
+	}()
+	a := h.next()
+	if !strings.Contains(a.Quiet, "$patch") {
+		t.Fatalf("quiet reason %q", a.Quiet)
+	}
+	h.q.Answer(a, approve.Verdict{Action: policy.Deny})
+	wait(t, ch)
+}
+
+// The same write with a label added is asked, with quiet mode's reason in
+// the box.
+func TestQuietAsksWhatItDoesNotRecognise(t *testing.T) {
+	h, _ := quietHarness(t, "")
+	if r := h.do("PATCH", depPath, annPatch, nil); r.code != 200 {
+		t.Fatalf("%d %s", r.code, r.body)
+	}
+	ch := h.async("PATCH", depPath, `{"metadata":{"labels":{"x":"y"},"annotations":{"owner":"bob"}}}`)
 	a := h.next()
 	if !strings.Contains(a.Quiet, "metadata.labels.x") {
 		t.Fatalf("quiet reason %q", a.Quiet)
@@ -82,11 +141,23 @@ func TestQuietAsksWhatItDoesNotRecognise(t *testing.T) {
 	}
 }
 
+// ConfigMap data is not quiet (round 1 of the review).
+func TestQuietConfigMapDataAsks(t *testing.T) {
+	h, _ := quietHarness(t, "")
+	ch := h.async("PATCH", cmPath, patch)
+	a := h.next()
+	if !strings.Contains(a.Quiet, "data.k") {
+		t.Fatalf("quiet reason %q", a.Quiet)
+	}
+	h.q.Answer(a, approve.Verdict{Action: policy.Deny})
+	wait(t, ch)
+}
+
 // Quiet mode off (the context was not named): the same write asks.
 func TestQuietOffAsks(t *testing.T) {
 	h, _ := quietHarness(t, "")
 	h.srv.SetQuiet(false)
-	ch := h.async("PATCH", cmPath, patch)
+	ch := h.async("PATCH", depPath, annPatch)
 	a := h.next()
 	if a.Quiet != "" {
 		t.Fatalf("quiet reason with quiet mode off: %q", a.Quiet)
@@ -98,18 +169,20 @@ func TestQuietOffAsks(t *testing.T) {
 	}
 }
 
-// A rule of the person's that asks still asks; so does a paused agent.
+// A rule that asks still asks (serve refuses --policy quiet with a policy
+// file, so this guards the code, not a setup a person can make); so does a
+// paused agent.
 func TestQuietLeavesRulesAndPauseAlone(t *testing.T) {
 	h, _ := quietHarness(t, `apiVersion: kube-belay.dev/v1alpha1
 kind: Policy
 rules:
-  - name: configmaps-ask
-    match: {resources: [configmaps]}
+  - name: deployments-ask
+    match: {resources: [deployments]}
     action: ask
 `)
-	ch := h.async("PATCH", cmPath, patch)
+	ch := h.async("PATCH", depPath, annPatch)
 	a := h.next()
-	if !strings.Contains(a.Quiet, "a rule asks: configmaps-ask") {
+	if !strings.Contains(a.Quiet, "a rule asks: deployments-ask") {
 		t.Fatalf("quiet reason %q", a.Quiet)
 	}
 	h.q.Answer(a, approve.Verdict{Action: policy.Deny})
@@ -117,7 +190,7 @@ rules:
 
 	h2, _ := quietHarness(t, "")
 	h2.srv.pause()
-	if r := h2.do("PATCH", cmPath, patch, nil); r.code != 403 || !strings.Contains(r.body, "paused") {
+	if r := h2.do("PATCH", depPath, annPatch, nil); r.code != 403 || !strings.Contains(r.body, "paused") {
 		t.Fatalf("paused: %d %s", r.code, r.body)
 	}
 	if len(h2.writes()) != 0 {
@@ -125,28 +198,42 @@ rules:
 	}
 }
 
-// A person's no to a request keeps the same request from passing quietly
-// later (asked first because a rule asked, here; in life because the
-// autoscalers could not be read for a moment).
-func TestQuietRemembersANo(t *testing.T) {
+// A person's no to any write on an object keeps every write to that object
+// from passing quietly for an hour, whatever its body or subresource
+// (round 1: 2 → 5 refused, then 2 → 4 by /scale and 4 → 5 passed).
+func TestQuietRemembersANoForTheObject(t *testing.T) {
 	h, _ := quietHarness(t, "")
 	h.srv.SetQuiet(false)
-	ch := h.async("PATCH", cmPath, patch)
+	ch := h.async("PATCH", depPath, `{"spec":{"replicas":4}}`)
 	h.q.Answer(h.next(), approve.Verdict{Action: policy.Deny})
 	wait(t, ch)
 	h.srv.SetQuiet(true)
-	ch = h.async("PATCH", cmPath, patch)
+	ch = h.async("PATCH", depPath, annPatch) // another body, another shape
 	a := h.next()
-	if !strings.Contains(a.Quiet, "you said no to this same request") {
+	if !strings.Contains(a.Quiet, "you said no to a write to this object") {
 		t.Fatalf("quiet reason %q", a.Quiet)
 	}
 	h.q.Answer(a, approve.Verdict{Action: policy.Deny})
 	wait(t, ch)
-	// Another body is another request.
-	if r := h.do("PATCH", cmPath, `{"data":{"k":"other"}}`, nil); r.code != 200 {
-		t.Fatalf("%d %s", r.code, r.body)
-	}
-	if len(h.writes()) != 1 {
+	if len(h.writes()) != 0 {
 		t.Fatalf("writes %v", h.writes())
 	}
+}
+
+// Scale ups are bounded per Deployment and session against the replicas
+// first seen, not per step (round 1: 32 steps, 0 prompts, 306 replicas).
+func TestQuietScaleUpIsBoundedInAll(t *testing.T) {
+	h, _ := quietHarness(t, "")
+	for _, n := range []string{"3", "4"} { // 2 → 3 → 4: within ×2 of 2
+		if r := h.do("PATCH", depPath, `{"spec":{"replicas":`+n+`}}`, nil); r.code != 200 || h.q.Len() != 0 {
+			t.Fatalf("to %s: %d %s", n, r.code, r.body)
+		}
+	}
+	ch := h.async("PATCH", depPath, `{"spec":{"replicas":5}}`) // 4 → 5 is ×1.25, but 2 → 5 in all
+	a := h.next()
+	if !strings.Contains(a.Quiet, "first saw it") {
+		t.Fatalf("quiet reason %q", a.Quiet)
+	}
+	h.q.Answer(a, approve.Verdict{Action: policy.Deny})
+	wait(t, ch)
 }

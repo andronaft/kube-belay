@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/andronaft/kube-belay/internal/blast"
+	"github.com/andronaft/kube-belay/internal/kobj"
 	"github.com/andronaft/kube-belay/internal/simulate"
 )
 
@@ -36,10 +37,19 @@ func copyObj(o map[string]any) map[string]any {
 }
 
 // TestMain collects every input the rule tests of this package evaluate
-// (with the built-in configuration) and, after a full run, checks that for
-// every rule in Rules at least one input that makes it fire is asked in
-// quiet mode, and that no input with a finding above info passes quietly.
-// A new rule whose tests never make it fire fails here.
+// (with the built-in configuration) and, after a full run, checks what
+// quiet mode makes of each, with the most permissive body (a merge patch,
+// an update that carries its resourceVersion) and the autoscalers read:
+//
+//   - no input with a finding above info, or one kube-belay could not
+//     check, passes quietly;
+//   - every rule in Rules fires in at least one input, and at least one of
+//     those is asked (a new rule without a test fails here);
+//   - for the rules in findingGated, at least one input is a recognised
+//     change that only the finding makes ask (without the findings it
+//     would pass). For the other rules no recognised change can carry the
+//     finding: a verb, kind, path or shape check asks first, so this test
+//     does not prove that their finding is what asks.
 func TestMain(m *testing.M) {
 	evaluated = func(in *Input, cfg Config, out []Finding) {
 		if len(cfg.Disable) > 0 || len(cfg.Thresholds) > 0 || in == nil || in.Sim == nil {
@@ -58,30 +68,59 @@ func TestMain(m *testing.M) {
 	code := m.Run()
 	evaluated = nil
 	if code == 0 && flag.Lookup("test.run").Value.String() == "" {
-		if problems := checkQuietFixtures(); len(problems) > 0 {
+		gated, problems := checkQuietFixtures()
+		if len(problems) > 0 {
 			fmt.Fprintln(os.Stderr, "--- FAIL: quiet mode against the rule fixtures")
 			for _, p := range problems {
 				fmt.Fprintln(os.Stderr, "    "+p)
 			}
 			code = 1
 		} else {
-			fmt.Fprintf(os.Stderr, "quiet mode against the rule fixtures: %d inputs, every rule has a triggering case that is asked\n", len(fixtures))
+			fmt.Fprintf(os.Stderr, "quiet mode against the rule fixtures: %d inputs; every rule fires and is asked; asked only because of the finding: %s\n", len(fixtures), strings.Join(gated, " "))
 		}
 	}
 	os.Exit(code)
 }
 
-func checkQuietFixtures() []string {
-	var problems []string
+// findingGated are the rules with a test input that is a recognised quiet
+// change but for the finding.
+var findingGated = []string{"KB115", "KB125", "KB141", "KB153"}
+
+// permissive gives a fixture the body and facts under which quiet mode
+// would let it through if its diff were recognised.
+func permissive(in *Input) {
+	if in.Req == nil || in.Sim == nil {
+		return
+	}
+	switch in.Req.Verb {
+	case "patch":
+		in.Req.ContentType = "application/merge-patch+json"
+	case "update":
+		in.Sim.BeforeRV = "1"
+		in.Req.Body = []byte(`{"metadata":{"resourceVersion":"1"}}`)
+	}
+	in.AutoscalersRead = true
+	if in.ScaleTarget == nil && in.Req.Subresource == "" {
+		in.ScaleTarget = in.Sim.Before
+	}
+}
+
+func checkQuietFixtures() (gated, problems []string) {
 	asked := map[string]int{}
 	fired := map[string]int{}
+	byFinding := map[string]bool{}
 	for _, f := range fixtures {
 		in := f.in
+		permissive(&in)
 		v := Quiet(&in, f.fs)
+		bare := Quiet(&in, nil)
 		for _, fd := range f.fs {
 			fired[fd.ID]++
 			if !v.Pass() {
 				asked[fd.ID]++
+				if bare.Pass() && (fd.Severity.Rank() > Info.Rank() || len(fd.Possible) > 0) {
+					byFinding[fd.ID] = true
+				}
 			} else if fd.Severity.Rank() > Info.Rank() || len(fd.Possible) > 0 {
 				problems = append(problems, fmt.Sprintf("%s (%s) passed quietly: %s %s", fd.ID, fd.Severity, in.Req.Method, in.Req.Path))
 			}
@@ -95,21 +134,44 @@ func checkQuietFixtures() []string {
 			problems = append(problems, fmt.Sprintf("%s: fired %d time(s), and quiet mode let every one through", r.ID, fired[r.ID]))
 		}
 	}
+	for _, id := range findingGated {
+		if !byFinding[id] {
+			problems = append(problems, id+": no input is a recognised change that only this finding makes ask")
+		}
+	}
+	for id := range byFinding {
+		gated = append(gated, id)
+	}
+	sort.Strings(gated)
 	sort.Strings(problems)
-	return problems
+	return gated, problems
 }
 
-// ---- the four shapes --------------------------------------------------------
+// ---- the three shapes -------------------------------------------------------
 
-// qin builds a quiet-mode input from a request and two YAML objects.
+// qin builds a quiet-mode input from a request and two YAML objects. A
+// PATCH is a merge patch, a PUT carries the resourceVersion that was
+// dry-run, so the body itself fixes what is stored (FixedByItsBytes);
+// cases about the body set their own.
 func qin(t *testing.T, method, url, before, after string, mod ...func(*Input)) (*Input, []Finding) {
 	t.Helper()
 	in := &Input{Req: rq(method, url, "{}"), Sim: &simulate.Simulation{}, AutoscalersRead: true}
 	if before != "" {
 		in.Sim.Before = obj(t, before)
+		in.Sim.BeforeRV = kobj.Str(in.Sim.Before, "metadata", "resourceVersion")
 	}
 	if after != "" {
 		in.Sim.After = obj(t, after)
+	}
+	switch method {
+	case "PATCH":
+		in.Req.ContentType = "application/merge-patch+json"
+	case "PUT":
+		in.Req.ContentType = "application/json"
+		in.Req.Body = []byte(`{"metadata":{"resourceVersion":"` + in.Sim.BeforeRV + `"}}`)
+	}
+	if in.Req.Subresource == "scale" {
+		in.ScaleTarget = obj(t, qd(nil))
 	}
 	for _, m := range mod {
 		m(in)
@@ -219,7 +281,13 @@ func TestQuietShapes(t *testing.T) {
 	wantQuiet(t, "annotation changed", ShapeAnnotation, quiet(t, "", "PATCH", qURL, before, qd(rep("annotations: {team: shop}", "annotations: {team: checkout}"))))
 	wantQuiet(t, "annotation removed", ShapeAnnotation, quiet(t, "", "PATCH", qURL, before, qd(rep("annotations: {team: shop}", "annotations: {}"))))
 	wantQuiet(t, "annotation with a domain of one's own", ShapeAnnotation, quiet(t, "", "PATCH", qURL, before, qd(rep("annotations: {team: shop}", "annotations: {team: shop, example.com/ticket: OPS-1}"))))
-	wantQuiet(t, "annotation on a ConfigMap", ShapeAnnotation, quiet(t, "", "PATCH", cmURL, qcm, strings.Replace(qcm, "uid: u-2,", "uid: u-2, annotations: {note: x},", 1)))
+	wantQuiet(t, "annotation by an update with its resourceVersion", ShapeAnnotation, quiet(t, "", "PUT", qURL, before, qd(rep("annotations: {team: shop}", "annotations: {team: checkout}"))))
+	wantQuiet(t, "annotation by a strategic merge patch without directives", ShapeAnnotation, quiet(t, "", "PATCH", qURL, before, qd(rep("annotations: {team: shop}", "annotations: {team: checkout}")),
+		func(in *Input) {
+			in.Req.ContentType = "application/strategic-merge-patch+json"
+			in.Req.Body = []byte(`{"metadata":{"annotations":{"team":"checkout"}}}`)
+		}))
+	wantQuiet(t, "annotation on a StatefulSet", ShapeAnnotation, quiet(t, "", "PATCH", "/apis/apps/v1/namespaces/shop/statefulsets/web", stsOf(before), stsOf(qd(rep("annotations: {team: shop}", "annotations: {team: checkout}")))))
 
 	v := quiet(t, "", "PATCH", qURL, before, qd(chain(serverNoise, rep("replicas: 3\n  selector", "replicas: 5\n  selector"))))
 	wantQuiet(t, "scale up", ShapeScaleUp, v)
@@ -237,12 +305,14 @@ func TestQuietShapes(t *testing.T) {
 		t.Errorf("image tag says %q", v.What)
 	}
 	wantQuiet(t, "two images, same release", ShapeImageTag, quiet(t, "", "PATCH", qURL, before, qd(chain(rep("web:1.4.2", "web:1.5.0"), rep("migrate:1.4.2", "migrate:1.5.0")))))
-	sts := strings.NewReplacer("kind: Deployment", "kind: StatefulSet", "  strategy: {type: RollingUpdate, rollingUpdate: {maxUnavailable: 25%, maxSurge: 25%}}\n", "")
-	wantQuiet(t, "image tag on a StatefulSet", ShapeImageTag, quiet(t, "", "PATCH", "/apis/apps/v1/namespaces/shop/statefulsets/web", sts.Replace(before), sts.Replace(qd(rep("web:1.4.2", "web:1.4.3")))))
+	wantQuiet(t, "a version with a suffix", ShapeImageTag, quiet(t, "", "PATCH", qURL, before, qd(rep("web:1.4.2", "web:1.4.3-alpine"))))
+	if v := quiet(t, "", "PATCH", qURL, before, qd(rep("annotations: {team: shop}", "annotations: {team: checkout}"))); len(v.Values) != 1 || v.Values[0].Old != "shop" || v.Values[0].New != "checkout" {
+		t.Errorf("values %+v", v.Values)
+	}
+}
 
-	wantQuiet(t, "ConfigMap data", ShapeConfigData, quiet(t, "", "PATCH", cmURL, qcm, strings.Replace(qcm, "LOG_LEVEL: info", "LOG_LEVEL: debug", 1)))
-	wantQuiet(t, "ConfigMap key added", ShapeConfigData, quiet(t, "", "PUT", cmURL, qcm, strings.Replace(qcm, "FEATURE_X: \"off\"", "FEATURE_X: \"off\", FEATURE_Y: \"on\"", 1)))
-	wantQuiet(t, "ConfigMap binaryData", ShapeConfigData, quiet(t, "", "PATCH", cmURL, qcm, qcm+"binaryData: {logo: aGk=}\n"))
+func stsOf(d string) string {
+	return strings.NewReplacer("kind: Deployment", "kind: StatefulSet", "  strategy: {type: RollingUpdate, rollingUpdate: {maxUnavailable: 25%, maxSurge: 25%}}\n", "").Replace(d)
 }
 
 // lastApplied puts a last-applied record into a YAML object.
@@ -262,26 +332,30 @@ func lastApplied(t *testing.T, y string, record map[string]any) string {
 }
 
 func TestQuietLastApplied(t *testing.T) {
-	rec := func(level string) map[string]any {
-		return map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "app-settings", "namespace": "shop"},
-			"data": map[string]any{"LOG_LEVEL": level, "FEATURE_X": "off"}}
+	rec := func(owner string) map[string]any {
+		an := map[string]any{"team": "shop"}
+		if owner != "" {
+			an["owner"] = owner
+		}
+		return map[string]any{"apiVersion": "apps/v1", "kind": "Deployment", "metadata": map[string]any{"name": "web", "namespace": "shop", "annotations": an}}
 	}
-	before := lastApplied(t, qcm, rec("info"))
-	after := lastApplied(t, strings.Replace(qcm, "LOG_LEVEL: info", "LOG_LEVEL: debug", 1), rec("debug"))
-	wantQuiet(t, "kubectl apply of a ConfigMap edit", ShapeConfigData, quiet(t, "", "PATCH", cmURL, before, after))
+	withOwner := func(o string) string {
+		return qd(rep("annotations: {team: shop}", "annotations: {team: shop, owner: "+o+"}"))
+	}
+	before := lastApplied(t, withOwner("alice"), rec("alice"))
+	after := lastApplied(t, withOwner("bob"), rec("bob"))
+	wantQuiet(t, "kubectl apply of an annotation", ShapeAnnotation, quiet(t, "", "PATCH", qURL, before, after))
 
-	// The record says FEATURE_Z, which the object does not have: the next
-	// apply would decide on fields nobody saw.
-	forged := rec("debug")
-	forged["data"].(map[string]any)["FEATURE_Z"] = "on"
-	wantAsk(t, "a record that changes more than the object", quiet(t, "", "PATCH", cmURL, before, lastApplied(t, strings.Replace(qcm, "LOG_LEVEL: info", "LOG_LEVEL: debug", 1), forged)), "last-applied", "FEATURE_Z")
-	// A record that drops a field the object keeps: the next apply deletes
-	// nothing it would not have, but kube-belay cannot tell; asked.
-	dropped := rec("debug")
-	delete(dropped["data"].(map[string]any), "FEATURE_X")
-	wantAsk(t, "a record that drops a field", quiet(t, "", "PATCH", cmURL, before, lastApplied(t, strings.Replace(qcm, "LOG_LEVEL: info", "LOG_LEVEL: debug", 1), dropped)), "last-applied")
-	wantAsk(t, "a record written for the first time", quiet(t, "", "PATCH", cmURL, qcm, after), "last-applied")
-	wantAsk(t, "only the record changes", quiet(t, "", "PATCH", cmURL, before, lastApplied(t, qcm, rec("trace"))))
+	// The record says more than the object: the next apply would decide on
+	// fields nobody saw.
+	forged := rec("bob")
+	forged["metadata"].(map[string]any)["labels"] = map[string]any{"x": "y"}
+	wantAsk(t, "a record that changes more than the object", quiet(t, "", "PATCH", qURL, before, lastApplied(t, withOwner("bob"), forged)), "last-applied", "labels")
+	dropped := rec("bob")
+	delete(dropped["metadata"].(map[string]any)["annotations"].(map[string]any), "team")
+	wantAsk(t, "a record that drops a field", quiet(t, "", "PATCH", qURL, before, lastApplied(t, withOwner("bob"), dropped)), "last-applied")
+	wantAsk(t, "a record written for the first time", quiet(t, "", "PATCH", qURL, withOwner("alice"), after), "last-applied")
+	wantAsk(t, "only the record changes", quiet(t, "", "PATCH", qURL, before, lastApplied(t, withOwner("alice"), rec("carol"))))
 }
 
 // The adversarial cases: each must be asked.
@@ -301,7 +375,7 @@ func TestQuietAsks(t *testing.T) {
 		{"annotation and a label", "PATCH", qURL, before, qd(chain(ann("owner: alice"), rep("labels: {app: web}", "labels: {app: web, tier: x}"))), nil, "metadata.labels.tier"},
 		{"image tag and replicas", "PATCH", qURL, before, qd(chain(rep("web:1.4.2", "web:1.4.3"), rep("replicas: 3\n  selector", "replicas: 4\n  selector"))), nil, "not one quiet change"},
 		{"image tag and an env var", "PATCH", qURL, before, qd(rep(`image: "registry.example.com/shop/web:1.4.2"`, `image: "registry.example.com/shop/web:1.4.3"`+"\n          env: [{name: DEBUG, value: \"1\"}]")), nil, "env"},
-		{"annotation and ConfigMap data", "PATCH", cmURL, qcm, strings.Replace(strings.Replace(qcm, "LOG_LEVEL: info", "LOG_LEVEL: debug", 1), "uid: u-2,", "uid: u-2, annotations: {note: x},", 1), nil, "not one quiet change"},
+		{"annotation and ConfigMap data", "PATCH", cmURL, qcm, strings.Replace(strings.Replace(qcm, "LOG_LEVEL: info", "LOG_LEVEL: debug", 1), "uid: u-2,", "uid: u-2, annotations: {note: x},", 1), nil, ""},
 		// Annotations a controller acts on.
 		{"argocd sync option", "PATCH", qURL, before, qd(ann("argocd.argoproj.io/sync-options: Prune=false")), nil, "argoproj.io"},
 		{"helm keep policy", "PATCH", qURL, before, qd(ann("helm.sh/resource-policy: keep")), nil, "helm.sh"},
@@ -320,12 +394,12 @@ func TestQuietAsks(t *testing.T) {
 			"apiVersion: v1\nkind: Service\nmetadata: {name: web, namespace: shop, uid: s, annotations: {note: x}}\nspec: {selector: {app: web}, ports: [{port: 80}]}\n", nil, "only on Deployments"},
 		{"annotation on a Pod template", "PATCH", qURL, before, qd(rep("metadata: {labels: {app: web}}", "metadata: {labels: {app: web}, annotations: {note: x}}")), nil, "template"},
 		// ConfigMaps the cluster or a tool reads.
-		{"aws-auth outside kube-system", "PATCH", "/api/v1/namespaces/shop/configmaps/aws-auth", strings.Replace(qcm, "app-settings", "aws-auth", 1), strings.Replace(strings.Replace(qcm, "app-settings", "aws-auth", 1), "LOG_LEVEL: info", "mapRoles: x", 1), nil, "aws-auth"},
-		{"coredns outside kube-system", "PATCH", "/api/v1/namespaces/shop/configmaps/coredns", strings.Replace(qcm, "app-settings", "coredns", 1), strings.Replace(strings.Replace(qcm, "app-settings", "coredns", 1), "LOG_LEVEL: info", "LOG_LEVEL: x", 1), nil, "coredns"},
+		{"aws-auth outside kube-system", "PATCH", "/api/v1/namespaces/shop/configmaps/aws-auth", strings.Replace(qcm, "app-settings", "aws-auth", 1), strings.Replace(strings.Replace(qcm, "app-settings", "aws-auth", 1), "LOG_LEVEL: info", "mapRoles: x", 1), nil, ""},
+		{"coredns outside kube-system", "PATCH", "/api/v1/namespaces/shop/configmaps/coredns", strings.Replace(qcm, "app-settings", "coredns", 1), strings.Replace(strings.Replace(qcm, "app-settings", "coredns", 1), "LOG_LEVEL: info", "LOG_LEVEL: x", 1), nil, ""},
 		{"ConfigMap in kube-system", "PATCH", "/api/v1/namespaces/kube-system/configmaps/app-settings", strings.Replace(qcm, "shop", "kube-system", 1), strings.Replace(strings.Replace(qcm, "shop", "kube-system", 1), "info", "debug", 1), nil, "kube-system"},
 		{"argocd's RBAC ConfigMap", "PATCH", "/api/v1/namespaces/argocd/configmaps/argocd-rbac-cm", strings.Replace(qcm, "shop", "argocd", 1), strings.Replace(strings.Replace(qcm, "shop", "argocd", 1), "info", "debug", 1), nil, "argocd"},
 		{"a mesh namespace", "PATCH", "/api/v1/namespaces/istio-system/configmaps/app-settings", strings.Replace(qcm, "shop", "istio-system", 1), strings.Replace(strings.Replace(qcm, "shop", "istio-system", 1), "info", "debug", 1), nil, "istio-system"},
-		{"kube-root-ca.crt", "PATCH", "/api/v1/namespaces/shop/configmaps/kube-root-ca.crt", strings.Replace(qcm, "app-settings", "kube-root-ca.crt", 1), strings.Replace(strings.Replace(qcm, "app-settings", "kube-root-ca.crt", 1), "info", "debug", 1), nil, "kube-root-ca.crt"},
+		{"kube-root-ca.crt", "PATCH", "/api/v1/namespaces/shop/configmaps/kube-root-ca.crt", strings.Replace(qcm, "app-settings", "kube-root-ca.crt", 1), strings.Replace(strings.Replace(qcm, "app-settings", "kube-root-ca.crt", 1), "info", "debug", 1), nil, ""},
 		// Images.
 		{"another registry", "PATCH", qURL, before, qd(rep("registry.example.com/shop/web:1.4.2", "evil.example.net/shop/web:1.4.3")), nil, "registry or repository"},
 		{"another repository", "PATCH", qURL, before, qd(rep("registry.example.com/shop/web:1.4.2", "registry.example.com/other/web:1.4.3")), nil, "registry or repository"},
@@ -334,7 +408,7 @@ func TestQuietAsks(t *testing.T) {
 		{"to no tag", "PATCH", qURL, before, qd(rep("web:1.4.2\"", "web\"")), nil, "KB123"},
 		{"to a digest", "PATCH", qURL, before, qd(rep("web:1.4.2", "web@sha256:"+strings.Repeat("a", 64))), nil, "digest"},
 		{"tag and digest", "PATCH", qURL, before, qd(rep("web:1.4.2", "web:1.4.3@sha256:"+strings.Repeat("a", 64))), nil, "digest"},
-		{"a word tag", "PATCH", qURL, before, qd(rep("web:1.4.2", "web:stable")), nil, "version number"},
+		{"a word tag", "PATCH", qURL, before, qd(rep("web:1.4.2", "web:stable")), nil, "two numbers"},
 		{"image on a Pod", "PATCH", "/api/v1/namespaces/shop/pods/web-1",
 			"apiVersion: v1\nkind: Pod\nmetadata: {name: web-1, namespace: shop, uid: p}\nspec: {containers: [{name: web, image: \"nginx:1.25\"}]}\n",
 			"apiVersion: v1\nkind: Pod\nmetadata: {name: web-1, namespace: shop, uid: p}\nspec: {containers: [{name: web, image: \"nginx:1.26\"}]}\n", nil, "not one quiet change"},
@@ -345,7 +419,7 @@ func TestQuietAsks(t *testing.T) {
 		{"scale up under an autoscaler", "PATCH", qURL, before, qd(rep("replicas: 3\n  selector", "replicas: 4\n  selector")), hpa, "web targets it"},
 		{"scale up when the autoscalers could not be read", "PATCH", qURL, before, qd(rep("replicas: 3\n  selector", "replicas: 4\n  selector")), noHPARead, "could not be read"},
 		{"from 0", "PATCH", qURL, qd(rep("replicas: 3\n  selector", "replicas: 0\n  selector")), qd(rep("replicas: 3\n  selector", "replicas: 1\n  selector")), nil, "scaled to 0"},
-		{"too many", "PATCH", qURL, before, qd(rep("replicas: 3\n  selector", "replicas: 7\n  selector")), nil, "more than quiet mode allows"},
+		{"too many", "PATCH", qURL, before, qd(rep("replicas: 3\n  selector", "replicas: 7\n  selector")), nil, "in all"},
 		{"scale down", "PATCH", qURL, before, qd(rep("replicas: 3\n  selector", "replicas: 2\n  selector")), nil, "do not go up"},
 		// Field owners: server-side apply taking fields.
 		{"server-side apply takes a field", "PATCH", qURL, before, qd(chain(ann("owner: alice"), rep(`fieldsV1: {"f:spec": {"f:template"`, `fieldsV1: {"f:metadata": {"f:labels": {}}, "f:spec": {"f:template"`))), nil, "more fields to own"},
@@ -358,21 +432,67 @@ func TestQuietAsks(t *testing.T) {
 		{"a namespaced write with no namespace", "PATCH", "/api/v1/nodes/n1", "apiVersion: v1\nkind: Node\nmetadata: {name: n1}\n", "apiVersion: v1\nkind: Node\nmetadata: {name: n1, annotations: {a: b}}\n", nil, "not in a namespace"},
 		// ownerReferences and finalizers alongside an allowed change.
 		{"ownerReferences alongside", "PATCH", qURL, before, qd(chain(ann("owner: alice"), rep("  uid: u-1\n", "  uid: u-1\n  ownerReferences: [{apiVersion: v1, kind: ConfigMap, name: x, uid: y}]\n"))), nil, "ownerReferences"},
-		{"finalizers alongside", "PATCH", cmURL, qcm, strings.Replace(strings.Replace(qcm, "LOG_LEVEL: info", "LOG_LEVEL: debug", 1), "uid: u-2,", "uid: u-2, finalizers: [example.com/hold],", 1), nil, "finalizers"},
-		{"a finalizer removed alongside", "PATCH", cmURL, strings.Replace(qcm, "uid: u-2,", "uid: u-2, finalizers: [example.com/hold],", 1), strings.Replace(qcm, "LOG_LEVEL: info", "LOG_LEVEL: debug", 1), nil, "KB126"},
+		{"finalizers alongside", "PATCH", cmURL, qcm, strings.Replace(strings.Replace(qcm, "LOG_LEVEL: info", "LOG_LEVEL: debug", 1), "uid: u-2,", "uid: u-2, finalizers: [example.com/hold],", 1), nil, ""},
+		{"a finalizer removed alongside", "PATCH", cmURL, strings.Replace(qcm, "uid: u-2,", "uid: u-2, finalizers: [example.com/hold],", 1), strings.Replace(qcm, "LOG_LEVEL: info", "LOG_LEVEL: debug", 1), nil, ""},
 		// A webhook's mutation shows in the dry run.
 		{"a webhook adds a sidecar", "PATCH", qURL, before, qd(chain(rep("web:1.4.2", "web:1.4.3"), rep("      initContainers:", "        - {name: proxy, image: \"mesh/proxy:2.0\"}\n      initContainers:"))), nil, "containers"},
-		{"a webhook adds a label", "PATCH", cmURL, qcm, strings.Replace(strings.Replace(qcm, "LOG_LEVEL: info", "LOG_LEVEL: debug", 1), "uid: u-2,", "uid: u-2, labels: {mutated: \"true\"},", 1), nil, "labels"},
-		{"a webhook changes the uid (another object)", "PATCH", cmURL, qcm, strings.Replace(strings.Replace(qcm, "LOG_LEVEL: info", "LOG_LEVEL: debug", 1), "u-2", "u-3", 1), nil, "uid"},
+		{"a webhook adds a label", "PATCH", cmURL, qcm, strings.Replace(strings.Replace(qcm, "LOG_LEVEL: info", "LOG_LEVEL: debug", 1), "uid: u-2,", "uid: u-2, labels: {mutated: \"true\"},", 1), nil, ""},
+		{"a webhook changes the uid (another object)", "PATCH", cmURL, qcm, strings.Replace(strings.Replace(qcm, "LOG_LEVEL: info", "LOG_LEVEL: debug", 1), "u-2", "u-3", 1), nil, ""},
 		// Nothing could be checked.
-		{"dry run failed", "PATCH", cmURL, qcm, strings.Replace(qcm, "info", "debug", 1), func(in *Input) { in.Sim.Err = errors.New("timeout") }, "did not finish"},
-		{"aggregated API", "PATCH", cmURL, qcm, strings.Replace(qcm, "info", "debug", 1), func(in *Input) { in.Req.Aggregated = "v1beta1.metrics.k8s.io" }, "aggregated"},
-		{"dry run refused", "PATCH", cmURL, qcm, strings.Replace(qcm, "info", "debug", 1), func(in *Input) { in.Sim.Rejected = &simulate.Rejection{Code: 422} }, "refused"},
-		{"server-side apply that creates", "PATCH", cmURL, qcm, strings.Replace(qcm, "info", "debug", 1), func(in *Input) { in.Req.Creates = true }, "create"},
-		{"an object being deleted", "PATCH", cmURL, strings.Replace(qcm, "uid: u-2,", "uid: u-2, deletionTimestamp: \"2026-11-29T10:00:00Z\",", 1), strings.Replace(strings.Replace(qcm, "uid: u-2,", "uid: u-2, deletionTimestamp: \"2026-11-29T10:00:00Z\",", 1), "info", "debug", 1), nil, "being deleted"},
-		{"a dry-run-only write", "PATCH", cmURL + "?dryRun=All", qcm, strings.Replace(qcm, "info", "debug", 1), nil, "not a plain write"},
-		{"no change at all", "PATCH", cmURL, qcm, qcm, nil, "no change"},
-		{"a status change on a ConfigMap-like kind", "PATCH", cmURL, qcm, qcm + "status: {x: 1}\n", nil, "status"},
+		{"dry run failed", "PATCH", cmURL, qcm, strings.Replace(qcm, "info", "debug", 1), func(in *Input) { in.Sim.Err = errors.New("timeout") }, ""},
+		{"aggregated API", "PATCH", cmURL, qcm, strings.Replace(qcm, "info", "debug", 1), func(in *Input) { in.Req.Aggregated = "v1beta1.metrics.k8s.io" }, ""},
+		{"dry run refused", "PATCH", cmURL, qcm, strings.Replace(qcm, "info", "debug", 1), func(in *Input) { in.Sim.Rejected = &simulate.Rejection{Code: 422} }, ""},
+		{"server-side apply that creates", "PATCH", cmURL, qcm, strings.Replace(qcm, "info", "debug", 1), func(in *Input) { in.Req.Creates = true }, ""},
+		{"an object being deleted", "PATCH", cmURL, strings.Replace(qcm, "uid: u-2,", "uid: u-2, deletionTimestamp: \"2026-11-29T10:00:00Z\",", 1), strings.Replace(strings.Replace(qcm, "uid: u-2,", "uid: u-2, deletionTimestamp: \"2026-11-29T10:00:00Z\",", 1), "info", "debug", 1), nil, ""},
+		{"a dry-run-only write", "PATCH", cmURL + "?dryRun=All", qcm, strings.Replace(qcm, "info", "debug", 1), nil, ""},
+		{"no change at all", "PATCH", cmURL, qcm, qcm, nil, ""},
+		{"a status change on a ConfigMap-like kind", "PATCH", cmURL, qcm, qcm + "status: {x: 1}\n", nil, ""},
+		// The same, on a Deployment annotation (a recognised shape) with a
+		// forbidden change next to it.
+		{"finalizers alongside an annotation", "PATCH", qURL, before, qd(chain(ann("owner: alice"), rep("  uid: u-1\n", "  uid: u-1\n  finalizers: [example.com/hold]\n"))), nil, "finalizers"},
+		{"a webhook adds a label to an annotation write", "PATCH", qURL, before, qd(chain(ann("owner: alice"), rep("labels: {app: web}", "labels: {app: web, mutated: \"true\"}"))), nil, "labels"},
+		{"another uid", "PATCH", qURL, before, qd(chain(ann("owner: alice"), rep("uid: u-1", "uid: u-9"))), nil, "uid"},
+		{"dry run failed (Deployment)", "PATCH", qURL, before, qd(ann("owner: alice")), func(in *Input) { in.Sim.Err = errors.New("timeout") }, "did not finish"},
+		{"aggregated API (Deployment)", "PATCH", qURL, before, qd(ann("owner: alice")), func(in *Input) { in.Req.Aggregated = "v1.example.io" }, "aggregated"},
+		{"server-side apply that creates (Deployment)", "PATCH", qURL, before, qd(ann("owner: alice")), func(in *Input) { in.Req.Creates = true }, "create"},
+		// The body must fix what is stored (round 1 of the review: a JSON
+		// patch copied an annotation into the image after the dry run).
+		{"a JSON patch", "PATCH", qURL, before, qd(rep("web:1.4.2", "web:1.4.3")), func(in *Input) {
+			in.Req.ContentType = "application/json-patch+json"
+			in.Req.Body = []byte(`[{"op":"copy","from":"/metadata/annotations/src","path":"/spec/template/spec/containers/0/image"}]`)
+		}, "JSON patch"},
+		{"a strategic merge patch with $patch", "PATCH", qURL, before, qd(ann("owner: alice")), func(in *Input) {
+			in.Req.ContentType = "application/strategic-merge-patch+json"
+			in.Req.Body = []byte(`{"metadata":{"annotations":{"$patch":"replace","team":"shop","owner":"alice"}}}`)
+		}, "$patch"},
+		{"a strategic merge patch with $setElementOrder", "PATCH", qURL, before, qd(rep("web:1.4.2", "web:1.4.3")), func(in *Input) {
+			in.Req.ContentType = "application/strategic-merge-patch+json"
+			in.Req.Body = []byte(`{"spec":{"template":{"spec":{"$setElementOrder/containers":[{"name":"web"}],"containers":[{"name":"web","image":"registry.example.com/shop/web:1.4.3"}]}}}}`)
+		}, "$setElementOrder"},
+		{"an update without a resourceVersion", "PUT", qURL, before, qd(ann("owner: alice")), func(in *Input) { in.Req.Body = []byte(`{"metadata":{"name":"web"}}`) }, "resourceVersion"},
+		{"an update with another resourceVersion", "PUT", qURL, before, qd(ann("owner: alice")), func(in *Input) { in.Req.Body = []byte(`{"metadata":{"resourceVersion":"9"}}`) }, "resourceVersion"},
+		{"an unknown patch type", "PATCH", qURL, before, qd(ann("owner: alice")), func(in *Input) { in.Req.ContentType = "application/x-weird" }, "does not read"},
+		// ConfigMaps are no shape at all now (round 1: data is code).
+		{"ConfigMap data", "PATCH", cmURL, qcm, strings.Replace(qcm, "LOG_LEVEL: info", "LOG_LEVEL: debug", 1), nil, "data.LOG_LEVEL"},
+		{"ConfigMap annotation", "PATCH", cmURL, qcm, strings.Replace(qcm, "uid: u-2,", "uid: u-2, annotations: {note: x},", 1), nil, "only on Deployments and StatefulSets"},
+		{"ConfigMap annotation k8s-sidecar reads", "PATCH", cmURL, qcm, strings.Replace(qcm, "uid: u-2,", "uid: u-2, annotations: {k8s-sidecar-target-directory: /etc},", 1), nil, ""},
+		// DaemonSets are no shape (the API server bumps an annotation).
+		{"DaemonSet image", "PATCH", "/apis/apps/v1/namespaces/shop/daemonsets/web", strings.Replace(before, "kind: Deployment", "kind: DaemonSet", 1), strings.Replace(qd(rep("web:1.4.2", "web:1.4.3")), "kind: Deployment", "kind: DaemonSet", 1), nil, ""},
+		{"DaemonSet annotation", "PATCH", "/apis/apps/v1/namespaces/shop/daemonsets/web", strings.Replace(before, "kind: Deployment", "kind: DaemonSet", 1), strings.Replace(qd(ann("owner: alice")), "kind: Deployment", "kind: DaemonSet", 1), nil, "only on Deployments and StatefulSets"},
+		{"deprecated.daemonset.template.generation on a Deployment", "PATCH", qURL, before, qd(ann("deprecated.daemonset.template.generation: \"1\"")), nil, "read by"},
+		{"StatefulSet image", "PATCH", "/apis/apps/v1/namespaces/shop/statefulsets/web", stsOf(before), stsOf(qd(rep("web:1.4.2", "web:1.4.3"))), nil, "Deployments only"},
+		// Tags that name a moving line of releases.
+		{"node:20", "PATCH", qURL, qd(rep("registry.example.com/shop/web:1.4.2", "node:18")), qd(rep("registry.example.com/shop/web:1.4.2", "node:20")), nil, "two numbers"},
+		{"alpine:3", "PATCH", qURL, qd(rep("registry.example.com/shop/web:1.4.2", "alpine:3.19")), qd(rep("registry.example.com/shop/web:1.4.2", "alpine:3")), nil, "two numbers"},
+		{"stable-2", "PATCH", qURL, before, qd(rep("web:1.4.2", "web:stable-2")), nil, "two numbers"},
+		// Scale ups: Recreate, a claim, the session's total.
+		{"scale up with Recreate", "PATCH", qURL, qd(rep("{type: RollingUpdate, rollingUpdate: {maxUnavailable: 25%, maxSurge: 25%}}", "{type: Recreate}")), qd(chain(rep("{type: RollingUpdate, rollingUpdate: {maxUnavailable: 25%, maxSurge: 25%}}", "{type: Recreate}"), rep("replicas: 3\n  selector", "replicas: 4\n  selector"))), nil, "Recreate"},
+		{"scale up of pods with a claim", "PATCH", qURL, qd(rep("      initContainers:", "      volumes: [{name: d, persistentVolumeClaim: {claimName: data}}]\n      initContainers:")), qd(chain(rep("      initContainers:", "      volumes: [{name: d, persistentVolumeClaim: {claimName: data}}]\n      initContainers:"), rep("replicas: 3\n  selector", "replicas: 4\n  selector"))), nil, "PersistentVolumeClaim"},
+		{"scale up past the session's total", "PATCH", qURL, before, qd(rep("replicas: 3\n  selector", "replicas: 5\n  selector")), func(in *Input) { in.ScaleBase = 2 }, "first saw it"},
+		{"/scale when the Deployment could not be read", "PATCH", qURL + "/scale", "apiVersion: autoscaling/v1\nkind: Scale\nmetadata: {name: web, namespace: shop, uid: u-1}\nspec: {replicas: 3}\n", "apiVersion: autoscaling/v1\nkind: Scale\nmetadata: {name: web, namespace: shop, uid: u-1}\nspec: {replicas: 4}\n", func(in *Input) { in.ScaleTarget = nil }, "could not be read"},
+		// Field owners: any change of an Apply owner asks, a loss too.
+		{"an apply owner loses a field", "PATCH", qURL, before, qd(chain(ann("owner: alice"), rep(`fieldsV1: {"f:spec": {"f:template": {"f:spec": {"f:containers": {}}}}}`, `fieldsV1: {"f:spec": {"f:template": {}}}`))), nil, "loses the field"},
+		{"an apply owner is gone", "PATCH", qURL, before, qd(chain(ann("owner: alice"), rep("operation: Apply", "operation: Update"))), nil, "loses every field"},
 	}
 	for _, c := range cases {
 		mods := []func(*Input){}
@@ -385,7 +505,7 @@ func TestQuietAsks(t *testing.T) {
 
 // A finding above info asks whatever the shape; a possible one too.
 func TestQuietFindingsAsk(t *testing.T) {
-	in, _ := qin(t, "PATCH", cmURL, qcm, strings.Replace(qcm, "info", "debug", 1))
+	in, _ := qin(t, "PATCH", qURL, qd(nil), qd(rep("annotations: {team: shop}", "annotations: {team: checkout}")))
 	wantAsk(t, "a warning", Quiet(in, []Finding{{ID: "KB153", Severity: Warn}}), "KB153")
 	wantAsk(t, "an info finding the shape does not allow", Quiet(in, []Finding{{ID: "KB108", Severity: Info}}), "KB108")
 	wantAsk(t, "possible", Quiet(in, []Finding{{ID: "KB152", Severity: Info, Possible: []string{"KB102"}}}), "could not check")
@@ -415,8 +535,12 @@ func TestSameRepoPinned(t *testing.T) {
 		ok       bool
 	}{
 		{"nginx:1.25", "nginx:1.26", true},
-		{"registry.example.com:5000/a/b:v2", "registry.example.com:5000/a/b:v3", true},
-		{"registry.example.com:5000/a/b:v2", "registry.example.com:5001/a/b:v3", false},
+		{"registry.example.com:5000/a/b:v2.0", "registry.example.com:5000/a/b:v3.1.4", true},
+		{"registry.example.com:5000/a/b:v2.0", "registry.example.com:5001/a/b:v3.0", false},
+		{"nginx:1.25", "nginx:1.26.0-alpine", true},
+		{"node:18", "node:20", false},
+		{"alpine:3.19", "alpine:3", false},
+		{"nginx:1.25", "nginx:stable-2", false},
 		{"nginx:1.25", "library/nginx:1.26", false},
 		{"nginx:1.25", "nginx:latest", false},
 		{"nginx:1.25", "nginx:1.26-latest", false},
@@ -429,5 +553,43 @@ func TestSameRepoPinned(t *testing.T) {
 		if got := sameRepoPinned(c.old, c.new) == ""; got != c.ok {
 			t.Errorf("%s → %s: quiet %v, want %v (%s)", c.old, c.new, got, c.ok, sameRepoPinned(c.old, c.new))
 		}
+	}
+}
+
+// Recognised changes that only a finding makes ask. They are evaluated
+// here, so TestMain sees them too (findingGated).
+func TestQuietFindingGated(t *testing.T) {
+	before := qd(nil)
+	priv := func(d string) string {
+		return strings.Replace(d, `          resources: {limits: {memory: 512Mi}}`, `          resources: {limits: {memory: 512Mi}}
+          securityContext: {privileged: true}`, 1)
+	}
+	allAtOnce := func(d string) string {
+		return strings.Replace(d, "maxUnavailable: 25%", "maxUnavailable: 100%", 1)
+	}
+	recreate := func(d string) string {
+		return strings.Replace(d, "{type: RollingUpdate, rollingUpdate: {maxUnavailable: 25%, maxSurge: 25%}}", "{type: Recreate}", 1)
+	}
+	bump := rep("web:1.4.2", "web:1.4.3")
+	for _, c := range []struct {
+		name, id      string
+		before, after string
+		mod           func(*Input)
+	}{
+		{"privileged pods, image bump", "KB141", priv(before), priv(qd(bump)), nil},
+		{"maxUnavailable 100%, image bump", "KB125", allAtOnce(before), allAtOnce(qd(bump)), nil},
+		{"Recreate, image bump", "KB115", recreate(before), recreate(qd(bump)), nil},
+		{"a server warning, annotation", "KB153", before, qd(rep("annotations: {team: shop}", "annotations: {team: checkout}")), func(in *Input) { in.Sim.Warnings = []string{"deprecated"} }},
+	} {
+		mods := []func(*Input){}
+		if c.mod != nil {
+			mods = append(mods, c.mod)
+		}
+		in, fs := qin(t, "PATCH", qURL, c.before, c.after, mods...)
+		must(t, fs, c.id)
+		if Quiet(in, nil).Pass() == false {
+			t.Errorf("%s: not a recognised change without the finding: %s", c.name, Quiet(in, nil).Why)
+		}
+		wantAsk(t, c.name, Quiet(in, fs), c.id)
 	}
 }

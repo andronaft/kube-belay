@@ -15,7 +15,8 @@ import (
 const AgentRules = `## Kubernetes in this project: kube-belay
 
 All Kubernetes access in this session goes through kube-belay, a local proxy. Its KUBECONFIG is already set.
-Your user (the person you are working for) approves every change in the kube-belay terminal next to you.
+Your user (the person you are working for) decides which changes go through: kube-belay asks them in its
+terminal next to you, or applies rules they chose.
 
 - Use only the KUBECONFIG you were given. Do not use, look for or read any other kubeconfig, context, token,
   certificate or key, do not call the API server's own address, and do not inspect, stop or restart kube-belay

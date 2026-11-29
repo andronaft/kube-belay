@@ -16,7 +16,7 @@ const BuiltInName = "builtin"
 
 // QuietName is the --policy value for the built-in defaults with quiet
 // mode: on a context the person names with --quiet-context, a write whose
-// dry run is one of four recognised changes passes without a prompt
+// dry run is one of three recognised changes passes without a prompt
 // (consequence.Quiet).
 const QuietName = "quiet"
 

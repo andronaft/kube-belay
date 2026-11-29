@@ -131,7 +131,7 @@ type Queue struct {
 // NewQueue returns an empty queue.
 func NewQueue() *Queue { return &Queue{signal: make(chan struct{}, 1)} }
 
-// Submit adds asks (several at once are seen together by Next and Batch).
+// Submit adds asks, oldest first.
 func (q *Queue) Submit(asks ...*Ask) {
 	q.mu.Lock()
 	q.pending = append(q.pending, asks...)

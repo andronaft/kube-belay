@@ -383,7 +383,7 @@ func (s *Server) handle(w http.ResponseWriter, p *request, repeat string) {
 	if s.secretsTable(w, p) || s.secretsNamesOnly(w, p) {
 		return
 	}
-	// Quiet mode: one of four recognised changes passes without a person.
+	// Quiet mode: one of three recognised changes passes without a person.
 	if s.quietly(w, p) {
 		return
 	}
@@ -481,8 +481,8 @@ func (s *Server) handle(w http.ResponseWriter, p *request, repeat string) {
 		if req.Class == classify.Connect && v.By == "" {
 			s.Grants.AddDeny(fp, approve.Deny{AskID: a.ID, Note: v.Note, Expires: s.now().Add(ConnectRetryWindow)})
 		}
-		if v.By == "" {
-			s.quietNo(fp)
+		if v.By == "" && req.Class == classify.Write {
+			s.quietNo(fp, objectKey(req))
 		}
 		s.deny(w, p, audit.Verdict{Action: "deny", By: verdictBy(v), Reason: v.Note, WaitMs: s.since(p)}, text)
 		return
@@ -622,8 +622,8 @@ func (s *Server) late(a *approve.Ask, v approve.Verdict) {
 	if v.Pause {
 		s.pause()
 	}
-	if v.Action != policy.Allow && v.By == "" {
-		s.quietNo(a.Fingerprint)
+	if v.Action != policy.Allow && v.By == "" && a.Req.Class == classify.Write {
+		s.quietNo(a.Fingerprint, objectKey(a.Req))
 	}
 	if v.Action == policy.Allow {
 		s.Grants.AddOneShot(approve.OneShot{AskID: a.ID, Fingerprint: a.Fingerprint, Reviewed: a.Reviewed})
@@ -873,16 +873,6 @@ func (s *Server) forward(w http.ResponseWriter, p *request, v audit.Verdict, war
 		s.through(p)
 	}
 	rec := &statusRecorder{ResponseWriter: w}
-	if v.By == "quiet" {
-		// Counted, not printed one by one (see quiet.go); in the log with
-		// its shape.
-		s.logRequest(p, &v, 0, "")
-		s.countQuiet(p, v.Reason)
-		px.ServeHTTP(rec, out)
-		s.logEvent(audit.Event{Event: "response", Req: p.id, Context: s.Up.Context, Method: req.Method, Path: req.Path, Target: req.Target(),
-			BodySHA256: req.BodySHA256, Status: rec.code()})
-		return
-	}
 	label := "pass"
 	switch v.By {
 	case "person":
@@ -978,7 +968,6 @@ func (s *Server) clock() string { return s.now().Format("15:04:05") }
 func (s *Server) printf(format string, args ...any) {
 	if s.Out != nil {
 		s.flushReads() // the reads before this line, counted
-		s.flushQuiet() // and the writes that passed quietly
 		s.Out.Printf(format, args...)
 	}
 }

@@ -210,6 +210,10 @@ func TestAgentRules(t *testing.T) {
 			t.Errorf("snippet misses %q", quoted)
 		}
 	}
+	// True with and without quiet mode, and no list of what passes.
+	if strings.Contains(out, "approves every change") || !strings.Contains(out, "decides which changes go through") || strings.Contains(out, "quiet") {
+		t.Errorf("snippet on who decides: %s", out)
+	}
 	r := classifyReq("DELETE", "/api/v1/namespaces/demo")
 	for _, text := range []string{message.Rejected("#1", r, ""), message.Held("#1", r, policy.Decision{Rule: "default:write"}), message.Denied("#1", r, policy.Decision{Rule: "x"})} {
 		found := false
@@ -357,5 +361,21 @@ func TestQuietCheck(t *testing.T) {
 		case x.policy == "quiet" && err == nil && !on && !strings.Contains(lines[0], "OFF"):
 			t.Errorf("%+v: banner %q", x, lines)
 		}
+	}
+}
+
+// --policy quiet would drop a policy file serve otherwise uses: refused.
+func TestQuietRefusesWithAPolicyFile(t *testing.T) {
+	dir := t.TempDir()
+	f := filepath.Join(dir, "belay.yaml")
+	if err := quietPolicyFile("quiet", f); err != nil {
+		t.Fatalf("no file: %v", err)
+	}
+	os.WriteFile(f, []byte("rules: []\n"), 0o600)
+	if err := quietPolicyFile("quiet", f); err == nil || !strings.Contains(err.Error(), "would ignore your policy file") {
+		t.Fatalf("file: %v", err)
+	}
+	if err := quietPolicyFile("builtin", f); err != nil {
+		t.Fatalf("builtin: %v", err)
 	}
 }

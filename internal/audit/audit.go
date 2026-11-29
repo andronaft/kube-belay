@@ -96,8 +96,11 @@ type Verdict struct {
 	Reason string `json:"reason,omitempty"`
 	WaitMs int64  `json:"waitMs,omitempty"`
 	Grant  string `json:"grant,omitempty"`
-	// Shape is the change quiet mode recognised (By "quiet").
-	Shape string `json:"shape,omitempty"`
+	// Shape is the change quiet mode recognised (By "quiet"), and Values
+	// the fields it changes, old and new uncut (a value over 4 KiB as its
+	// sha256 and length).
+	Shape  string                   `json:"shape,omitempty"`
+	Values []consequence.QuietValue `json:"values,omitempty"`
 }
 
 // Writer appends events to <dir>/<YYYY-MM-DD>-<session>.jsonl: one chain

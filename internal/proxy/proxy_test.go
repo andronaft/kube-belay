@@ -40,6 +40,9 @@ type fake struct {
 	echoed  bool
 	quiet   bool   // no Warning header on dry runs
 	warn    string // a Warning header value on every answer (a webhook's)
+	// onWrite, when set, changes a persisted (not dry-run) PATCH or PUT
+	// result before it is stored, as a webhook or a racing writer would.
+	onWrite func(map[string]any)
 }
 
 func newFake() *fake {
@@ -182,6 +185,9 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		f.writes = append(f.writes, r.Method+" "+path+" "+string(body))
+		if f.onWrite != nil {
+			f.onWrite(next)
+		}
 		f.put(path, next)
 		write(200, next)
 	case http.MethodPost:

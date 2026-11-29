@@ -240,9 +240,15 @@ func NotATable(id string, r *classify.Request) string {
 
 // QuietWarning goes with a write that passed without a person in quiet
 // mode: the person turned it on for this cluster, and kube-belay recognised
-// the write as one of its four changes.
+// the write as one of its three changes.
 func QuietWarning(id, what string) string {
 	return fmt.Sprintf("kube-belay: request %s passed without asking your user, under quiet mode, which your user turned on for this cluster: kube-belay recognised it as %s. It is logged", id, consequence.SafeText(what, 200))
+}
+
+// QuietMismatchWarning goes with a quiet write whose stored result is not
+// what its dry run showed. It is said after the fact: the write happened.
+func QuietMismatchWarning(id, what string) string {
+	return fmt.Sprintf("kube-belay: request %s passed quietly, but what the API server stored differs from its dry run (%s). It has happened; your user was told. Stop and tell your user", id, consequence.SafeText(what, 200))
 }
 
 // HelmWarning goes with a release-record request of this client's Helm covered by a

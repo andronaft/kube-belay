@@ -162,6 +162,12 @@ type Input struct {
 	// AutoscalersRead is set when the autoscalers were listed in full (a
 	// quiet scale up needs to know that none targets the workload).
 	AutoscalersRead bool
+	// ScaleBase is the replicas of the Deployment when this serve session
+	// first saw a scale of it (0 when unknown), and ScaleTarget the
+	// Deployment itself for a write to its /scale; quiet mode bounds scale
+	// ups by them.
+	ScaleBase   int64
+	ScaleTarget map[string]any
 	// Selected is the pods a NetworkPolicy being written, or a
 	// PodDisruptionBudget being deleted, selects.
 	Selected *blast.Selected

@@ -15,26 +15,37 @@ import (
 
 // Quiet mode (serve --policy quiet) lets a write through without a prompt
 // only when the dry run, compared with the stored object, is recognised as
-// exactly one of four changes, and nothing else in the object changed. A
+// exactly one of three changes, and nothing else in the object changed. A
 // write never passes because no rule fired: it passes because its whole
 // diff was recognised. Everything here says no unless it can say yes.
 
 // Quiet shapes.
 const (
-	ShapeAnnotation = "annotation"     // a plain annotation added, changed or removed
-	ShapeScaleUp    = "scale-up"       // more replicas on a Deployment no autoscaler targets
-	ShapeImageTag   = "image-tag"      // one pinned tag of the same repository to another
-	ShapeConfigData = "configmap-data" // data or binaryData of an ordinary ConfigMap
+	ShapeAnnotation = "annotation" // a plain annotation added, changed or removed
+	ShapeScaleUp    = "scale-up"   // more replicas on a Deployment no autoscaler targets
+	ShapeImageTag   = "image-tag"  // one pinned tag of the same repository to another
 )
+
+// QuietValue is one changed field of a quiet write, old and new in full.
+type QuietValue struct {
+	Path string `json:"path"`
+	Old  string `json:"old,omitempty"`
+	New  string `json:"new,omitempty"`
+	// Gone and Added say that the field was removed or is new.
+	Gone  bool `json:"gone,omitempty"`
+	Added bool `json:"added,omitempty"`
+}
 
 // QuietVerdict is what quiet mode makes of one write.
 type QuietVerdict struct {
-	// Shape is set when the write passes quietly: which of the four
-	// changes it is.
+	// Shape is set when the write passes quietly: which of the changes it
+	// is.
 	Shape string
 	// What is the change in words, for the serve line and the log
 	// ("image tag nginx:1.25 → nginx:1.26").
 	What string
+	// Values are the changed fields, uncut.
+	Values []QuietValue
 	// Why says why it is asked ("" when it passes).
 	Why string
 }
@@ -51,16 +62,18 @@ func asks(format string, args ...any) QuietVerdict {
 // LastApplied is kubectl's record of the last applied manifest.
 const LastApplied = "kubectl.kubernetes.io/last-applied-configuration"
 
-// ScaleUpMaxFactor and ScaleUpMaxStep bound a quiet scale up: at most twice
-// the replicas, and at most ten more. Limits kube-belay chose, not a proof.
+// ScaleUpMaxFactor and ScaleUpMaxStep bound quiet scale ups of one
+// Deployment in one serve session, against the replicas first seen: at
+// most twice as many, and at most ten more, in total. Limits kube-belay
+// chose, not a proof.
 const (
 	ScaleUpMaxFactor = 2
 	ScaleUpMaxStep   = 10
 )
 
 // Quiet decides whether a simulated write passes in quiet mode. in is the
-// input the rules saw (in.Autoscalers and in.AutoscalersRead for a scale
-// up), findings what they found.
+// input the rules saw (the autoscalers, the scale base and target for a
+// scale up), findings what they found.
 func Quiet(in *Input, findings []Finding) QuietVerdict {
 	r, sim := in.Req, in.Sim
 	switch {
@@ -85,6 +98,9 @@ func Quiet(in *Input, findings []Finding) QuietVerdict {
 	case sim.Before == nil || sim.After == nil || r.Creates:
 		return asks("it would create an object")
 	}
+	if why := FixedByItsBytes(r, sim.BeforeRV); why != "" {
+		return asks("%s", why)
+	}
 	if kobj.Get(sim.Before, "metadata", "deletionTimestamp") != nil {
 		return asks("the object is being deleted")
 	}
@@ -96,7 +112,7 @@ func Quiet(in *Input, findings []Finding) QuietVerdict {
 			return asks("%s fired (%s)", f.ID, f.Severity)
 		}
 	}
-	if why := ownersGrow(sim.Before, sim.After); why != "" {
+	if why := ownersChange(sim.Before, sim.After); why != "" {
 		return asks("%s", why)
 	}
 	gr := r.GroupResource()
@@ -129,7 +145,119 @@ func Quiet(in *Input, findings []Finding) QuietVerdict {
 			return asks("%s", why)
 		}
 	}
+	for _, p := range rest {
+		ov, ook := qget(sim.Before, p)
+		nv, nok := qget(sim.After, p)
+		v.Values = append(v.Values, QuietValue{Path: p.String(), Old: valueText(ov), New: valueText(nv), Gone: ook && !nok, Added: nok && !ook})
+	}
 	return v
+}
+
+func valueText(v any) string {
+	if v == nil {
+		return ""
+	}
+	if s, ok := v.(string); ok {
+		return s
+	}
+	b, _ := json.Marshal(v)
+	return string(b)
+}
+
+// QuietStoredDiffers compares what the API server stored for a quiet write
+// with the dry run's answer it was let through on, without the same fields
+// as Quiet (resourceVersion, generation, managedFields, status where the
+// write cannot change it). It returns "" when they agree, else the first
+// differing fields.
+func QuietStoredDiffers(r *classify.Request, dryRun, stored map[string]any) string {
+	if stored == nil || kobj.Kind(stored) == "Status" {
+		return "the answer is not the object"
+	}
+	gr := r.GroupResource()
+	var paths []qpath
+	qdiff(quietCopy(dryRun, gr, r.Subresource), quietCopy(stored, gr, r.Subresource), nil, &paths)
+	if len(paths) == 0 {
+		return ""
+	}
+	return "it differs in " + describePaths(paths)
+}
+
+// FixedByItsBytes says why what a write stores is not fixed by its own
+// bytes ("" when it is). The decision is made on the dry run, and the
+// same bytes are then sent; between the two, the cluster can change. A
+// JSON patch can copy or move a value from elsewhere in the object
+// ({"op":"copy","from":"/metadata/annotations/x","path":".../image"}), so
+// what it stores depends on the object at write time (round 1 of the
+// review of quiet mode: an image from another registry, logged as a tag
+// bump). A strategic merge patch's $-directives ($patch, $retainKeys,
+// $deleteFromPrimitiveList, $setElementOrder) act on what is stored. An
+// update without the resourceVersion that was dry-run replaces whatever is
+// stored then. A merge patch, a strategic merge patch without directives
+// and a server-side apply set literal values.
+func FixedByItsBytes(r *classify.Request, dryRunRV string) string {
+	ct := r.ContentType
+	if i := strings.IndexByte(ct, ';'); i >= 0 {
+		ct = ct[:i]
+	}
+	ct = strings.TrimSpace(strings.ToLower(ct))
+	switch r.Verb {
+	case "update":
+		var o map[string]any
+		if json.Unmarshal(r.Body, &o) != nil {
+			return "an update whose body kube-belay cannot read"
+		}
+		if rv := kobj.Str(o, "metadata", "resourceVersion"); rv == "" || rv != dryRunRV {
+			return "an update without the resourceVersion that was dry-run replaces whatever is stored when it arrives"
+		}
+		return ""
+	case "patch":
+		switch ct {
+		case "application/merge-patch+json":
+			return ""
+		case "application/apply-patch+yaml", "application/apply-patch+cbor":
+			return ""
+		case "application/strategic-merge-patch+json":
+			var o any
+			if json.Unmarshal(r.Body, &o) != nil {
+				return "a patch whose body kube-belay cannot read"
+			}
+			if d := directive(o); d != "" {
+				return "a strategic merge patch with the directive " + d + ", which acts on what is stored when it arrives"
+			}
+			return ""
+		case "application/json-patch+json":
+			return "a JSON patch: its operations act on what is stored when it arrives (copy, move, test, indexes), not only on what was dry-run"
+		}
+		return "a patch of type " + ct + ", which kube-belay does not read"
+	}
+	return "not a patch or an update"
+}
+
+// directive is the first $-key in a strategic merge patch ("" for none).
+func directive(v any) string {
+	switch c := v.(type) {
+	case map[string]any:
+		keys := make([]string, 0, len(c))
+		for k := range c {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			if strings.HasPrefix(k, "$") {
+				return k
+			}
+			if d := directive(c[k]); d != "" {
+				return d
+			}
+		}
+	case []any:
+		for _, e := range c {
+			if d := directive(e); d != "" {
+				return d
+			}
+		}
+	}
+	return ""
 }
 
 // shapeOf recognises the changed paths as one shape.
@@ -140,7 +268,7 @@ func shapeOf(in *Input, gr string, paths []qpath, findings []Finding) QuietVerdi
 	switch {
 	case all(paths, func(p qpath) bool { return len(p) == 3 && p[0] == "metadata" && p[1] == "annotations" }):
 		if r.Subresource != "" || !annotatedKinds[gr] {
-			return asks("annotations are quiet only on Deployments, StatefulSets, DaemonSets and ConfigMaps")
+			return asks("annotations are quiet only on Deployments and StatefulSets")
 		}
 		var keys []string
 		for _, p := range paths {
@@ -149,11 +277,6 @@ func shapeOf(in *Input, gr string, paths []qpath, findings []Finding) QuietVerdi
 			}
 			keys = append(keys, p[2])
 		}
-		if gr == "configmaps" {
-			if why := specialConfigMap(r.Namespace, kobj.Name(after)); why != "" {
-				return asks("%s", why)
-			}
-		}
 		v = QuietVerdict{Shape: ShapeAnnotation, What: "annotation " + strings.Join(keys, ", ")}
 	case len(paths) == 1 && paths[0].is("spec", "replicas"):
 		if gr != "apps/deployments" {
@@ -161,6 +284,14 @@ func shapeOf(in *Input, gr string, paths []qpath, findings []Finding) QuietVerdi
 		}
 		from, ok1 := kobj.Int(before, "spec", "replicas")
 		to, ok2 := kobj.Int(after, "spec", "replicas")
+		base := in.ScaleBase
+		if base == 0 {
+			base = from
+		}
+		d := before
+		if r.Subresource == "scale" {
+			d = in.ScaleTarget
+		}
 		switch {
 		case !ok1 || !ok2:
 			return asks("the replicas could not be read")
@@ -170,15 +301,21 @@ func shapeOf(in *Input, gr string, paths []qpath, findings []Finding) QuietVerdi
 			return asks("the HorizontalPodAutoscalers could not be read, so one may own these replicas")
 		case len(in.Autoscalers) > 0:
 			return asks("HorizontalPodAutoscaler %s targets it", in.Autoscalers[0].Name)
-		case from < 1:
-			return asks("the Deployment is scaled to 0 now; starting it again is asked")
-		case to > from*ScaleUpMaxFactor || to-from > ScaleUpMaxStep:
-			return asks("replicas %d → %d is more than quiet mode allows (at most ×%d and +%d)", from, to, ScaleUpMaxFactor, ScaleUpMaxStep)
+		case from < 1 || base < 1:
+			return asks("the Deployment was scaled to 0; starting it again is asked")
+		case to > base*ScaleUpMaxFactor || to-base > ScaleUpMaxStep:
+			return asks("replicas %d → %d: it had %d when this session first saw it, and quiet mode allows at most ×%d and +%d in all", from, to, base, ScaleUpMaxFactor, ScaleUpMaxStep)
+		case d == nil:
+			return asks("the Deployment could not be read")
+		case kobj.Str(d, "spec", "strategy", "type") == "Recreate":
+			return asks("the Deployment has strategy Recreate")
+		case mountsClaim(d):
+			return asks("the Deployment's pods mount a PersistentVolumeClaim: a second pod may write the same volume")
 		}
 		v = QuietVerdict{Shape: ShapeScaleUp, What: fmt.Sprintf("replicas %d → %d", from, to)}
 	case all(paths, imagePath):
-		if r.Subresource != "" || !templateKinds[gr] {
-			return asks("a quiet image change is for Deployments, StatefulSets and DaemonSets only")
+		if r.Subresource != "" || gr != "apps/deployments" {
+			return asks("a quiet image change is for Deployments only")
 		}
 		var parts []string
 		for _, p := range paths {
@@ -193,18 +330,6 @@ func shapeOf(in *Input, gr string, paths []qpath, findings []Finding) QuietVerdi
 		}
 		allowed["KB116"] = true
 		v = QuietVerdict{Shape: ShapeImageTag, What: "image tag " + strings.Join(parts, ", ")}
-	case all(paths, func(p qpath) bool { return len(p) == 2 && (p[0] == "data" || p[0] == "binaryData") }):
-		if gr != "configmaps" || r.Subresource != "" {
-			return asks("only a ConfigMap's data is quiet")
-		}
-		if why := specialConfigMap(r.Namespace, kobj.Name(after)); why != "" {
-			return asks("%s", why)
-		}
-		var keys []string
-		for _, p := range paths {
-			keys = append(keys, p[0]+"."+p[1])
-		}
-		v = QuietVerdict{Shape: ShapeConfigData, What: "ConfigMap " + strings.Join(keys, ", ")}
 	default:
 		return asks("it changes %s, which is not one quiet change", describePaths(paths))
 	}
@@ -216,15 +341,30 @@ func shapeOf(in *Input, gr string, paths []qpath, findings []Finding) QuietVerdi
 	return v
 }
 
+// mountsClaim reports whether a Deployment's pod template mounts a
+// PersistentVolumeClaim (or an ephemeral volume that makes one).
+func mountsClaim(d map[string]any) bool {
+	for _, vol := range kobj.Slice(d, "spec", "template", "spec", "volumes") {
+		if kobj.Get(vol, "persistentVolumeClaim") != nil || kobj.Get(vol, "ephemeral") != nil {
+			return true
+		}
+	}
+	return false
+}
+
 // annotatedKinds may change annotations quietly: kinds whose own
 // controllers act on no annotation outside the service prefixes. Services
 // (load balancer controllers, external-dns), Ingresses, Pods (meshes,
-// backup hooks), Namespaces, Secrets, ServiceAccounts (cloud identities)
-// and custom resources (their operators) are asked.
-var annotatedKinds = map[string]bool{"apps/deployments": true, "apps/statefulsets": true, "apps/daemonsets": true, "configmaps": true}
+// backup hooks), DaemonSets (the API server reads the unprefixed
+// deprecated.daemonset.template.generation), ConfigMaps (kiwigrid's
+// k8s-sidecar reads k8s-sidecar-target-directory), Namespaces, Secrets,
+// ServiceAccounts (cloud identities) and custom resources (their
+// operators) are asked.
+var annotatedKinds = map[string]bool{"apps/deployments": true, "apps/statefulsets": true}
 
-// templateKinds may change an image tag quietly.
-var templateKinds = map[string]bool{"apps/deployments": true, "apps/statefulsets": true, "apps/daemonsets": true}
+// statusKinds have a status subresource, so a write to the object cannot
+// change their status.
+var statusKinds = map[string]bool{"apps/deployments": true, "apps/statefulsets": true}
 
 func imagePath(p qpath) bool {
 	return len(p) == 6 && p[0] == "spec" && p[1] == "template" && p[2] == "spec" &&
@@ -243,9 +383,9 @@ func isIndex(s string) bool {
 //
 //   - metadata.resourceVersion: a new one on every write;
 //   - metadata.generation: the server counts spec changes in it;
-//   - metadata.managedFields: compared on its own (ownersGrow);
-//   - status, only where the write cannot change it (Deployments,
-//     StatefulSets and DaemonSets have a status subresource, and a /scale
+//   - metadata.managedFields: compared on its own (ownersChange);
+//   - status, only where the write cannot change it (Deployments and
+//     StatefulSets have a status subresource, and a /scale
 //     answer carries the workload's status): a controller may write it
 //     between kube-belay's read and its dry run.
 //
@@ -260,7 +400,7 @@ func quietCopy(obj map[string]any, gr, sub string) map[string]any {
 		delete(md, "generation")
 		delete(md, "managedFields")
 	}
-	if sub == "scale" || templateKinds[gr] {
+	if sub == "scale" || statusKinds[gr] {
 		delete(c, "status")
 	}
 	return c
@@ -376,38 +516,60 @@ func qget(v any, p qpath) (any, bool) {
 
 // ---- field owners ---------------------------------------------------------
 
-// ownersGrow says why a change of metadata.managedFields is not quiet: a
-// server-side apply manager (operation Apply) that gains a field, or a new
-// one. Such a manager removes the fields it owns when a later apply of its
-// leaves them out, so a write that hands it fields can make the next apply
-// delete them. Update managers only record who wrote a field last; they
-// may change, and an Apply manager may lose fields (it then removes less).
-func ownersGrow(before, after map[string]any) string {
-	type entry struct{ fields map[string]bool }
+// ownersChange says why a change of metadata.managedFields is not quiet:
+// a server-side apply owner (operation Apply) that is new, gone, or whose
+// set of fields changes in any way. Such an owner removes the fields it
+// owns when a later apply of its leaves them out; a write that hands it
+// fields can make that apply delete them, and a write that takes fields
+// from it (two quiet patches, a value changed and changed back, moved a
+// field from the person's apply owner to kubectl-patch: round 1 of the
+// review) makes the person's later apply that drops the field keep it.
+// Owners of kind Update only record who wrote a field last and may change.
+func ownersChange(before, after map[string]any) string {
 	key := func(e any) string {
-		return kobj.Str(e, "manager") + "\x00" + kobj.Str(e, "operation") + "\x00" + kobj.Str(e, "subresource") + "\x00" + kobj.Str(e, "apiVersion")
+		return kobj.Str(e, "manager") + "\x00" + kobj.Str(e, "subresource") + "\x00" + kobj.Str(e, "apiVersion")
 	}
-	old := map[string]map[string]bool{}
-	for _, e := range kobj.Slice(before, "metadata", "managedFields") {
-		if kobj.Str(e, "operation") == "Apply" {
-			old[key(e)] = fieldSet(kobj.Get(e, "fieldsV1"))
-		}
-	}
-	for _, e := range kobj.Slice(after, "metadata", "managedFields") {
-		if kobj.Str(e, "operation") != "Apply" {
-			continue
-		}
-		if t := kobj.Str(e, "fieldsType"); t != "" && t != "FieldsV1" {
-			return "a field owner has fields kube-belay cannot read (" + t + ")"
-		}
-		was, ok := old[key(e)]
-		if !ok {
-			return fmt.Sprintf("server-side apply makes %s an owner of fields; a later apply of its can remove them", kobj.Str(e, "manager"))
-		}
-		for f := range fieldSet(kobj.Get(e, "fieldsV1")) {
-			if !was[f] {
-				return fmt.Sprintf("server-side apply gives %s more fields to own (%s); a later apply of its can remove them", kobj.Str(e, "manager"), strings.TrimPrefix(f, "."))
+	collect := func(o map[string]any) (map[string]map[string]bool, string) {
+		out := map[string]map[string]bool{}
+		for _, e := range kobj.Slice(o, "metadata", "managedFields") {
+			if kobj.Str(e, "operation") != "Apply" {
+				continue
 			}
+			if t := kobj.Str(e, "fieldsType"); t != "" && t != "FieldsV1" {
+				return nil, "a field owner has fields kube-belay cannot read (" + t + ")"
+			}
+			out[key(e)] = fieldSet(kobj.Get(e, "fieldsV1"))
+		}
+		return out, ""
+	}
+	old, why := collect(before)
+	if why != "" {
+		return why
+	}
+	cur, why := collect(after)
+	if why != "" {
+		return why
+	}
+	name := func(k string) string { return strings.SplitN(k, "\x00", 2)[0] }
+	for k, fs := range cur {
+		was, ok := old[k]
+		if !ok {
+			return fmt.Sprintf("server-side apply makes %s an owner of fields; a later apply of its can remove them", name(k))
+		}
+		for f := range fs {
+			if !was[f] {
+				return fmt.Sprintf("server-side apply gives %s more fields to own (%s); a later apply of its can remove them", name(k), strings.TrimPrefix(f, "."))
+			}
+		}
+		for f := range was {
+			if !fs[f] {
+				return fmt.Sprintf("the server-side apply owner %s loses the field %s; a later apply of its that leaves it out would no longer remove it", name(k), strings.TrimPrefix(f, "."))
+			}
+		}
+	}
+	for k := range old {
+		if _, ok := cur[k]; !ok {
+			return fmt.Sprintf("the server-side apply owner %s loses every field it owned", name(k))
 		}
 	}
 	return ""
@@ -505,6 +667,11 @@ var annotationKey = regexp.MustCompile(`^([a-z0-9]([-a-z0-9.]*[a-z0-9])?/)?[A-Za
 // new ReplicaSet and shown by `kubectl rollout history`, nothing more.
 var inertAnnotations = map[string]bool{"kubernetes.io/change-cause": true}
 
+// actedOnKeys are unprefixed keys that something acts on:
+// deprecated.daemonset.template.generation is read by the API server and
+// the DaemonSet controller (DaemonSets are asked anyway).
+var actedOnKeys = map[string]bool{"deprecated.daemonset.template.generation": true, "k8s-sidecar-target-directory": true}
+
 // ServiceAnnotation says why an annotation key is not quiet ("" when it
 // is outside every service prefix kube-belay knows).
 func ServiceAnnotation(key string) string {
@@ -513,6 +680,9 @@ func ServiceAnnotation(key string) string {
 	}
 	if !annotationKey.MatchString(key) {
 		return "is not a plain annotation key"
+	}
+	if actedOnKeys[key] {
+		return "is read by the cluster or a common tool"
 	}
 	prefix, _, found := strings.Cut(key, "/")
 	if !found {
@@ -536,6 +706,11 @@ func ServiceAnnotation(key string) string {
 
 var pinnedTag = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$`)
 
+// versionTag is a tag with at least two numeric components: 1.25,
+// v2.3.1, 1.25.4-alpine. node:20, alpine:3 and stable-2 name a line of
+// releases that moves; they are asked.
+var versionTag = regexp.MustCompile(`^v?[0-9]+\.[0-9]+(\.[0-9]+)*([-+_][A-Za-z0-9._-]+)?$`)
+
 // splitImage splits [registry/]repository[:tag][@digest].
 func splitImage(image string) (repo, tag, digest string) {
 	if i := strings.Index(image, "@"); i >= 0 {
@@ -550,8 +725,8 @@ func splitImage(image string) (repo, tag, digest string) {
 
 // sameRepoPinned says why old → new is not a quiet tag change ("" when
 // it is): both must be the same repository, written the same way, each
-// with a tag that is pinned (not latest or a word like stable, with a
-// digit in it), and no digest. A digest is pinned too, but with one the
+// with a tag that is pinned (a version of at least two numbers, without
+// latest), and no digest. A digest is pinned too, but with one the
 // tag a person reads is not what runs, and a digest says nothing to a
 // reader; it is asked.
 func sameRepoPinned(old, cur string) string {
@@ -568,8 +743,8 @@ func sameRepoPinned(old, cur string) string {
 		return "not a plain tag"
 	case strings.Contains(strings.ToLower(to), "latest") || strings.Contains(strings.ToLower(tn), "latest"):
 		return "a tag that moves"
-	case !strings.ContainsAny(to, "0123456789") || !strings.ContainsAny(tn, "0123456789"):
-		return "a tag without a version number"
+	case !versionTag.MatchString(to) || !versionTag.MatchString(tn):
+		return "a tag without a version of at least two numbers (like 1.25)"
 	case to == tn:
 		return "the tag does not change"
 	}
@@ -596,31 +771,4 @@ func SystemNamespace(ns string) bool {
 		}
 	}
 	return false
-}
-
-// specialConfigMapNames are ConfigMaps the cluster or a tool reads, in any
-// namespace (KB121's list and more): changing their data changes who may
-// do what, or how the cluster routes, resolves or trusts.
-var specialConfigMapNames = map[string]bool{
-	"aws-auth": true, "coredns": true, "coredns-custom": true, "kube-proxy": true, "kubeadm-config": true, "kubelet-config": true,
-	"extension-apiserver-authentication": true, "cluster-info": true, "kube-root-ca.crt": true, "amazon-vpc-cni": true,
-	"argocd-cm": true, "argocd-rbac-cm": true, "argocd-cmd-params-cm": true, "istio": true, "istio-sidecar-injector": true,
-	"ingress-nginx-controller": true, "nginx-configuration": true, "kyverno": true, "config-features": true, "cluster-autoscaler-status": true,
-}
-
-var specialConfigMapWords = []string{"auth", "rbac", "kube", "coredns", "istio", "argocd", "ingress", "ca.crt", "ca-bundle", "trust", "cert",
-	"policy", "webhook", "admission", "cluster-", "aws-", "amazon-", "azure-", "gke-", "mesh", "iam"}
-
-// specialConfigMap says why a ConfigMap is not quiet ("").
-func specialConfigMap(ns, name string) string {
-	l := strings.ToLower(name)
-	if specialConfigMapNames[l] {
-		return "ConfigMap " + name + " is one the cluster or a tool reads"
-	}
-	for _, w := range specialConfigMapWords {
-		if strings.Contains(l, w) {
-			return "ConfigMap " + name + " is named like one the cluster or a tool reads (it contains " + w + ")"
-		}
-	}
-	return ""
 }
