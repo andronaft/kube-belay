@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -22,29 +23,43 @@ import (
 // personHome makes a home folder with ~/.kube/config (the admin
 // credentials) and, when allow is set, Claude Code user settings that let
 // the agent write ~/.kube.
-func personHome(t *testing.T, e *Env, allow bool) string {
+func personHome(t *testing.T, e *Env, settings string) string {
 	t.Helper()
 	home, _ := filepath.EvalSymlinks(t.TempDir())
 	b, _ := os.ReadFile(e.adminKubeconfig(t))
 	writeTree(t, home, map[string]string{".kube/config": string(b)})
-	if allow {
-		writeTree(t, home, map[string]string{".claude/settings.json": `{"sandbox":{"enabled":true,"filesystem":{"allowWrite":["~/.kube"]}}}`})
+	if settings != "" {
+		writeTree(t, home, map[string]string{".claude/settings.json": settings})
 	}
 	return home
+}
+
+// kubeWritable are two ways Claude Code's settings let the agent write
+// ~/.kube: the sandbox page's allowWrite example, and an Edit allow rule,
+// which grants sandbox writes "the same way" (review round 7, A1).
+var kubeWritable = map[string]string{
+	"allowWrite": `{"sandbox":{"enabled":true,"filesystem":{"allowWrite":["~/.kube"]}}}`,
+	"Edit rule":  `{"permissions":{"allow":["Edit(~/.kube/**)"]},"sandbox":{"enabled":true}}`,
 }
 
 // R6-1: with ~/.kube writable, a cache in which "cm" means namespaces: the
 // real kubectl would delete the Namespace; the hook does not preview. With
 // the cache not writable by the agent, the hook previews the ConfigMap.
 func TestW3Review6PoisonedCache(t *testing.T) {
+	for name, settings := range kubeWritable {
+		t.Run(name, func(t *testing.T) { poisonedCache(t, settings) })
+	}
+}
+
+func poisonedCache(t *testing.T, settings string) {
 	e := need(t)
-	victim := e.namespace(t, "w3-r6-victim")
+	victim := e.namespace(t, runName("w3-r6-victim"))
 	ctx := context.Background()
 	if _, err := e.adminCS.CoreV1().ConfigMaps("default").Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: victim}}, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = e.adminCS.CoreV1().ConfigMaps("default").Delete(ctx, victim, metav1.DeleteOptions{}) })
-	home := personHome(t, e, true)
+	home := personHome(t, e, settings)
 	proj, _ := filepath.EvalSymlinks(t.TempDir())
 	real := func(args ...string) string {
 		c := exec.Command(e.kubectl, args...)
@@ -95,7 +110,7 @@ func TestW3Review6PoisonedCache(t *testing.T) {
 	}
 	// Not writable by the agent (no allowWrite): the preview shows what the
 	// command's words mean with a fresh cache, a ConfigMap delete.
-	home2 := personHome(t, e, false)
+	home2 := personHome(t, e, "")
 	t.Setenv("HOME", home2)
 	out, reqs = hookKC(t, filepath.Join(home2, ".kube", "config"), assetDir+sep+"/usr/bin:/bin", proj, "kubectl delete cm "+victim)
 	del := ""
@@ -115,9 +130,15 @@ func TestW3Review6PoisonedCache(t *testing.T) {
 // R6-2: the agent writes ~/.kube/helper and names it in ~/.kube/config:
 // it does not run.
 func TestW3Review6PluginInKubeDir(t *testing.T) {
+	for name, settings := range kubeWritable {
+		t.Run(name, func(t *testing.T) { pluginInKubeDir(t, settings) })
+	}
+}
+
+func pluginInKubeDir(t *testing.T, settings string) {
 	e := need(t)
-	ns := e.namespace(t, "w3-r6-plugin")
-	home := personHome(t, e, true)
+	ns := e.namespace(t, runName("w3-r6-plugin"))
+	home := personHome(t, e, settings)
 	proj, _ := filepath.EvalSymlinks(t.TempDir())
 	marker := filepath.Join(t.TempDir(), "AGENT_PROGRAM_RAN")
 	kdir := filepath.Join(home, ".kube")
@@ -144,7 +165,10 @@ func TestW3Review6PluginInKubeDir(t *testing.T) {
 // preview's own folders: no file with the token.
 func TestW3Review6TokenNeverInAFile(t *testing.T) {
 	e := need(t)
-	ns := e.namespace(t, "w3-r6-race")
+	// A TMPDIR of this test's own: only its previews are looked at, and a
+	// second run (-count) starts clean.
+	t.Setenv("TMPDIR", t.TempDir())
+	ns := e.namespace(t, runName("w3-r6-race"))
 	proj, _ := filepath.EvalSymlinks(t.TempDir())
 	writeTree(t, proj, map[string]string{"cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: c, namespace: " + ns + "}\n"})
 	allowed := map[string]bool{"kubeconfig": true, "no-plugins": true, "kube-cache": true, "helm-cache": true, "helm-config": true, "helm-data": true}
@@ -197,3 +221,8 @@ func TestW3Review6TokenNeverInAFile(t *testing.T) {
 		t.Errorf("only %d of 50 previews ran", ran)
 	}
 }
+
+var runSeq atomic.Int32
+
+// runName is a namespace name that is new on every run of a test (-count).
+func runName(prefix string) string { return fmt.Sprintf("%s-%d", prefix, runSeq.Add(1)) }

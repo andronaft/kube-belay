@@ -34,8 +34,14 @@ func readSettingsDirs(cwd string) ([]string, error) {
 	if d := os.Getenv("CLAUDE_CONFIG_DIR"); d != "" {
 		userDir = d
 	}
-	type source struct{ file, base string }
-	sources := []source{{filepath.Join(userDir, "settings.json"), userDir}}
+	// base is where a relative sandbox path and a "/path" permission rule
+	// anchor for this file.
+	type source struct{ file, base, ruleRoot string }
+	primary := os.Getenv("CLAUDE_PROJECT_DIR")
+	if primary == "" {
+		primary = cwd
+	}
+	sources := []source{{filepath.Join(userDir, "settings.json"), userDir, userDir}}
 	// The project's files: in CLAUDE_PROJECT_DIR, in the command's folder,
 	// and at the git root above either (Claude Code keeps the local file
 	// there).
@@ -45,10 +51,10 @@ func readSettingsDirs(cwd string) ([]string, error) {
 			continue
 		}
 		seen[d] = true
-		sources = append(sources, source{filepath.Join(d, ".claude", "settings.json"), d}, source{filepath.Join(d, ".claude", "settings.local.json"), d})
+		sources = append(sources, source{filepath.Join(d, ".claude", "settings.json"), d, primary}, source{filepath.Join(d, ".claude", "settings.local.json"), d, primary})
 	}
 	for _, m := range managedSettingsFiles {
-		sources = append(sources, source{m, "/"})
+		sources = append(sources, source{m, "/", ""})
 	}
 	var dirs []string
 	for _, src := range sources {
@@ -67,6 +73,7 @@ func readSettingsDirs(cwd string) ([]string, error) {
 			} `json:"sandbox"`
 			Permissions struct {
 				AdditionalDirectories []string `json:"additionalDirectories"`
+				Allow                 []string `json:"allow"`
 			} `json:"permissions"`
 		}
 		if err := json.Unmarshal(b, &s); err != nil {
@@ -74,6 +81,20 @@ func readSettingsDirs(cwd string) ([]string, error) {
 		}
 		for _, p := range s.Sandbox.Filesystem.AllowWrite {
 			dirs = append(dirs, sandboxPath(p, src.base, home))
+		}
+		// Edit allow rules "Grant write access to specific paths, the same
+		// way sandbox.filesystem.allowWrite does" (sandboxing page, review
+		// round 7, A1).
+		for _, r := range s.Permissions.Allow {
+			roots := []string{src.ruleRoot}
+			if src.ruleRoot == "" { // managed: the docs do not say; both
+				roots = []string{primary, "/"}
+			}
+			for _, root := range roots {
+				if d, ok := editRuleDir(r, root, cwd, home); ok {
+					dirs = append(dirs, d)
+				}
+			}
 		}
 		for _, p := range s.Permissions.AdditionalDirectories {
 			// Relative entries: against the settings file's base and the
@@ -130,4 +151,46 @@ func gitRoot(d string) string {
 		d = parent
 	}
 	return ""
+}
+
+// editRuleDir is the folder an Edit allow rule lets the agent write, by the
+// permissions page's pattern table (checked 2026-11-29): "//path" absolute,
+// "~/path" from the home folder, "/path" relative to the settings source
+// (root: the primary working folder for project and local settings,
+// ~/.claude for user settings), "path" or "./path" relative to the current
+// folder; a wildcard makes it the folder before it. A bare "Edit",
+// "Edit(*)" and "Edit(**)" are taken as everything. Write, MultiEdit and
+// NotebookEdit rules with a path "don't match" anything by that page, but
+// are read the same way, to be safe.
+func editRuleDir(rule, root, cwd, home string) (string, bool) {
+	name, arg, hasArg := strings.Cut(strings.TrimSpace(rule), "(")
+	switch name {
+	case "Edit", "Write", "MultiEdit", "NotebookEdit":
+	default:
+		return "", false
+	}
+	if !hasArg {
+		return "/", true
+	}
+	arg = strings.TrimSpace(strings.TrimSuffix(arg, ")"))
+	switch {
+	case arg == "" || arg == "*" || arg == "**" || arg == "/**" || arg == "//**":
+		return "/", true
+	case strings.HasPrefix(arg, "//"):
+		arg = arg[1:]
+	case arg == "~" || strings.HasPrefix(arg, "~/"):
+		arg = filepath.Join(home, strings.TrimPrefix(strings.TrimPrefix(arg, "~"), "/"))
+	case strings.HasPrefix(arg, "/"):
+		arg = filepath.Join(root, arg)
+	default:
+		arg = filepath.Join(cwd, arg)
+	}
+	arg = strings.TrimSuffix(strings.TrimSuffix(arg, "/**"), "/")
+	if i := strings.IndexAny(arg, "*?["); i >= 0 {
+		arg = filepath.Dir(arg[:i] + "x")
+	}
+	if arg == "" {
+		arg = "/"
+	}
+	return filepath.Clean(arg), true
 }

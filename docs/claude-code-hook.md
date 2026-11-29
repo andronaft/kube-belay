@@ -4,15 +4,26 @@
 kube-belay hook claude-code --print-settings     # prints the settings block; writes nothing
 ```
 
-`kube-belay hook claude-code` is a PreToolUse hook for Claude Code's Bash tool. It has been through six review
+> **Not shipped.** This hook is not in any release. It was attacked in seven review rounds and each round proved a
+> hole; the seventh (an `Edit(~/.kube/**)` allow rule grants the same write access as `allowWrite`, and both
+> round-6 holes came back) decided it. The code and tests stay on this branch (`feat/w3-hook`), with round 7's fix,
+> for a later release. To ship it, all of this would have to be true: the agent cannot write anything the hook or the
+> preview reads or runs (Claude Code's settings and environment, `~/.kube`, the credential plugin and its folder,
+> kubectl, helm, kube-belay), and the hook can tell that from Claude Code itself rather than by re-reading its
+> settings; the sandbox is on (without it any approved Bash command can write `~/.kube`); and the previewed run and
+> the real run share every input (binary, cache, kubeconfig, environment, files) or the hook refuses. Round 7's
+> confirming review found the round-6 fixes held everywhere else (the token pipe, fresh discovery with colliding
+> short names, 40 previewed-versus-real rows).
+
+`kube-belay hook claude-code` is a PreToolUse hook for Claude Code's Bash tool. It has been through seven review
 rounds: the first found seven holes ([below](#review-round-1-what-it-found-and-what-changed)), the second three more,
 fixed by narrowing what the hook previews ([below](#review-round-2-narrower-not-patched)), the third six more about
 files, the client binary and quoting ([below](#review-round-3-files-the-binary-quoting)), the fourth eight more about
 your credential plugin, how files are read and how paths are compared
 ([below](#review-round-4-your-credentials-per-file-streams-identity)), the fifth five more about the copy, the
 session token, the environment and the plugin's lifetime ([below](#review-round-5-the-copy-the-token-the-environment)),
-the sixth three more about what the agent can write and the token ([below](#review-round-6-what-the-agent-can-write));
-all are fixed. **It assumes that the agent cannot write Claude Code's own environment and settings**
+the sixth three more about what the agent can write and the token ([below](#review-round-6-what-the-agent-can-write)),
+the seventh one more: Edit allow rules ([below](#review-round-7-edit-rules)); all are fixed on this branch. **It assumes that the agent cannot write Claude Code's own environment and settings**
 ([below](#what-the-hook-assumes)). **Everything the hook runs
 before your yes is listed in [one place](#what-runs-before-your-yes).** It is meant
 as an **opt-in** addition. **What it previews: kubectl writes, and of Helm only `helm uninstall` and `helm
@@ -678,7 +689,22 @@ approve`, `patch -p {}`, `helm uninstall`, `helm rollback`, `delete namespace`. 
   dry run, since nothing was deleted).
 - `kubectl apply --server-side -f`: the preview shows the apply patches; the real command sends more patches after
   them (field ownership), which the preview does not show.
-- `helm uninstall --keep-history`: the release record update that keeps the history is not shown.
+- `helm uninstall --keep-history`: the preview shows one more write than the real command, a `PUT` of the release
+  record (round 7 corrected this row: round 6 had it the other way round).
 
 `kubectl patch -p '{…}'` with a real patch is never previewed: its braces and quotes are refused before anything is
 looked at ("did not look").
+
+## Review round 7: Edit rules
+
+The confirming review (29.11.2026) proved one more hole, and the hook was left out of the release.
+
+| # | What the reviewer showed | Fixed by (on this branch) |
+|---|---|---|
+| A1 | Claude Code also grants sandbox write access through `Edit(...)` allow rules: "`Edit` allow rules: Grant write access to specific paths, the same way `sandbox.filesystem.allowWrite` does" (sandboxing page). The hook did not read `permissions.allow`: with `Edit(~/.kube/**)` both round-6 holes came back unchanged (the poisoned cache: the prompt showed a ConfigMap delete, the shell deletes a Namespace; the agent's `~/.kube/helper` ran before consent) | `permissions.allow` entries `Edit(path)` count as agent folders, resolved by the permissions page's pattern table (checked 2026-11-29): "`//path`: Absolute path from filesystem root", "`~/path`: Path from home directory", "`/path`: Path relative to the settings source" (the primary working folder for project and local settings, `~/.claude` for user settings; for the managed file, which that table does not list, both the primary working folder and `/`), "`path` or `./path`: Path relative to current directory"; a wildcard widens it to the folder before it; a bare `Edit`, `Edit(*)` and `Edit(**)` mean everything. The page says `Write`, `NotebookEdit` and legacy `MultiEdit` path rules "don't match" (use `Edit`); they are read the same way anyway (`TestEditRuleDir`, `TestHookEditRuleIsAnAgentFolder`; envtest `TestW3Review6PoisonedCache` and `TestW3Review6PluginInKubeDir` with both an `allowWrite` and an `Edit` rule) |
+| B1 | `--user` on `create rolebinding`, `create clusterrolebinding` and `set subject` is the binding's subject (a flag of the command that hides kubectl's global `--user`), and was refused | allowed there (`TestPreviewCommandAllowed`) |
+| B2 | the `helm uninstall --keep-history` row was wrong | corrected above |
+
+Also: managed settings that an embedding host hands to Claude Code (the SDK's `managedSettings`, Claude Desktop) are
+not seen by the hook; and without the sandbox, any Bash command you approve can write `~/.kube`, so the hook's
+assumption ([above](#what-the-hook-assumes)) needs the sandbox.

@@ -1752,3 +1752,50 @@ func TestHookTokenHelperNeedsThePipe(t *testing.T) {
 		t.Errorf("pipe: %d %q", code, out.String())
 	}
 }
+
+// Review round 7, A1: Edit allow rules grant sandbox writes too.
+func TestEditRuleDir(t *testing.T) {
+	for _, c := range []struct{ rule, root, want string }{
+		{"Edit(~/.kube/**)", "/p", "/h/.kube"},
+		{"Edit(//etc/x/**)", "/p", "/etc/x"},
+		{"Edit(/src/**/*.ts)", "/p", "/p/src"},
+		{"Edit(/notes)", "/h/.claude", "/h/.claude/notes"},
+		{"Edit(docs/**)", "/p", "/c/docs"},
+		{"Edit(./out)", "/p", "/c/out"},
+		{"Edit(*.env)", "/p", "/c"},
+		{"Edit", "/p", "/"},
+		{"Edit(*)", "/p", "/"},
+		{"Edit(**)", "/p", "/"},
+		{"Write(~/.aws/**)", "/p", "/h/.aws"},
+		{"MultiEdit(//tmp/z)", "/p", "/tmp/z"},
+	} {
+		if got, ok := editRuleDir(c.rule, c.root, "/c", "/h"); !ok || got != c.want {
+			t.Errorf("%s: %q %v, want %s", c.rule, got, ok, c.want)
+		}
+	}
+	for _, r := range []string{"Bash(ls)", "Read(~/.kube/**)", "WebFetch"} {
+		if _, ok := editRuleDir(r, "/p", "/c", "/h"); ok {
+			t.Errorf("%s taken for a write rule", r)
+		}
+	}
+}
+
+func TestHookEditRuleIsAnAgentFolder(t *testing.T) {
+	fakeClients(t)
+	cwd := testCwd(t)
+	home, _ := filepath.EvalSymlinks(t.TempDir())
+	t.Setenv("HOME", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	old := managedSettingsFiles
+	managedSettingsFiles = nil
+	defer func() { managedSettingsFiles = old }()
+	if err := os.MkdirAll(filepath.Join(home, ".kube", "cache"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, settings := range []string{`{"permissions":{"allow":["Edit(~/.kube/**)"]}}`, `{"permissions":{"allow":["Edit"]}}`} {
+		writeSettings(t, filepath.Join(home, ".claude", "settings.json"), settings)
+		if d := decideCmd(t, cwd, "kubectl delete ns x"); d.ran || !strings.Contains(d.reason, "did not preview") {
+			t.Errorf("%s: %s", settings, d.reason)
+		}
+	}
+}

@@ -250,6 +250,17 @@ func parseClient(argv []string, allowContext bool) (*clientCommand, error) {
 	if !ok {
 		return nil, fmt.Errorf("preview does not run %s %s", client, path)
 	}
+	// On these commands --user is the binding's subject, a flag of the
+	// command itself that hides kubectl's global --user (review round 7, B1).
+	if client == "kubectl" && subjectUserPaths[path] {
+		f2 := map[string]string{}
+		for k, v := range forbidden {
+			if k != "user" {
+				f2[k] = v
+			}
+		}
+		forbidden = f2
+	}
 	cmd := &clientCommand{client: client, path: path, args: append([]string{}, words...), flags: prefix}
 	rest := words[i:]
 	base := i // rest[j] is args[base+j]
@@ -443,6 +454,9 @@ func PreviewCheckPath(argv []string, allowContext bool) (string, error) {
 	}
 	return c.path, nil
 }
+
+// subjectUserPaths are the command paths whose own --user names a subject.
+var subjectUserPaths = set("create rolebinding", "create clusterrolebinding", "set subject")
 
 // dashDashPaths are the command paths where "--" may end the flags.
 var dashDashPaths = set("kubectl run", "kubectl create deployment", "kubectl create job", "kubectl create cronjob")
