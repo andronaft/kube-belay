@@ -32,6 +32,16 @@ Wave 2: prompts that say something new, and one command to see what kube-belay s
 - With the new rules, some writes that had no finding now have one at high, so `[r]` and the Helm grant do not cover
   them, and a policy rule with `severityAtLeast: high` now matches them.
 
+### Wave 3: Homebrew, krew and a sandbox recipe
+
+- The release can publish a Homebrew cask to `andronaft/homebrew-tap` (`homebrew_casks` in `.goreleaser.yaml`). The
+  upload is skipped while the secret `HOMEBREW_TAP_TOKEN` is missing, so releases work as before; the tap and the
+  token do not exist yet. [docs/packages.md](docs/packages.md).
+- The draft krew manifest `deploy/krew/belay.yaml` points at v0.2.0 with its sha256 sums. Still not submitted.
+- [docs/sandbox.md](docs/sandbox.md): settings for Claude Code's sandbox on macOS so the agent's commands cannot read
+  kubeconfigs or cloud credentials and reach the cluster only through kube-belay, with what it does not close (Linux,
+  local clusters, hooks and MCP servers) and a check list. Nobody has run it yet.
+
 ## v0.2.0 (2026-11-28)
 
 Wave 1: fixes for noise a simulated working hour found, a release pipeline in CI, said-vs-did scenarios on kind, and a

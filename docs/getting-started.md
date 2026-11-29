@@ -3,6 +3,18 @@
 The README has the short version. This page has the whole of `make try`, `serve` on your own cluster, and observe
 mode.
 
+## Installing
+
+- **The release archive** (macOS and Linux, amd64 and arm64): the README's
+  [commands](../README.md#try-it-in-two-minutes); how to check it against the signed checksums: [verify.md](verify.md).
+- **From source:** `go install github.com/andronaft/kube-belay/cmd/kube-belay@latest` (Go 1.26 or newer), or
+  `make build` in a checkout.
+- **Homebrew: not yet.** The release can publish a cask to the tap `andronaft/homebrew-tap` once that repository and
+  its token exist; until then there is nothing to `brew install`. Once a release has published it, the command will be
+  `brew install --cask andronaft/tap/kube-belay`. [packages.md](packages.md) has the steps and what has been checked.
+- **krew: not yet.** A draft manifest for `kubectl belay` is in `deploy/krew/`; it has not been submitted to
+  krew-index ([packages.md](packages.md#krew)).
+
 ## `make try`
 
 ```bash

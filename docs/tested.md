@@ -262,6 +262,18 @@ fetches remote manifests and charts by itself, and a remote that does not answer
 Not proven in wave 2: `preview` on kind or a cloud cluster; `preview` with Helm hooks, `--wait` or `kubectl drain`
 (it stops the waiting client and says so; no test); `notify-send` on Linux; the new rules with a real agent.
 
+## Wave 3
+
+### Homebrew, krew and the sandbox recipe (29.11.2026)
+
+| What | Checked | Not checked |
+|---|---|---|
+| Homebrew cask in `.goreleaser.yaml` | Keys read against goreleaser's `homebrew_casks` documentation and the v2.20.2 source of its cask step: `skip_upload` is decided before the token is read, `isEnvSet` is false for an empty secret, the token field takes only `{{ .Env.X }}`; the file parses as YAML | `goreleaser check` and a snapshot build (goreleaser is not installed on the author's machine; the `snapshot` job in `release.yml` runs both on a pull request); a release with the token; `brew install` on a clean Mac |
+| krew manifest for v0.2.0 | Each sha256 equals its line in the release's `checksums.txt` and the digest GitHub shows for the asset; read against krew's manifest rules and naming guide; `belay` is not in krew-index | `kubectl krew install --manifest` (krew is not installed); the cosign signature of that `checksums.txt` on this machine (cosign is not installed; the release workflow verified it); krew-index's validation bot; the archives' contents (read from `.goreleaser.yaml` and the README's `tar` line, not listed) |
+| [sandbox.md](sandbox.md) | Every setting name against Claude Code's sandboxing, settings and permissions pages of 29.11.2026; `/usr/bin/sandbox-exec` exists; Claude Code 2.1.282 on this machine | **The recipe has not been run.** None of the check list's steps; whether `kubectl` works inside the sandbox (TLS, the connection to `127.0.0.1`); Linux (the documentation says the host's localhost is not reachable from its sandbox) |
+
+The person runs the [check list](sandbox.md#the-check-list-you-run-by-hand) and writes each step's result here.
+
 ## Round 1: the first run (part B) and its tests
 
 | What | Test(s) | What is checked |
