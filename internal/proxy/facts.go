@@ -1,0 +1,62 @@
+package proxy
+
+import (
+	"context"
+
+	"github.com/andronaft/kube-belay/internal/classify"
+	"github.com/andronaft/kube-belay/internal/consequence"
+	"github.com/andronaft/kube-belay/internal/kobj"
+	"github.com/andronaft/kube-belay/internal/simulate"
+)
+
+// scaled are the resources whose replicas a HorizontalPodAutoscaler may own.
+var scaled = map[string]bool{"deployments": true, "statefulsets": true, "replicasets": true, "replicationcontrollers": true}
+
+// liveFacts reads what the wave 2 rules need from the cluster for a create,
+// update or patch whose dry run was accepted (reads only, with the blast
+// budget): what a StatefulSet scale-down stops and deletes, the autoscaler
+// that owns the replicas, the pods a NetworkPolicy selects, and the delete
+// that removing the last finalizer finishes.
+func (s *Server) liveFacts(ctx context.Context, p *request, in *consequence.Input) {
+	req, before, after := p.req, p.sim.Before, p.sim.After
+	if p.sim.Err != nil || after == nil {
+		return
+	}
+	if before != nil && req.Namespace != "" && (req.Subresource == "scale" || req.Subresource == "" && scaled[req.Resource]) {
+		from, ok1 := kobj.Int(before, "spec", "replicas")
+		to, ok2 := kobj.Int(after, "spec", "replicas")
+		if ok1 && ok2 && from != to {
+			if req.GroupResource() == "apps/statefulsets" && to < from {
+				var sts map[string]any
+				if req.Subresource == "" {
+					sts = before
+				}
+				in.Scale = s.Blast.ForStatefulSetScale(ctx, req.Namespace, req.Name, sts, from, to)
+			}
+			// When the autoscalers cannot be listed nothing is said: an
+			// autoscaler undoes a scale, it does not make it more dangerous.
+			in.Autoscalers, _ = s.Blast.Autoscalers(ctx, req.Namespace, classify.Singular(req.Resource), req.Name)
+		}
+	}
+	if req.Subresource != "" {
+		return
+	}
+	if req.GroupResource() == "networking.k8s.io/networkpolicies" {
+		ns := kobj.Namespace(after)
+		if ns == "" {
+			ns = req.Namespace
+		}
+		in.Selected = s.Blast.PodsSelected(ctx, ns, kobj.Map(after, "spec", "podSelector"))
+	}
+	// Removing the last finalizer of an object that is being deleted
+	// deletes it: what that delete takes with it, as for a delete.
+	if before != nil && kobj.Get(before, "metadata", "deletionTimestamp") != nil &&
+		len(kobj.Slice(before, "metadata", "finalizers")) > 0 && len(kobj.Slice(after, "metadata", "finalizers")) == 0 {
+		del := *req
+		del.Verb, del.Body = "delete", nil
+		if p.blast = s.Blast.ForDelete(ctx, &del, &simulate.Simulation{Before: before, After: before}); p.blast != nil {
+			p.blast.Finalizers = nil // they are what this write removes
+		}
+		in.Blast = p.blast
+	}
+}

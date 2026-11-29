@@ -683,6 +683,9 @@ func (s *Server) simulate(p *request) {
 				p.blast = s.Blast.ForDelete(ctx, req, p.sim)
 				in.Blast = p.blast
 			}
+			if p.sim.Err == nil && req.Verb == "delete" && req.Subresource == "" && req.GroupResource() == "policy/poddisruptionbudgets" && p.sim.Before != nil {
+				in.Selected = s.Blast.PodsSelected(ctx, req.Namespace, kobj.Map(p.sim.Before, "spec", "selector"))
+			}
 		default:
 			if req.GroupResource() == "services" && req.Subresource == "" && p.sim.Before != nil {
 				in.Service = s.Blast.ForService(ctx, p.sim.Before, p.sim.After)
@@ -699,6 +702,7 @@ func (s *Server) simulate(p *request) {
 			if req.Resource == "rolebindings" || req.Resource == "clusterrolebindings" {
 				in.BoundRole, in.BoundRoleErr = s.boundRole(ctx, p.sim.After)
 			}
+			s.liveFacts(ctx, p, in)
 		}
 	}
 	p.findings = consequence.Evaluate(in, s.consequenceConfig())

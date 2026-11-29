@@ -55,6 +55,10 @@ type PVC struct {
 	// not be read: the data may or may not be deleted with it.
 	ReclaimUnknown bool   `json:"reclaimUnknown,omitempty"`
 	Why            string `json:"why,omitempty"` // why the reclaim policy is unknown
+	// Terminating is set when the claim is already being deleted and only
+	// waits (kubernetes.io/pvc-protection) for the pods that use it: when
+	// this write stops them, the claim really goes.
+	Terminating bool `json:"terminating,omitempty"`
 }
 
 // DataLost reports whether the volume is deleted with the claim.
@@ -624,6 +628,9 @@ func (w *walker) finish() {
 	}
 	for ns, pods := range podsByNS {
 		w.servicesLosing(ns, pods)
+		if b.Target.Kind != "Namespace" {
+			w.pendingClaims(ns, pods)
+		}
 	}
 	sort.Slice(b.PVCs, func(i, j int) bool { return b.PVCs[i].Namespace+b.PVCs[i].Name < b.PVCs[j].Namespace+b.PVCs[j].Name })
 	if w.ctx.Err() != nil {
@@ -688,6 +695,59 @@ func (w *walker) claim(o map[string]any) PVC {
 		}
 	}
 	return p
+}
+
+// pendingClaims adds the claims of ns that are already being deleted and
+// wait only for pods this delete stops: the pvc-protection finalizer keeps
+// such a claim while a pod uses it, and stopping the last one is what
+// really deletes it and, with reclaim policy Delete, its volume (proven on
+// kind: `delete statefulset db` destroyed data-db-1, whose delete had been
+// waiting for pod db-1, and the prompt did not name it).
+func (w *walker) pendingClaims(ns string, deleted []map[string]any) {
+	claims, ok := w.list(pvcGVR, ns)
+	if !ok {
+		return
+	}
+	var pending []map[string]any
+	for _, c := range claims {
+		c["kind"] = "PersistentVolumeClaim"
+		if kobj.Get(c, "metadata", "deletionTimestamp") != nil && !w.seen[key(c)] {
+			pending = append(pending, c)
+		}
+	}
+	if len(pending) == 0 {
+		return
+	}
+	pods, ok := w.list(podGVR, ns)
+	if !ok {
+		return
+	}
+	gone := map[string]bool{}
+	for _, p := range deleted {
+		gone[key(p)] = true
+	}
+	for _, c := range pending {
+		users, left := 0, 0
+		for _, p := range pods {
+			if ph := kobj.Str(p, "status", "phase"); ph == "Succeeded" || ph == "Failed" {
+				continue
+			}
+			for _, v := range kobj.Slice(p, "spec", "volumes") {
+				if kobj.Str(v, "persistentVolumeClaim", "claimName") == kobj.Name(c) {
+					users++
+					if !gone[key(p)] {
+						left++
+					}
+					break
+				}
+			}
+		}
+		if users > 0 && left == 0 {
+			pvc := w.claim(c)
+			pvc.Terminating = true
+			w.b.PVCs = append(w.b.PVCs, pvc)
+		}
+	}
 }
 
 func reclaimOf(pv map[string]any) string {
