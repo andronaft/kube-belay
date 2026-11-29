@@ -7,6 +7,7 @@ Start with the [README](../README.md). Then, by question:
 | Why not read-only access, a sandbox, `kubectl diff` or another guard? | [faq.md](faq.md) |
 | How do I try it, run it on my cluster, or watch first (observe mode)? | [getting-started.md](getting-started.md) |
 | What would this kubectl or helm command do to my cluster, without changing it? | [preview.md](preview.md) |
+| Can Claude Code's own permission prompt show what a kubectl or helm command would do? | [claude-code-hook.md](claude-code-hook.md) |
 | What does the prompt show, and what do the keys do? | [prompts.md](prompts.md) |
 | What exactly happens to a request (credentials, approval, hold, no-ops, `[r]`, Secrets, Helm)? | [how-it-works.md](how-it-works.md) |
 | What does the agent read back? | [agent-messages.md](agent-messages.md) |

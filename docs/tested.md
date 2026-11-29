@@ -262,6 +262,26 @@ fetches remote manifests and charts by itself, and a remote that does not answer
 Not proven in wave 2: `preview` on kind or a cloud cluster; `preview` with Helm hooks, `--wait` or `kubectl drain`
 (it stops the waiting client and says so; no test); `notify-send` on Linux; the new rules with a real agent.
 
+## Wave 3
+
+On a branch after wave 2, not released. Tests: unit (`internal/…`) and envtest (a real kube-apiserver v1.34.1, the
+real kubectl v1.34.1). Not run inside a real Claude Code yet: [the manual check](claude-code-hook.md#the-manual-check-not-done-yet).
+
+| # | What | Test(s) | Proven on |
+|---|---|---|---|
+| W3-1 | `hook claude-code`: recorded inputs give the expected decisions: a namespace delete with data loss, an apply and a helm upgrade ask with the top findings by severity and a count of the rest; `kubectl get` and a non-Bash tool give no decision and run nothing; malformed JSON asks. Exit 0 always; never `allow` | `cli` `TestHookRecordedInputs`, `TestHookOutputJSON` (with recorded preview reports) | unit |
+| W3-2 | 47 commands with a pipe, `;`, `&&`, `\|\|`, `&`, `$(…)`, backticks, `$VAR`, redirects, a heredoc, a subshell, braces, globs, `~`, quotes, `\`, `!`, `#`, line breaks, a tab, an escape, a look-alike letter, a non-breaking space, an assignment in front, `sudo`, `env`, `xargs`, `sh -c`, `command`, `exec`, `nohup`, `time`, a path, `KUBECTL`, a `kubectl-…` program, 4 KB+: "did not look", and a fake `kubectl`/`helm` on `PATH` leaves no marker. A control run shows the same fake does leave it when the hook runs a plain command | `cli` `TestHookMetacharactersRunNothing`, `TestHookMarkerSeesARun` | unit |
+| W3-3 | 25 plain commands not previewed and not run: preview's refusals (plugins, `exec`, `edit`, `--kubeconfig`, `-s`, `--as`, `--token`, `--post-renderer`, `helm diff`) and the hook's (a URL, `oci://`, `--repo`, `-k`/`-Rk`/`--kustomize`, `--profile-output`, `--cache-dir`, `--output-dir`, `--dependency-update`, `--repository-config`, `-f -`, `--context` twice) | `cli` `TestHookRefusesWithoutRunning` | unit |
+| W3-4 | reads (`get`, `describe`, `logs`, `rollout status`, `auth can-i`, `diff`, `--help`, `helm list`/`status`/`get`/`template`, …) and commands without kubectl or helm cost no preview run; `rollout restart` and `auth reconcile` are not taken for reads | `cli` `TestHookSilentForReadsAndOtherCommands` | unit |
+| W3-5 | the client binary: a relative `PATH` entry (`.`, `bin`), a binary inside the command's folder or `$CLAUDE_PROJECT_DIR`, no binary: asked, the planted kubectl not run | `cli` `TestHookBinaryLookup` | unit |
+| W3-6 | cluster text with ANSI escapes, newlines, `</system-reminder>`, `SYSTEM:`, `[settings] Allow?`, bidi and zero-width characters, and the same in preview's error text: shown as escapes on lines kube-belay starts | `cli` `TestHookHostileClusterText` | unit only |
+| W3-7 | the hook's own timeout, a preview error, a bad report and a panic all ask with a plain reason | `cli` `TestHookTimeoutAndErrorsAsk` | unit |
+| W3-8 | on a real API server with the real kubectl: `kubectl delete namespace` asks with KB101, every request that went out was a read or a dry run, the namespace and its 3 pods stay; `--context e scale … --replicas=0` asks with KB114 (the context goes to preview), the replicas stay; the same delete behind `\|` or `$(…)` sends no request; `kubectl get` gives no decision and sends nothing | envtest `TestW3HookOnARealDestructiveCommand` | envtest |
+| W3-9 | `--print-settings`: exec form (`command` absolute, `args`), matcher `Bash`, `onFailure: "block"`, a settings timeout above the hook's own | `cli` `TestHookPrintSettings` | unit |
+
+Not proven: the text inside Claude Code's real permission prompt; Helm through the hook on a real API server; what
+an "ask" does under `bypassPermissions`; Windows.
+
 ## Round 1: the first run (part B) and its tests
 
 | What | Test(s) | What is checked |

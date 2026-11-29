@@ -6,6 +6,13 @@ Wave 2: prompts that say something new, and one command to see what kube-belay s
 
 ### New
 
+- `kube-belay hook claude-code`: a PreToolUse hook for Claude Code's Bash tool. For one plain kubectl or helm
+  command that writes, it runs `preview` (dry run only) and answers "ask" with the top findings, so they show in
+  Claude Code's own permission prompt. It never answers "allow". A command with any shell metacharacter, a wrapper or
+  a path is not looked at and nothing is run ("did not look"); reads cost no run; URLs, `-k`, flags that write files
+  and a client inside the project folder are refused; on its own timeout or an error it asks. `--print-settings`
+  prints the settings block (exec form, `onFailure: "block"`). It sees only command text: an addition to the proxy,
+  not a gate. [docs/claude-code-hook.md](docs/claude-code-hook.md).
 - `kube-belay preview -- kubectl|helm …` runs the command against your cluster and changes nothing: reads pass, every
   write is dry-run on the API server, explained, and answered with the dry run's result, so Helm and a multi-object
   apply show every write. Nothing leaves kube-belay without `dryRun=All` (a guard on every transport applies the API
