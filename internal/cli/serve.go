@@ -21,6 +21,8 @@ import (
 
 	"github.com/andronaft/kube-belay/internal/approve"
 	"github.com/andronaft/kube-belay/internal/audit"
+	"github.com/andronaft/kube-belay/internal/consequence"
+	"github.com/andronaft/kube-belay/internal/notify"
 	"github.com/andronaft/kube-belay/internal/policy"
 	"github.com/andronaft/kube-belay/internal/proxy"
 	"github.com/andronaft/kube-belay/internal/session"
@@ -40,6 +42,7 @@ func Serve(args []string, stdout, stderr io.Writer) int {
 	kctx := fs.String("context", "", "kubeconfig context (default: the current one)")
 	policyPath := fs.String("policy", "", "policy file, or \"builtin\" for the built-in defaults (default: ~/.config/kube-belay/belay.yaml, else the built-in defaults; ./belay.yaml is used only when named here)")
 	observe := fs.Bool("observe", false, "OBSERVE MODE: block and hold nothing; still dry-run, explain and log every write, and print a summary and a suggested belay.yaml at the end. It protects nothing.")
+	notifyFlag := fs.Bool("notify", false, "also show a desktop notification when a request waits for you (macOS: osascript, Linux: notify-send); it names the request, never its content")
 	showReads := fs.Bool("show-reads", false, "print a line for every read that passes (by default reads are counted: one line at most every 10s, and before the next other line); every read is in the log either way")
 	port := fs.Int("port", 0, "port on 127.0.0.1 (default: a free one)")
 	wait := fs.Duration("wait", 0, "how long a request waits for you before the agent is told it is held (default: holdTimeout from the policy, 100s)")
@@ -178,6 +181,15 @@ func Serve(args []string, stdout, stderr io.Writer) int {
 	for _, l := range rulesLines(*observe, pol.LetsThrough(policy.Target{Context: up.Context, Cluster: up.Server.String()}), pol.HoldTimeout.Duration) {
 		fmt.Fprintln(stdout, l)
 	}
+	notifier := ""
+	if *notifyFlag {
+		if p, err := notify.Notifier(); err != nil {
+			fmt.Fprintf(stdout, "  notify    off: %v; the terminal bell is the only signal\n", err)
+		} else {
+			notifier = p
+			fmt.Fprintf(stdout, "  notify    a desktop notification for every request that waits (%s); it names the request, the prompt stays here\n", home(p))
+		}
+	}
 	fmt.Fprintf(stdout, "  log       %s\n", home(dir))
 	fmt.Fprintf(stdout, "  agent     export KUBECONFIG=%s\n", kcPath)
 	fmt.Fprintf(stdout, "            and give the agent the rules: kube-belay agent-rules >> CLAUDE.md (or AGENTS.md)\n")
@@ -195,6 +207,12 @@ func Serve(args []string, stdout, stderr io.Writer) int {
 	if front == nil {
 		tty = &approve.TTY{In: os.Stdin, Console: console, Bell: true}
 		front = tty
+	}
+	if tty != nil && notifier != "" {
+		tty.Notify = func(a *approve.Ask, more int) {
+			body := notify.Text(a.ID, a.Req.Action(), a.Req.Target(), string(consequence.MaxSeverity(a.Findings)), more)
+			go func() { _ = notify.Send(body) }()
+		}
 	}
 
 	hs := &http.Server{
