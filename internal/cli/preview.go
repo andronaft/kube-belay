@@ -25,8 +25,6 @@ import (
 	"github.com/andronaft/kube-belay/internal/session"
 	"github.com/andronaft/kube-belay/internal/textsafe"
 	"github.com/andronaft/kube-belay/internal/upstream"
-
-	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
 
 // PreviewWrap, when set (tests only), wraps the transport to the API server
@@ -95,28 +93,13 @@ func Preview(args []string, stdout, stderr io.Writer) int {
 }
 
 // previewOpts are what the caller of preview decides: the client's
-// standard input, the folder it runs in ("" is the current one), the
-// client binary (found and checked by the caller; "" means look it up on
-// PATH), and whether the Claude Code hook runs it (then Helm also gets
-// empty homes of its own).
+// standard input.
 type previewOpts struct {
-	stdin   io.Reader
-	workDir string
-	bin     string
-	// version is the client's version when the caller read it already
-	// (the hook reads it once: review round 4).
-	version string
-	hook    bool
-	// check is called on the kubeconfig before anything in it runs (the
-	// hook's check of the credential plugin: review round 4, N1).
-	check func(cfg *clientcmdapi.Config, name string) error
+	stdin io.Reader
 }
 
-// preview is Preview with the client's standard input and folder given
-// (the Claude Code hook gives it no input, since its own standard input is
-// the hook's JSON, and the folder the agent's command would run in; ""
-// is the current one). When parent ends, the client and everything it
-// started are killed.
+// preview is Preview with its options given. When parent ends, the client
+// and everything it started are killed.
 func preview(parent context.Context, args []string, opts previewOpts, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("preview", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -145,17 +128,19 @@ func preview(parent context.Context, args []string, opts previewOpts, stdout, st
 		fmt.Fprintf(stderr, "kube-belay preview: %v\n", err)
 		return 2
 	}
-	bin := opts.bin
-	if bin == "" {
-		if bin, err = exec.LookPath(client); err != nil {
-			fmt.Fprintf(stderr, "kube-belay preview: %s is not on PATH\n", client)
-			return 1
+	// The client is looked up once and its symlinks resolved; that file is
+	// probed for its version and run, by its path.
+	bin, err := exec.LookPath(client)
+	if err != nil {
+		fmt.Fprintf(stderr, "kube-belay preview: %s is not on PATH\n", client)
+		return 1
+	}
+	if real, err := filepath.EvalSymlinks(bin); err == nil {
+		if abs, err := filepath.Abs(real); err == nil {
+			bin = abs
 		}
 	}
-	cver, verr := opts.version, error(nil)
-	if cver == "" {
-		cver, verr = clientVersion(client, bin, opts.workDir)
-	}
+	cver, verr := clientVersion(client, bin, "")
 	vwarn := ""
 	switch {
 	case verr != nil:
@@ -165,7 +150,7 @@ func preview(parent context.Context, args []string, opts previewOpts, stdout, st
 	}
 
 	// Every transport to the API server carries reads and dry runs only.
-	up, err := upstream.LoadChecked(*kubeconfig, *kctx, opts.check, PreviewWrap, proxy.DryRunOnly)
+	up, err := upstream.LoadWrapped(*kubeconfig, *kctx, PreviewWrap, proxy.DryRunOnly)
 	if err != nil {
 		fmt.Fprintln(stderr, "kube-belay preview:", err)
 		return 1
@@ -192,23 +177,7 @@ func preview(parent context.Context, args []string, opts previewOpts, stdout, st
 	}
 	defer os.RemoveAll(dir)
 	kc := filepath.Join(dir, "kubeconfig")
-	var tokenFile *os.File
-	if opts.hook {
-		// In the hook the session token is not on disk (review round 5,
-		// R5-2): an agent process could read it there while the preview is
-		// up and use the proxy with your identity. The kubeconfig names
-		// kube-belay itself as the credential plugin, which reads the token
-		// from a descriptor the client inherits.
-		tokenFile, err = hookTokenFile(dir, sess.Token)
-		if err == nil {
-			err = writeHookKubeconfig(kc, "https://"+ln.Addr().String(), sess.CAPEM, up.Context, up.Namespace)
-		}
-		if tokenFile != nil {
-			defer tokenFile.Close()
-		}
-	} else {
-		err = sess.WriteKubeconfig(kc, "https://"+ln.Addr().String(), up.Context, up.Namespace)
-	}
+	err = sess.WriteKubeconfig(kc, "https://"+ln.Addr().String(), up.Context, up.Namespace)
 	if err != nil {
 		fmt.Fprintln(stderr, "kube-belay preview:", err)
 		return 1
@@ -243,26 +212,16 @@ func preview(parent context.Context, args []string, opts previewOpts, stdout, st
 		return 1
 	}
 	cmd.Env = previewEnv(os.Environ(), kc, noPlugins, clientPath())
-	if opts.hook {
-		// An allowlisted environment (review round 5, R5-3).
-		cmd.Env = append(allowEnv(os.Environ(), childBase), "KUBECONFIG="+kc, "KUBECTL_KUBERC=false", "HELM_DRIVER=secret", "HELM_PLUGINS="+noPlugins, "PATH="+clientPath())
-		cmd.ExtraFiles = []*os.File{tokenFile} // fd 3, read by `kube-belay hook token --fd 3`
-	}
 	// kubectl's (and Helm's) discovery and HTTP cache goes into the
-	// preview's own folder, not ~/.kube/cache (review round 3, R3-5): what
-	// is there is shaped by the cluster and the proxy's random port. In
-	// the hook Helm's homes are empty folders too (it runs only uninstall
-	// and rollback, which need no repository).
+	// preview's own folder, not ~/.kube/cache: what is there is shaped by
+	// the cluster and the proxy's random port. Helm's homes stay yours (a
+	// chart reference needs your repositories).
 	cmd.Env = append(cmd.Env, "KUBECACHEDIR="+filepath.Join(dir, "kube-cache"))
-	if opts.hook {
-		cmd.Env = append(cmd.Env, "HELM_CACHE_HOME="+filepath.Join(dir, "helm-cache"), "HELM_CONFIG_HOME="+filepath.Join(dir, "helm-config"), "HELM_DATA_HOME="+filepath.Join(dir, "helm-data"))
-	}
 	// The client gets a process group of its own, and the whole group is
 	// killed when the preview stops it and when it ends: nothing it
 	// started outlives the preview (or the hook that runs it).
 	setProcessGroup(cmd)
 	cmd.Stdin = opts.stdin
-	cmd.Dir = opts.workDir
 	var cout, cerr tail
 	cmd.Stdout, cmd.Stderr = &cout, &cerr
 	cmd.WaitDelay = 2 * time.Second

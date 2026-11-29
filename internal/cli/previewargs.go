@@ -166,6 +166,11 @@ type flagUse struct {
 	at, n       int
 }
 
+// contextFlag is the client's flag that picks a kubeconfig context: in
+// front of the subcommand it is read as such (and refused: preview has its
+// own --context).
+var contextFlag = map[string]string{"kubectl": "context", "helm": "kube-context"}
+
 func (c *clientCommand) has(name string) bool {
 	for _, f := range c.flags {
 		if f.name == name {
@@ -177,15 +182,7 @@ func (c *clientCommand) has(name string) bool {
 
 // parseClientCommand checks a client command (argv[0] is kubectl or helm)
 // by the rules above.
-func parseClientCommand(argv []string) (*clientCommand, error) { return parseClient(argv, false) }
-
-// contextFlag is the client's flag that picks a kubeconfig context.
-var contextFlag = map[string]string{"kubectl": "context", "helm": "kube-context"}
-
-// parseClient is parseClientCommand; with allowContext the client's
-// context flag is accepted (the Claude Code hook moves it to preview's own
-// --context, which picks that context of the person's kubeconfig).
-func parseClient(argv []string, allowContext bool) (*clientCommand, error) {
+func parseClientCommand(argv []string) (*clientCommand, error) {
 	if len(argv) == 0 {
 		return nil, fmt.Errorf("no command: kube-belay preview -- kubectl delete namespace shop")
 	}
@@ -195,14 +192,6 @@ func parseClient(argv []string, allowContext bool) (*clientCommand, error) {
 		return nil, fmt.Errorf("preview runs kubectl or helm, not %s", quoted(argv[0], 60))
 	}
 	forbidden := spec.forbidden
-	if allowContext {
-		forbidden = map[string]string{}
-		for k, v := range spec.forbidden {
-			if k != contextFlag[client] {
-				forbidden[k] = v
-			}
-		}
-	}
 	words := argv[1:]
 	known := func(parent string) string {
 		var k []string
@@ -447,8 +436,8 @@ func commandWords(client string) map[string]bool {
 
 // PreviewCheckPath is the command path the checker reads in argv, for the
 // envtest test that compares it with what the real client runs.
-func PreviewCheckPath(argv []string, allowContext bool) (string, error) {
-	c, err := parseClient(argv, allowContext)
+func PreviewCheckPath(argv []string) (string, error) {
+	c, err := parseClientCommand(argv)
 	if err != nil {
 		return "", err
 	}
