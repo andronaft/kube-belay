@@ -79,8 +79,8 @@ Today's texts: [agent-messages.md](agent-messages.md).
   hand under an autoscaler, a deny-all NetworkPolicy, the default StorageClass, and a delete of a custom resource.
   Each has a rule now (KB122–KB130, KB155, and two more ways to KB102): [rules.md](rules.md).
 - **`[a]` removed.** "Yes to similar writes for 10 minutes" let a later write through on an earlier yes. Round 1
-  narrowed it to the same finding ids (H5); wave 2 removed it. `[r]` stays until a quiet mode for clusters you name
-  replaces it.
+  narrowed it to the same finding ids (H5); wave 2 removed it. `[r]` stays: the quiet mode for clusters you name that was to
+  replace it was not shipped ([design.md](design.md#tried-not-shipped-quiet-mode)).
 - **Helm.** Every record create was high and listed every object, so each `helm upgrade` showed the same paragraph
   and taught the person to approve it unread. A new revision is now compared with the stored one before it
   ([how-it-works.md](how-it-works.md#one-review-per-helm-command)).

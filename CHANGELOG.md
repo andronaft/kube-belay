@@ -20,9 +20,8 @@ Wave 2: prompts that say something new, and one command to see what kube-belay s
 
 ### Not shipped
 
-- Not shipped: quiet mode (`serve --policy quiet`), which let a closed list of ordinary writes through without a
-  prompt on a cluster the person named. Three review rounds each proved a silent pass; it was cut, and `[r]` stays.
-  [docs/design.md](docs/design.md#tried-and-cut-quiet-mode); the code is on branch `feat/w3-quiet`.
+- Not shipped: quiet mode (`--policy quiet`), see [docs/design.md](docs/design.md#tried-not-shipped-quiet-mode).
+  Seven review rounds; six proved a silent pass. `[r]` stays. The code is on branch `feat/w3-quiet`.
 
 ### Changed
 
@@ -30,6 +29,9 @@ Wave 2: prompts that say something new, and one command to see what kube-belay s
   kind, scale 3 → 2 destroyed a volume and the prompt said "no known risk"); a write that stops the last pod a claim
   already being deleted was waiting for; removing the last finalizer of such a claim.
 - **`[a]` ("yes to similar for 10 minutes") is removed.** A yes covers the request it answers. `[r]` stays for now.
+- **KB125** resolves `maxSurge` and `maxUnavailable` as the Deployment controller does: replicas 1, `maxSurge: 0`,
+  `maxUnavailable: 25%` stops the only pod first, and fires now.
+- A write that unpauses a Deployment says, at info (KB116), that it rolls out whatever was changed while it was paused.
 - KB128 says, at info, when the HorizontalPodAutoscalers could not be listed in full (an error, or more than one
   page: until now a second page was not read and nothing was said). A loud `!!!` line is never dropped while a prompt
   is open.
