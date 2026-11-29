@@ -25,7 +25,7 @@ agent ──kubectl / helm / client-go──▶ kube-belay on 127.0.0.1 (session
                                         │  1. read the object as it is now
                                         │  2. replay the exact request with dryRun=All ──▶ API server
                                         │  3. deletes: blast radius (owner refs, PVC → PV, pods, Services)
-                                        │  4. consequence rules KB101…KB154 → findings in plain words
+                                        │  4. consequence rules KB101…KB155 → findings in plain words
                                         │  5. belay.yaml → allow / ask / deny
                                         │  6. ask: the prompt in YOUR terminal, request held
                                         ▼
@@ -36,7 +36,7 @@ agent ──kubectl / helm / client-go──▶ kube-belay on 127.0.0.1 (session
 ## What passes without you
 
 With the built-in rules, reads pass, and the only writes that pass without you are ones whose dry run stores exactly
-the object that is already there, the agent's own dry runs, the writes you cover with `[r]` or `[a]`, and, after you
+the object that is already there, the agent's own dry runs, the writes you cover with `[r]`, and, after you
 approve a release's record read, that client's reads of the release's records and its record writes that change only
 a record's status (all below). Secret values, exec, port-forward and every other write wait for you, Helm record
 writes that change what a release manages or runs included; token requests (TokenRequest, certificate approval,
@@ -83,7 +83,7 @@ the budget's cause or message (throttling) is still KB152 "could not preview", a
 ## `kubectl drain`
 
 The cordon is an ordinary write to the node, and asked. Each eviction is shown as `EVICT pod/<name> (eviction)` and
-judged as a delete of that pod (KB104, KB105…), with which controller starts a new one. `[a]` and `[r]` are not
+judged as a delete of that pod (KB104, KB105…), with which controller starts a new one. `[r]` is not
 offered for it. An eviction a budget refuses is answered as above.
 
 ## No prompt when nothing changes
@@ -94,7 +94,7 @@ decision is made on the dry run and the request is then forwarded as it is: a pa
 applies to whatever is stored at that moment, so a controller's change in between can make it a real write, and the
 real call runs admission webhooks again. That window is not closed in v0.1.
 
-## One answer for plain writes of one command: `[r]` and `[a]`
+## One answer for plain writes of one command: `[r]`
 
 `[r]` approves this write and up to 20 more **creates of new** ConfigMaps, ServiceAccounts, Events and ClusterIP
 Services without externalIPs in the same namespace from the same client connection, each with no finding above info,
@@ -105,10 +105,12 @@ server's). A new ClusterIP Service whose selector matches pods that already run 
 in-cluster name for those pods and moves no existing traffic. Everything else is asked on its own: changes to
 existing objects, deletes, every other kind (pods and workloads, RBAC, Secrets, PVCs, Ingresses, HPAs, PDBs,
 EndpointSlices, Endpoints, Gateway API objects, custom resources), anything with a finding, and **anything in
-`kube-system`, `kube-public` or `kube-node-lease`**, where `[r]`, `[a]` and a batch yes are not offered at all. `[a]`
-never covers RBAC, admission, CRDs, nodes, namespaces, EndpointSlices, Endpoints or Gateway API objects. Writes from
+`kube-system`, `kube-public` or `kube-node-lease`**, where `[r]` and a batch yes are not offered at all. Writes from
 one client that wait at the same time are shown as one list, the dangerous first, with their changed fields and ⚠
-facts. What `[a]` covers is in [prompts.md](prompts.md#keys).
+facts.
+
+There was a second key, `[a]` ("yes to similar writes for 10 minutes"). It was removed in v0.3: a yes covers the
+request it answers. `[r]` goes too once quiet mode exists ([history.md](history.md#wave-2)).
 
 ## Secret names are not Secret values
 
@@ -136,20 +138,38 @@ passwords, and that the agent's Helm will read them**, and names the records and
 select. After your yes, that connection's record reads for that release and namespace pass, and so do its record
 writes that **change only a record's status** (Helm's pending → deployed, deployed → superseded, uninstalling) and its
 record deletes, each printed as one `HELM` line, until the connection is quiet for 30 s (10 minutes at most). "That
-connection" is whatever client sends on it: kube-belay cannot tell Helm from a program that says it is Helm. So every
-other record write is asked on its own: kube-belay decodes the record (base64, gzip, JSON) and the high finding KB154
-says that **this record tells Helm (yours too, next time you run it) to manage, delete or run** what it lists, with
-the objects (kind, namespace, name) and the hooks (event, kind, name). That matters because Helm acts on the stored
-record later, with whoever runs it: your own `helm upgrade` deletes listed objects the new chart lacks, `rollback`
-re-applies them, `uninstall` deletes them and runs the hooks. A record kube-belay cannot read, or whose name, labels
-and content disagree, is asked too. Only genuine records (the name, the type, the namespace) reach Helm with their
+connection" is whatever client sends on it: kube-belay cannot tell Helm from a program that says it is Helm. So a
+record write that gives Helm something new to act on is asked on its own: kube-belay decodes the record (base64, gzip,
+JSON) and the high finding KB154 says that **this record tells Helm (yours too, next time you run it) to manage,
+delete or run** what it lists, with the objects (kind, namespace, name) and the hooks (event, kind, name). That
+matters because Helm acts on the stored record later, with whoever runs it: your own `helm upgrade` deletes listed
+objects the new chart lacks, `rollback` re-applies them, `uninstall` deletes them and runs the hooks. A record
+kube-belay cannot read, or whose name, labels and content disagree, is asked too.
+
+A record create that follows a stored revision of the same release (what every upgrade and rollback writes) is
+compared with that revision, which kube-belay reads itself. The same objects and the same hooks (the labels of a
+hook's object aside: every chart version changes `helm.sh/chart`) is an info finding and passes on the grant: Helm
+gets nothing new to manage, delete or run. Objects that are no longer listed are a warning. It stays high, and is
+asked, when the new revision adds an object, adds or changes a hook, changes an RBAC object, or holds a pod spec that
+newly reaches its node (privileged, host namespaces, hostPath: what a rollback to it would re-apply). Not compared:
+the rest of the manifests' text. A forged revision with the same object names and other content in them passes as
+info; your own `helm rollback` to that revision would apply it. Only genuine records (the name, the type, the namespace) reach Helm with their
 values: any other Secret is removed from the answer. The grant starts from nothing else: not from a chart object's
 annotation, a label, or the User-Agent. `helm install`, `upgrade` and `uninstall` of `helm create`'s chart
-(ServiceAccount, Service, Deployment, a test hook) ask **12 times** (11 with `[r]`): each command's first record read,
-each install's and upgrade's record create (the release-level review: it lists the chart's objects and hooks), the
-objects, and every delete. `helm rollback` asks 3 (the read, the new record, the Deployment). kube-belay does not
+(ServiceAccount, Service, Deployment, a test hook) ask **11 times** (10 with `[r]`): each command's first record read,
+the install's record create (the release-level review: it lists the chart's objects and hooks), the objects, and
+every delete. `helm rollback` asks 2 (the read and the Deployment). kube-belay does not
 check that a record's objects are the ones you approve one by one afterwards; you see the list once, in the record
 create's box.
+
+## A desktop notification: `--notify`
+
+The prompt is in the terminal that runs `serve`, and its bell is easy to miss from an IDE. `kube-belay serve --notify`
+also shows a desktop notification for every prompt (macOS: `osascript`; Linux: `notify-send`):
+`#12 PATCH deployment/web in shop (high) waits for your answer in the kube-belay terminal`. It names the request and
+the worst severity, never the findings' text, and you still answer in the terminal. The object's name comes from the
+agent, so the text is built from a fixed sentence, with control and bidi characters made visible and quotes and
+markup characters replaced, and it reaches the notifier as an argument: never through a shell, a script or markup.
 
 ## Changes made around kube-belay are noticed afterwards
 

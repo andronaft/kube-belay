@@ -1,5 +1,37 @@
 # Changelog
 
+## Unreleased
+
+Wave 2: prompts that say something new, and one command to see what kube-belay says. Not released; `main` only.
+
+### New
+
+- `kube-belay preview -- kubectl|helm …` runs the command against your cluster and changes nothing: reads pass, every
+  write is dry-run on the API server, explained, and answered with the dry run's result, so Helm and a multi-object
+  apply show every write. Nothing leaves kube-belay without `dryRun=All` (a guard on every transport applies the API
+  server's own rule); flags and environment variables that point the client elsewhere are refused or dropped;
+  `-o json`, `--fail-on`. [docs/preview.md](docs/preview.md).
+- `serve --notify`: a desktop notification for every prompt (macOS `osascript`, Linux `notify-send`).
+- Ten consequence rules for writes that had "no known risk": KB122 StatefulSet scale-down (the pods that stop, the
+  claims its controller deletes), KB123 image tag `latest` or none, KB124 resources removed or a memory limit lowered,
+  KB125 `maxUnavailable: 100%`, KB126 a finalizer removed, KB127 a PodDisruptionBudget deleted, KB128 replicas set by
+  hand under an autoscaler, KB129 a NetworkPolicy that denies everything, KB130 the default StorageClass, KB155 a
+  delete of a custom resource. [docs/rules.md](docs/rules.md).
+
+### Changed
+
+- **KB102 (data loss, critical) fires in three more cases**: a StatefulSet scale-down with `whenScaled: Delete` (on
+  kind, scale 3 → 2 destroyed a volume and the prompt said "no known risk"); a write that stops the last pod a claim
+  already being deleted was waiting for; removing the last finalizer of such a claim.
+- **`[a]` ("yes to similar for 10 minutes") is removed.** A yes covers the request it answers. `[r]` stays for now.
+- **KB154**: a Helm release record that follows a stored revision is compared with it. The same objects and hooks is
+  info and passes on the release grant, so an ordinary `helm upgrade` asks once less (11 prompts for install, upgrade
+  and uninstall of `helm create`'s chart, 12 before). An added object, an added or changed hook, a changed RBAC
+  object or a pod spec that newly reaches its node stays high. Known limit: other changes in the manifests' text of a
+  forged revision are not seen; a `helm rollback` to it would apply them.
+- With the new rules, some writes that had no finding now have one at high, so `[r]` and the Helm grant do not cover
+  them, and a policy rule with `severityAtLeast: high` now matches them.
+
 ## v0.2.0 (2026-11-28)
 
 Wave 1: fixes for noise a simulated working hour found, a release pipeline in CI, said-vs-did scenarios on kind, and a

@@ -17,7 +17,7 @@ the stored object field by field: [how-it-works.md](how-it-works.md#no-prompt-wh
 - Before round 3 the list also held changes, LoadBalancer Services with externalIPs, HPAs, PDBs, Ingresses and
   kube-system ConfigMaps such as `aws-auth`, and those passed unseen.
 
-Today's list: [how-it-works.md](how-it-works.md#one-answer-for-plain-writes-of-one-command-r-and-a).
+Today's list: [how-it-works.md](how-it-works.md#one-answer-for-plain-writes-of-one-command-r).
 
 ## Secrets written back
 
@@ -32,7 +32,8 @@ that carries `kube-belay.dev/values-removed` is now refused
 - The grant starts from nothing but the person's yes to the record read: not from a chart object's annotation, a label,
   or the User-Agent (R3-C1).
 - `helm install`, `upgrade` and `uninstall` of `helm create`'s chart asked 21 times in round 1, 10 in round 3 (when
-  record creates passed unseen) and 12 now (11 with `[r]`).
+  record creates passed unseen), 12 after round 4 and 11 now (10 with `[r]`): since wave 2 an upgrade's record that
+  gives Helm nothing new is not asked.
 
 Today's behaviour: [how-it-works.md](how-it-works.md#one-review-per-helm-command).
 
@@ -68,3 +69,23 @@ Today's texts: [agent-messages.md](agent-messages.md).
   ([how-it-works.md](how-it-works.md#many-asks-in-a-short-time)).
 - `kubectl drain`'s evictions were shown as "a new object is created", and an eviction a PodDisruptionBudget refused
   was asked again every 5 s as "could not preview" ([how-it-works.md](how-it-works.md#kubectl-drain)).
+
+## Wave 2
+
+- **Rules.** Eleven common causes of outages and data loss got "no known risk": a StatefulSet scale-down that deletes
+  claims (proven on kind in wave 1: scale 3 → 2 with `whenScaled: Delete` destroyed a volume, and the prompt said
+  nothing), a delete that stops the last pod a Terminating claim waited for, the tag `latest`, removed resources and a
+  lowered memory limit, `maxUnavailable: 100%`, a removed finalizer, a deleted PodDisruptionBudget, replicas set by
+  hand under an autoscaler, a deny-all NetworkPolicy, the default StorageClass, and a delete of a custom resource.
+  Each has a rule now (KB122–KB130, KB155, and two more ways to KB102): [rules.md](rules.md).
+- **`[a]` removed.** "Yes to similar writes for 10 minutes" let a later write through on an earlier yes. Round 1
+  narrowed it to the same finding ids (H5); wave 2 removed it. `[r]` stays until a quiet mode for clusters you name
+  replaces it.
+- **Helm.** Every record create was high and listed every object, so each `helm upgrade` showed the same paragraph
+  and taught the person to approve it unread. A new revision is now compared with the stored one before it
+  ([how-it-works.md](how-it-works.md#one-review-per-helm-command)).
+- **`preview`.** Before wave 2 the only way to see what kube-belay says about a command was to run `serve` in one
+  terminal and an agent in another. `kube-belay preview -- kubectl|helm …` is one command ([preview.md](preview.md)).
+  An experiment before it was built: when every write is refused, Helm stops at its first, so a preview answers with
+  the dry run's result.
+- **`--notify`.** The terminal bell was the only signal that a request waits.
