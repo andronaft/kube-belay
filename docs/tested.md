@@ -299,6 +299,10 @@ real kubectl v1.34.1, Helm 4.3.1 on this machine). Not run inside a real Claude 
 | W3-28 | N2/N4: per-file copies: for `-f a -f bad -f danger` (create and apply), `-f a -f u16 -f danger` (UTF-16 with BOM), `-f d`, `-R -f d`, `-f d -f a` with names and extensions in every case, the writes the hook previews equal `kubectl … --dry-run=server -o name` in the original folder, in order | envtest `TestW3Review4PerFileStreams`; `cli` `TestHookFilesRound3` | envtest, unit |
 | W3-29 | N3/N5/N6: containment by device and inode (a `/tmp` alias, a letter-case variant, the `/System/Volumes/Data` path of the home folder); a FIFO as a file and in a folder refused at once; depth and file limits in all | `cli` `TestHookContainmentByIdentity`, `TestHookFilesLimits` | unit |
 | W3-30 | N7/N8: the built binary stopped with SIGTERM kills its client and leaves nothing in TMPDIR, and removes an hour-old stale folder; look-alike quotes and spellings are shown as `\u{…}` | `cli` `TestHookSignalCleansUp`, `TestQuotedLookAlikes` | unit |
+| W3-31 | review round 5, R5-1: the copy never overwrites (`O_EXCL`, `Mkdir`); two names that fold together refuse (simulated on any volume); the same file twice and a folder with a file of it still work | `cli` `TestHookCopyCollision` | unit |
+| W3-32 | R5-2: the client's kubeconfig holds no token; `kube-belay hook token --fd 3` reads it twice (as Helm does); an agent that reads the kubeconfig during a preview gets "holds no token" and nothing from the cluster; `delete --wait=true` is replaced | `cli` `TestHookTokenNotOnDisk`, `TestHookDeleteWaitReplaced`; envtest `TestW3Review5NoTokenOnDisk` | unit, envtest |
+| W3-33 | R5-3: `DYLD_INSERT_LIBRARIES`, `LD_PRELOAD`, `HELM_NAMESPACE`, `HELM_KUBECONTEXT`, `KUBECTL_*`, `KUBERC`, `SSL_CERT_FILE`/`AWS_CA_BUNDLE` inside the folder, `TMPDIR` inside it, a relative `KUBECONFIG` entry, a `CLAUDE_PROJECT_DIR` elsewhere: refused; your `#!/bin/bash` plugin on a real API server runs without `BASH_ENV`/`PYTHONSTARTUP`, with `AWS_REGION`, its kubeconfig `env` and `KUBERNETES_EXEC_INFO` | `cli` `TestHookEnvironment`, `TestHookExecPluginSupervisor`; envtest `TestW3Review5PluginEnvironment` | unit, envtest |
+| W3-34 | R5-4/R5-5: the plugin supervisor kills the plugin when its parent goes; a SIGTERM reads "stopped (a signal)"; agent words in refusals are quoted and defused | `cli` `TestHookExecPluginSupervisor`, `TestHookSignalCleansUp`, `TestHookRefusalsQuoteAgentWords` | unit |
 
 **Review round 1** (an independent reviewer with probes on envtest, 29.11.2026) proved seven holes, all fixed
 (W3-10 to W3-15; the list is in [claude-code-hook.md](claude-code-hook.md#review-round-1-what-it-found-and-what-changed)).
@@ -317,6 +321,11 @@ files, the client binary, the home folder's cache and quoting, all fixed (W3-22 
 joined stream instead of kubectl's per-file reading (N2), containment by text (N3, N5), the folder walk (N4), a FIFO
 (N6), a killed hook's leftovers (N7), look-alike characters (N8); all fixed (W3-27 to W3-30;
 [claude-code-hook.md](claude-code-hook.md#review-round-4-your-credentials-per-file-streams-identity)).
+
+**Review round 5** (29.11.2026) proved five more: a case-folding collision in the copy (R5-1), the session token on
+disk during a preview (R5-2), Claude Code's whole environment passed to the plugin, the probe and the client (R5-3),
+a plugin that outlived the hook (R5-4), unquoted agent words in refusals (R5-5); all fixed (W3-31 to W3-34;
+[claude-code-hook.md](claude-code-hook.md#review-round-5-the-copy-the-token-the-environment)).
 
 Not proven: the text inside Claude Code's real permission prompt; a Helm install or upgrade through the hook (it does
 not run them); what an "ask" does under `bypassPermissions`; Windows; kubectl and Helm versions other than 1.34 and 4.3.

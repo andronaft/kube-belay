@@ -27,7 +27,12 @@ reason is quoted and defused. Review round 4 found eight more, fixed: your kubec
 which runs before consent, is checked like the client, pinned and run in an empty folder with a clean PATH, and only
 your current context is previewed; `-f` files are copied into a private folder and read by kubectl one stream per
 file, as the real command reads them; paths are compared by device and inode; FIFOs, limits, signals and look-alike
-characters are handled. Meant as an opt-in addition.
+characters are handled. Review round 5 found five more, fixed: the copy never overwrites and refuses names that
+differ only by letter case; the session token is not on disk (the client gets it from kube-belay through an
+inherited descriptor); the client, the version probe and your credential plugin get an allowlisted environment, and
+the hook refuses when Claude Code's environment injects a library or sets something the real command would use and
+the preview would not; your plugin runs under a supervisor that kills it with the hook; agent words in refusals are
+quoted. Meant as an opt-in addition.
   [docs/claude-code-hook.md](docs/claude-code-hook.md).
 - **`preview` checks that the subcommand it previews is the one that runs** (review of the hook, round 1, F1,
   critical; `preview` had the hole since wave 2): an unknown flag in front of the subcommand moved it, and

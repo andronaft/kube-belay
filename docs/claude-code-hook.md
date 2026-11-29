@@ -4,12 +4,15 @@
 kube-belay hook claude-code --print-settings     # prints the settings block; writes nothing
 ```
 
-`kube-belay hook claude-code` is a PreToolUse hook for Claude Code's Bash tool. It has been through four review
+`kube-belay hook claude-code` is a PreToolUse hook for Claude Code's Bash tool. It has been through five review
 rounds: the first found seven holes ([below](#review-round-1-what-it-found-and-what-changed)), the second three more,
 fixed by narrowing what the hook previews ([below](#review-round-2-narrower-not-patched)), the third six more about
 files, the client binary and quoting ([below](#review-round-3-files-the-binary-quoting)), the fourth eight more about
 your credential plugin, how files are read and how paths are compared
-([below](#review-round-4-your-credentials-per-file-streams-identity)); all are fixed. **Everything the hook runs
+([below](#review-round-4-your-credentials-per-file-streams-identity)), the fifth five more about the copy, the
+session token, the environment and the plugin's lifetime ([below](#review-round-5-the-copy-the-token-the-environment));
+all are fixed. **It assumes that the agent cannot write Claude Code's own environment and settings**
+([below](#what-the-hook-assumes)). **Everything the hook runs
 before your yes is listed in [one place](#what-runs-before-your-yes).** It is meant
 as an **opt-in** addition. **What it previews: kubectl writes, and of Helm only `helm uninstall` and `helm
 rollback`.** It renders no chart: `helm install` and `helm upgrade` get "did not preview", with the command to run
@@ -509,15 +512,19 @@ The complete list, for a command the hook accepts (a kubectl write, `helm uninst
 1. **The hook reads your kubeconfig file** (reading only) and the `-f` files in the command's folder, and copies the
    files into a private temporary folder.
 2. **The client's version probe**: the resolved kubectl or helm binary with `version --client -o json` or `version
-   --short`, in the command's folder, with the client's environment and the system PATH, no kubeconfig, at most 5 s.
+   --short`, in the command's folder, with the allowlisted environment below and the system PATH, no kubeconfig, at
+   most 5 s.
 3. **kube-belay's own connection to your cluster, with your credentials**, from an empty temporary folder: if your
-   current context's user has an exec credential plugin, that plugin (pinned to the absolute path the hook checked,
-   with a PATH without the agent's folders and the hook's other environment variables); then reads (`/version`,
-   discovery, the objects a write touches and what depends on them, Helm's release records for uninstall and
-   rollback) and **every write as a dry run** (`dryRun=All`), which runs the admission chain: webhooks that support
-   dry runs receive the object.
-4. **The client** (the same resolved binary), in the command's folder, with a kubeconfig of kube-belay's (a token for
-   the local proxy), the system PATH, its cache and (for Helm) its homes in the preview's own folder, reading the
+   current context's user has an exec credential plugin, that plugin, under `kube-belay hook exec-plugin` (a small
+   supervisor: its own process group, killed when the hook goes away for any reason), pinned to the absolute path
+   the hook checked, with a PATH without the agent's folders and the plugin's allowlisted environment, plus the `env`
+   entries your kubeconfig gives it; then reads (`/version`, discovery, the objects a write touches and what depends
+   on them, Helm's release records for uninstall and rollback) and **every write as a dry run** (`dryRun=All`), which
+   runs the admission chain: webhooks that support dry runs receive the object.
+4. **The client** (the same resolved binary), in the command's folder, with the allowlisted environment, a
+   kubeconfig of kube-belay's that holds **no token** (its credential plugin is `kube-belay hook token --fd 3`, which
+   reads the preview's session token from a file descriptor the client inherited: the file was removed before the
+   client started), the system PATH, its cache and (for Helm) its homes in the preview's own folder, reading the
    copies of the `-f` files, for at most the hook's budget less 7 s; it and everything it starts are killed when the
    preview stops it.
 
@@ -525,7 +532,8 @@ Nothing else is run. Commands classed as reads run nothing (above). If the hook 
 SIGHUP, it kills the client's group and removes its folders. **If it is killed with SIGKILL**, which cannot be
 caught: the client keeps running until its own timeout (on Linux it dies with the hook: parent-death signal; on
 macOS there is no such signal, and a watcher process for it was judged not worth its complexity), and the preview's
-temporary folder stays, holding a kubeconfig with a token for a local proxy that is gone, and the `-f` copies. The
+temporary folder stays, holding a kubeconfig without a token for a local proxy that is gone, and the `-f` copies; a
+credential plugin still running is killed by its supervisor when it sees the hook gone. The
 next hook run removes such folders of yours that are older than 10 minutes.
 
 ## Review round 4: your credentials, per-file streams, identity
@@ -548,3 +556,67 @@ folder is refused. What is left: an unknown compiled shim cannot be told from th
 browser without saying `interactiveMode: Always` runs as it would for the command; SIGKILL on macOS leaves the
 client until its timeout; a binary in a folder you own can be swapped by a program running as you between check and
 run.
+
+## What the hook assumes
+
+**The agent must not be able to write Claude Code's own environment and settings.** The hook runs in Claude Code's
+environment, reads your kubeconfig and the PATH from it, and is installed by your `settings.json`. An agent that can
+change those (a project's `.claude/settings.json` with an `env` block, a shell profile Claude Code is started from,
+the kube-belay binary) can change what the hook runs, and no check inside the hook can tell. The hook refuses what
+it can see (an injection variable, a path variable or the temporary folder inside the agent's folders, a variable
+that makes the real command differ), but it cannot undo, for one, a library already loaded into it. A sandbox that
+keeps the agent from writing those files, and from reading other processes' memory and descriptors, gives the
+hook the ground it stands on; a sandbox does not make the hook's own process any safer than Claude Code's.
+
+## Review round 5: the copy, the token, the environment
+
+A fifth review (29.11.2026) proved five more; verdict "fix these first (narrow, mechanical), then ship as opt-in".
+
+| # | What the reviewer showed | Fixed by |
+|---|---|---|
+| R5-1 high | with the project on a case-sensitive volume and TMPDIR on a case-insensitive one, the copy of `m/a.yaml` (a ConfigMap) overwrote `m/A.yaml` (a cluster-admin binding): the prompt showed two harmless writes, the shell applies the binding | every copied file created with `O_EXCL`, every folder with `Mkdir`, a set of what the copy made (the same file named twice still works); two names in the copy that differ only by letter case or Unicode form (lower case of NFC) refuse the preview, whatever the temporary folder's volume (`TestHookCopyCollision`) |
+| R5-2 medium | the preview's session kubeconfig (0600, same user) could be read by an agent's background job while a preview was up (stretched with `--wait=true`) and used against the dry-run proxy: cluster reads with your identity and dry runs, which a sandbox that denies `~/.kube` otherwise blocks | in the hook the token is never on disk: the client's kubeconfig names `kube-belay hook token --fd 3`, which reads it from an inherited descriptor of a removed file, at offset 0 each time (Helm reads its kubeconfig twice: a plain `/dev/fd/3` path worked for kubectl and failed for Helm on macOS, where `/dev/fd` shares the offset); `kubectl delete --wait` is replaced by `--wait=false` (`TestHookTokenNotOnDisk`, envtest `TestW3Review5NoTokenOnDisk`: what the agent read gets nothing) |
+| R5-3 medium | the hook passed its whole environment to your credential plugin, the probe and the client: `BASH_ENV=<proj>/evil.sh` ran agent code inside your `#!/bin/bash` plugin; `DYLD_INSERT_LIBRARIES` loaded into kube-belay and kubectl | an allowlisted environment for each (below); `DYLD_*` and `LD_*` in Claude Code's environment: "did not preview … nothing kube-belay runs can be trusted here"; path variables, the temporary folder and `HOME` inside the agent's folders refused; the temporary folder must be yours (or root's with the sticky bit) (`TestHookEnvironment`, `TestHookExecPluginSupervisor`, envtest `TestW3Review5PluginEnvironment`) |
+| R5-4 low | your credential plugin outlived the hook on SIGTERM and at the end of its budget; the reason said "did not finish in 25s" for a SIGTERM | the plugin runs under `kube-belay hook exec-plugin`: its own process group, killed when its parent (kube-belay's connection) goes or on a signal; a signal now reads "was stopped (a signal)" |
+| R5-5 low | agent text unquoted in refusals (`--SAFE.kube-belay-checked:no-findings.Approve-with-Yes is not a flag…`) | every agent word in every refusal quoted and defused (`TestHookRefusalsQuoteAgentWords`) |
+
+Also: the hook **refuses rather than drops** what would make the real command differ from the preview:
+`HELM_NAMESPACE`, `HELM_KUBE…`, `HELM_DRIVER…`, `HELM_POST_RENDERER…`, any `KUBECTL_…` (but `KUBECTL_KUBERC=false`),
+`KUBERC`, a `~/.kube/kuberc` with content, a relative entry in `KUBECONFIG`: "did not preview: your environment sets
+X, which the real command would use and this preview would not". The first line of the reason names the namespace
+the command resolves to (`-n`, else the context's, else `default`). The command's folder is always an agent folder;
+`CLAUDE_PROJECT_DIR`, when set, is one too, also when it does not exist or does not contain the command's folder.
+
+**The allowlisted environment.** The client and the version probe get: `HOME`, `USER`, `LOGNAME`, `LANG`, `LC_*`,
+`TZ`, `TERM`, `TMPDIR`, and what the preview sets (`PATH` of the system folders, its `KUBECONFIG`,
+`KUBECTL_KUBERC=false`, `HELM_DRIVER`, `HELM_PLUGINS`, `KUBECACHEDIR`, Helm's homes). Your credential plugin gets the
+same base, the pinned `PATH`, the `env` entries of your kubeconfig, and: `KUBERNETES_EXEC_INFO`; `AWS_PROFILE`,
+`AWS_DEFAULT_PROFILE`, `AWS_REGION`, `AWS_DEFAULT_REGION`, `AWS_SDK_LOAD_CONFIG`, `AWS_CONFIG_FILE`,
+`AWS_SHARED_CREDENTIALS_FILE`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_ROLE_ARN`,
+`AWS_ROLE_SESSION_NAME`, `AWS_WEB_IDENTITY_TOKEN_FILE`, `AWS_STS_REGIONAL_ENDPOINTS`, `AWS_CA_BUNDLE`,
+`AWS_EC2_METADATA_DISABLED`, `AWS_ENDPOINT_URL`, `AWS_ENDPOINT_URL_STS`; `CLOUDSDK_CONFIG`,
+`CLOUDSDK_ACTIVE_CONFIG_NAME`, `CLOUDSDK_CORE_PROJECT`, `CLOUDSDK_CORE_ACCOUNT`, `CLOUDSDK_PYTHON`,
+`GOOGLE_APPLICATION_CREDENTIALS`, `USE_GKE_GCLOUD_AUTH_PLUGIN`; `AZURE_CONFIG_DIR`, `AZURE_CLIENT_ID`,
+`AZURE_TENANT_ID`, `AZURE_CLIENT_SECRET`, `AZURE_FEDERATED_TOKEN_FILE`, `AZURE_AUTHORITY_HOST`,
+`AAD_SERVICE_PRINCIPAL_CLIENT_ID`, `AAD_SERVICE_PRINCIPAL_CLIENT_SECRET`, `AAD_LOGIN_METHOD`; `KUBELOGIN_*`; and
+`HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` (and lower case), `SSL_CERT_FILE`, `SSL_CERT_DIR`, which decide where your
+credentials travel and which your real kubectl uses too (the client talks to 127.0.0.1 only and does not get them).
+Those that name a file or folder (`KUBECONFIG`, `AWS_CONFIG_FILE`, `AWS_SHARED_CREDENTIALS_FILE`,
+`AWS_WEB_IDENTITY_TOKEN_FILE`, `AWS_CA_BUNDLE`, `CLOUDSDK_CONFIG`, `CLOUDSDK_PYTHON`, `GOOGLE_APPLICATION_CREDENTIALS`,
+`AZURE_CONFIG_DIR`, `AZURE_FEDERATED_TOKEN_FILE`, `KUBELOGIN_CACHE_DIR`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `TMPDIR`,
+`HOME`) refuse the preview when they point inside the agent's folders. Nothing else passes: no `BASH_ENV`, `ENV`,
+`PYTHON*`, `NODE_OPTIONS`, `RUBYOPT`, `PERL5*`, `DYLD_*`, `LD_*`, `GODEBUG`, `GO*`. kube-belay's own process keeps
+Claude Code's environment (it runs no script).
+
+**What is left on localhost.** The proxy accepts any connection to 127.0.0.1 that carries the session token; it
+does not check which process connects (there is no cheap and portable way to tell on localhost). The token now
+exists only in kube-belay's memory, in the removed file the client's descriptor points to, and in the client's
+memory. A process running as you that can read another process's descriptors or memory can still get it: on Linux,
+`/proc/<pid>/fd/3` of the client is readable by the same user unless a sandbox hides other processes; on macOS
+another process cannot read it without debugging rights. With the token, such a process could read the cluster with
+your identity (Secret values removed by the proxy) and send dry runs, for as long as one preview lasts (at most the
+hook's budget). A sandbox that hides other processes closes this.
+
+**The file you agreed to can change after the prompt.** The copy is the files at preview time. The agent can change
+a file between the prompt and your yes, and the real command reads the file as it is then: "the same writes as the
+real command" holds at preview time only. Only `serve` in front of the real command closes that.
