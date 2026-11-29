@@ -472,7 +472,7 @@ func keys(m map[string]string) []string {
 // they name another cluster, credential, storage driver, editor or
 // program. Prefixes end with "*".
 var previewEnvDrop = []string{
-	"KUBECONFIG", "KUBERNETES_SERVICE_HOST", "KUBERNETES_SERVICE_PORT", "KUBECTL_*", "KUBERC", "KUBE_EDITOR", "EDITOR", "VISUAL",
+	"KUBECONFIG", "KUBECACHEDIR", "KUBERNETES_SERVICE_HOST", "KUBERNETES_SERVICE_PORT", "KUBECTL_*", "KUBERC", "KUBE_EDITOR", "EDITOR", "VISUAL",
 	"HELM_KUBE*", "HELM_DRIVER*", "HELM_NAMESPACE", "HELM_PLUGINS", "HELM_POST_RENDERER*", "PATH",
 }
 
@@ -552,10 +552,11 @@ func insertBeforeDashDash(args []string, flag string) []string {
 func PreviewFlagTable() map[string]map[string]string { return generatedFlags }
 
 // clientVersion runs `kubectl version --client -o json` or `helm version
-// --short` and returns the version ("v1.34.1"). It runs with the system
-// PATH, no kubeconfig and kuberc off, in its own process group, for at
-// most 5 s.
-func clientVersion(client, bin string) (string, error) {
+// --short` and returns the version ("v1.34.1"). It runs in the folder and
+// with the environment the client will get (review round 3, R3-4: a
+// client that picks its version by folder), with no kubeconfig, in its own
+// process group, for at most 5 s plus 1 s for its output (R3-6).
+func clientVersion(client, bin, dir string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	args := []string{"version", "--short"}
@@ -563,9 +564,10 @@ func clientVersion(client, bin string) (string, error) {
 		args = []string{"version", "--client", "-o", "json"}
 	}
 	cmd := exec.CommandContext(ctx, bin, args...)
-	home, _ := os.UserHomeDir()
-	cmd.Env = []string{"PATH=" + clientPath(), "HOME=" + home, "KUBECONFIG=" + filepath.Join(os.TempDir(), "kube-belay-no-kubeconfig"), "KUBECTL_KUBERC=false"}
-	cmd.Dir = os.TempDir()
+	none := filepath.Join(os.TempDir(), "kube-belay-none")
+	cmd.Env = append(previewEnv(os.Environ(), none, none, clientPath()), "KUBECACHEDIR="+none)
+	cmd.Dir = dir
+	cmd.WaitDelay = time.Second
 	setProcessGroup(cmd)
 	out, err := cmd.Output()
 	killProcessGroup(cmd)

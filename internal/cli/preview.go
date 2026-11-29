@@ -89,7 +89,19 @@ type previewReport struct {
 
 // Preview runs `kube-belay preview`.
 func Preview(args []string, stdout, stderr io.Writer) int {
-	return preview(context.Background(), args, PreviewStdin, "", stdout, stderr)
+	return preview(context.Background(), args, previewOpts{stdin: PreviewStdin}, stdout, stderr)
+}
+
+// previewOpts are what the caller of preview decides: the client's
+// standard input, the folder it runs in ("" is the current one), the
+// client binary (found and checked by the caller; "" means look it up on
+// PATH), and whether the Claude Code hook runs it (then Helm also gets
+// empty homes of its own).
+type previewOpts struct {
+	stdin   io.Reader
+	workDir string
+	bin     string
+	hook    bool
 }
 
 // preview is Preview with the client's standard input and folder given
@@ -97,7 +109,7 @@ func Preview(args []string, stdout, stderr io.Writer) int {
 // the hook's JSON, and the folder the agent's command would run in; ""
 // is the current one). When parent ends, the client and everything it
 // started are killed.
-func preview(parent context.Context, args []string, stdin io.Reader, workDir string, stdout, stderr io.Writer) int {
+func preview(parent context.Context, args []string, opts previewOpts, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("preview", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() { fmt.Fprint(stderr, previewUsage); fs.PrintDefaults() }
@@ -125,12 +137,14 @@ func preview(parent context.Context, args []string, stdin io.Reader, workDir str
 		fmt.Fprintf(stderr, "kube-belay preview: %v\n", err)
 		return 2
 	}
-	bin, err := exec.LookPath(client)
-	if err != nil {
-		fmt.Fprintf(stderr, "kube-belay preview: %s is not on PATH\n", client)
-		return 1
+	bin := opts.bin
+	if bin == "" {
+		if bin, err = exec.LookPath(client); err != nil {
+			fmt.Fprintf(stderr, "kube-belay preview: %s is not on PATH\n", client)
+			return 1
+		}
 	}
-	cver, verr := clientVersion(client, bin)
+	cver, verr := clientVersion(client, bin, opts.workDir)
 	vwarn := ""
 	switch {
 	case verr != nil:
@@ -201,12 +215,21 @@ func preview(parent context.Context, args []string, stdin io.Reader, workDir str
 		return 1
 	}
 	cmd.Env = previewEnv(os.Environ(), kc, noPlugins, clientPath())
+	// kubectl's (and Helm's) discovery and HTTP cache goes into the
+	// preview's own folder, not ~/.kube/cache (review round 3, R3-5): what
+	// is there is shaped by the cluster and the proxy's random port. In
+	// the hook Helm's homes are empty folders too (it runs only uninstall
+	// and rollback, which need no repository).
+	cmd.Env = append(cmd.Env, "KUBECACHEDIR="+filepath.Join(dir, "kube-cache"))
+	if opts.hook {
+		cmd.Env = append(cmd.Env, "HELM_CACHE_HOME="+filepath.Join(dir, "helm-cache"), "HELM_CONFIG_HOME="+filepath.Join(dir, "helm-config"), "HELM_DATA_HOME="+filepath.Join(dir, "helm-data"))
+	}
 	// The client gets a process group of its own, and the whole group is
 	// killed when the preview stops it and when it ends: nothing it
 	// started outlives the preview (or the hook that runs it).
 	setProcessGroup(cmd)
-	cmd.Stdin = stdin
-	cmd.Dir = workDir
+	cmd.Stdin = opts.stdin
+	cmd.Dir = opts.workDir
 	var cout, cerr tail
 	cmd.Stdout, cmd.Stderr = &cout, &cerr
 	cmd.WaitDelay = 2 * time.Second
