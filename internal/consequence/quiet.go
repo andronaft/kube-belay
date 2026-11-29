@@ -166,14 +166,14 @@ func shapeOf(in *Input, gr string, paths []qpath, findings []Finding) QuietVerdi
 			return asks("the replicas could not be read")
 		case to <= from:
 			return asks("replicas do not go up (%d → %d)", from, to)
-		case from < 1:
-			return asks("the Deployment is scaled to 0 now; starting it again is asked")
-		case to > from*ScaleUpMaxFactor || to-from > ScaleUpMaxStep:
-			return asks("replicas %d → %d is more than quiet mode allows (at most ×%d and +%d)", from, to, ScaleUpMaxFactor, ScaleUpMaxStep)
 		case !in.AutoscalersRead:
 			return asks("the HorizontalPodAutoscalers could not be read, so one may own these replicas")
 		case len(in.Autoscalers) > 0:
 			return asks("HorizontalPodAutoscaler %s targets it", in.Autoscalers[0].Name)
+		case from < 1:
+			return asks("the Deployment is scaled to 0 now; starting it again is asked")
+		case to > from*ScaleUpMaxFactor || to-from > ScaleUpMaxStep:
+			return asks("replicas %d → %d is more than quiet mode allows (at most ×%d and +%d)", from, to, ScaleUpMaxFactor, ScaleUpMaxStep)
 		}
 		v = QuietVerdict{Shape: ShapeScaleUp, What: fmt.Sprintf("replicas %d → %d", from, to)}
 	case all(paths, imagePath):
@@ -496,9 +496,17 @@ var servicePrefixWords = []string{
 
 var annotationKey = regexp.MustCompile(`^([a-z0-9]([-a-z0-9.]*[a-z0-9])?/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$`)
 
+// inertAnnotations are keys under a service prefix that nothing acts on:
+// kubernetes.io/change-cause is copied by the Deployment controller to the
+// new ReplicaSet and shown by `kubectl rollout history`, nothing more.
+var inertAnnotations = map[string]bool{"kubernetes.io/change-cause": true}
+
 // ServiceAnnotation says why an annotation key is not quiet ("" when it
 // is outside every service prefix kube-belay knows).
 func ServiceAnnotation(key string) string {
+	if inertAnnotations[key] {
+		return ""
+	}
 	if !annotationKey.MatchString(key) {
 		return "is not a plain annotation key"
 	}

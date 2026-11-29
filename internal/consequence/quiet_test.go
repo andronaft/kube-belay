@@ -393,7 +393,7 @@ func TestQuietFindingsAsk(t *testing.T) {
 
 func TestServiceAnnotation(t *testing.T) {
 	for key, service := range map[string]bool{
-		"note": false, "example.com/owner": false, "team.acme.io/oncall": false, "checksum/config": false,
+		"note": false, "example.com/owner": false, "kubernetes.io/change-cause": false, "kubernetes.io/change-cause2": true, "team.acme.io/oncall": false, "checksum/config": false,
 		"kubernetes.io/x": true, "a.kubernetes.io/x": true, "k8s.io/x": true, "b.k8s.io/x": true, "helm.sh/hook": true,
 		"meta.helm.sh/release-name": true, "service.beta.kubernetes.io/aws-load-balancer-type": true,
 		"nginx.ingress.kubernetes.io/rewrite-target": true, "alb.ingress.kubernetes.io/scheme": true,
