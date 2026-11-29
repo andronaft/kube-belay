@@ -184,6 +184,10 @@ type TTY struct {
 	In      *os.File
 	Console *Console
 	Bell    bool
+	// Notify, when set, is called with the first request of every prompt
+	// and how many more are in it (serve --notify shows a desktop
+	// notification). It must not block.
+	Notify func(first *Ask, more int)
 
 	mu      sync.Mutex
 	restore func()
@@ -280,6 +284,9 @@ func (t *TTY) askBatch(q *Queue, batch []*Ask) (bool, error) {
 	if t.Bell {
 		c.Bell()
 	}
+	if t.Notify != nil {
+		t.Notify(batch[0], len(batch)-1)
+	}
 	for {
 		c.Block(RenderBatch(batch))
 		key, err := t.key(BatchKeys(batch)+" ", batch[0].Done(), nil)
@@ -328,6 +335,9 @@ func (t *TTY) ask(a *Ask) (Verdict, error) {
 	c := t.Console
 	if t.Bell {
 		c.Bell()
+	}
+	if t.Notify != nil {
+		t.Notify(a, 0)
 	}
 	full := false
 	help := KeyHelp(a, !t.explained)
