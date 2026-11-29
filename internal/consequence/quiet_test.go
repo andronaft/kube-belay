@@ -685,6 +685,9 @@ func TestQuietAsks(t *testing.T) {
 		{"the running ReplicaSet on another template", "PATCH", qURL, before, qd(rep("replicas: 3\n  selector", "replicas: 4\n  selector")), func(in *Input) {
 			in.ReplicaSets = []map[string]any{{"spec": map[string]any{"replicas": float64(3), "template": map[string]any{"metadata": map[string]any{"labels": map[string]any{"app": "web", "pod-template-hash": "x"}}, "spec": map[string]any{"containers": []any{map[string]any{"name": "web", "image": "old:1.0"}}}}}}}
 		}, "not on the Deployment's current template"},
+		// Review round 7.
+		{"a timeout query", "PATCH", qURL + "?timeout=1ms", before, qd(rep("web:1.4.2", "web:1.4.3")), nil, "query parameter timeout"},
+		{"an unknown query", "PATCH", qURL + "?force=true", before, qd(rep("web:1.4.2", "web:1.4.3")), nil, "query parameter force"},
 	}
 	for _, c := range cases {
 		mods := []func(*Input){}
@@ -881,4 +884,18 @@ func TestRolloutSettled(t *testing.T) {
 	if why := RolloutSettled(d, nil, true); why != "" {
 		t.Fatal(why)
 	}
+}
+
+// Review round 7: known-safe query parameters, privileged: false and an
+// empty seLinuxOptions (hardened charts) pass; two containers' images in
+// one write ask.
+func TestQuietRound7(t *testing.T) {
+	before := qd(nil)
+	wantQuiet(t, "fieldManager", ShapeImageTag, quiet(t, "", "PATCH", qURL+"?fieldManager=kubectl-set&fieldValidation=Strict&pretty=true", before, qd(rep("web:1.4.2", "web:1.4.3"))))
+	hard := rep("          resources: {limits: {memory: 512Mi}}", "          resources: {limits: {memory: 512Mi}}\n          securityContext: {privileged: false, seLinuxOptions: {}, allowPrivilegeEscalation: false}")
+	wantQuiet(t, "hardened container", ShapeImageTag, quiet(t, "", "PATCH", qURL, qd(hard), qd(chain(hard, rep("web:1.4.2", "web:1.4.3")))))
+	sel := rep("          resources: {limits: {memory: 512Mi}}", "          resources: {limits: {memory: 512Mi}}\n          securityContext: {seLinuxOptions: {type: spc_t}}")
+	wantAsk(t, "an seLinuxOptions type", quiet(t, "", "PATCH", qURL, qd(sel), qd(chain(sel, rep("web:1.4.2", "web:1.4.3")))), "seLinuxOptions")
+	two := rep("        - name: web\n", "        - name: side\n          image: \"registry.example.com/shop/side:1.0.0\"\n        - name: web\n")
+	wantAsk(t, "two images", quiet(t, "", "PATCH", qURL, qd(two), qd(chain(two, rep("web:1.4.2", "web:1.4.3"), rep("side:1.0.0", "side:1.0.1")))), "2 containers")
 }

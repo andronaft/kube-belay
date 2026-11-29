@@ -1,18 +1,16 @@
 # Quiet mode: `serve --policy quiet` (experimental)
 
-**Quiet mode is experimental, and it is off unless you name a cluster for it.** On a development cluster that you
-name, it lets three narrow kinds of change through without a prompt; everything else is asked as with
-`--policy builtin`. It has been through six independent review rounds, and more are planned. Each round so far
-found a way to pass a write the person would not call harmless: round 1 a JSON patch that copied another registry's
-image into a Deployment after the dry run, and ConfigMap data that was a script a pod then ran; round 2 an
-"annotation" write that also re-sent `privileged: true` and so undid the person's hardening made a moment before,
-and annotation keys that tools act on (`janitor/ttl` makes kube-janitor delete the object); round 3 a race on the
-very field the quiet write sets (the person's newer image, stored in the milliseconds between kube-belay's dry run
-and its write, was overwritten by the older one). Each was closed by narrowing what passes, and since round 3 a
-quiet write carries a resourceVersion precondition (below). Round 4 found no silent harmful pass, and smaller faults
-in the counting and the doc; round 5 found three in the semantic guards (data volumes other than claims, a rollout
-that stops the only pod, a paused Deployment), all closed. Use it where an unwanted change costs you little. It is
-on `main`, not in a release.
+**Quiet mode is not shipped in this release.** It is experimental, kept on branch `feat/w3-quiet` for a later
+release, and off unless you name a cluster for it. On a development cluster that you name, it lets three narrow kinds
+of change through without a prompt; everything else is asked as with `--policy builtin`. Seven independent review
+rounds attacked it, and six found a way to pass a write the person would not call harmless: round 1 a JSON patch
+that copied another registry's image into a Deployment after the dry run, and ConfigMap data that was a script a pod
+then ran; round 2 an "annotation" write that also re-sent `privileged: true` and undid the person's hardening, and
+annotation keys tools act on; round 3 a race on the very field the quiet write sets; round 5 data volumes other than
+claims, a rollout that stops the only pod, a paused Deployment; round 6 a pod template checked against a deny list;
+round 7 an answer of 504 to a write the API server had stored. Round 4 found none. Each was closed by narrowing what
+passes; since round 3 a quiet write carries a resourceVersion precondition, and since round 6 the Deployment around
+the change is checked against an allowlist.
 
 ```bash
 kube-belay serve --context kind-dev --policy quiet --quiet-context kind-dev \
@@ -201,7 +199,7 @@ KB141's pod risks ask on top.
 | container (and init container) | `name`, `image`, `command`, `args`, `env`, `envFrom`, `livenessProbe`, `readinessProbe`, `startupProbe`, `lifecycle`, `imagePullPolicy`, `workingDir`, `terminationMessagePath`, `terminationMessagePolicy` | what runs inside the container |
 | | `ports` without `hostPort`, `resources` with only `limits` and `requests` (no `claims`), `volumeMounts` with `mountPropagation` only `None` | `subPath` and `subPathExpr` are allowed: they stay inside a pod-local volume |
 | | `stdin`, `stdinOnce`, `tty` false only; `restartPolicy: Always` on an init container (a sidecar) | |
-| | `securityContext` with only `allowPrivilegeEscalation: false`, `readOnlyRootFilesystem`, `runAsNonRoot`, `runAsUser`, `runAsGroup`, `capabilities.drop`, `seccompProfile` `RuntimeDefault` | `privileged`, `capabilities.add`, `procMount`, SELinux and Windows options ask |
+| | `securityContext` with only `allowPrivilegeEscalation: false`, `privileged: false`, `readOnlyRootFilesystem`, `runAsNonRoot`, `runAsUser`, `runAsGroup`, `capabilities.drop`, `seccompProfile` `RuntimeDefault`, an empty `seLinuxOptions` | `privileged: true`, `capabilities.add`, `procMount`, SELinux options with values and Windows options ask; hardened charts write `privileged: false` and `seLinuxOptions: {}` |
 
 **The rollout must be settled.** kube-belay reads the ReplicaSets the Deployment controls (an ownerReference to its
 uid). A scale up or an image upgrade asks when more than one of them has pods, when the one with pods is on another
@@ -254,9 +252,20 @@ off for the rest of the session**: a dry run that is not what the API server sto
 pass (review round 4: a webhook that changed the image to another registry and added `privileged: true` on real
 writes only was caught by this line).
 
+**Query parameters.** A quiet write may carry only `fieldManager`, `fieldValidation` and `pretty` in its query;
+anything else asks (review round 7: with `?timeout=1ms`, which `kubectl --request-timeout` also sends, the API
+server answered 504 and stored the write anyway).
+
+**When the answer is ambiguous.** A 409 is the precondition's refusal, and any other 4xx except 408 and 429 a
+refusal of the request: not stored, not counted, reserved pods given back. Every other answer (5xx, 408, 429, none at
+all) may mean the write was stored: it is a `!!!` line, counted, the reserved pods stay taken, and kube-belay reads the
+object to say which it was ("unchanged: not stored", "now holds what the dry run showed: stored", or "changed since;
+look at it"). The agent's text for kube-belay's own 502 says the write may have been stored, not that nothing has
+been changed.
+
 **When the API server does not answer.** If the forwarded write gets no answer (the connection fails, kube-belay's
-own 502 after 60 s), the line is a `!!!` line: `no answer from the API server; the write may have been stored; look at
-the object`, logged as `quiet_unknown`. It is not reported as an answer of the API server's.
+own 502 after 60 s), the line is a `!!!` line: `no answer from the API server; the write may have been stored`, with what reading the
+object told, logged as `quiet_unknown`. It is not reported as an answer of the API server's.
 
 **When the agent goes away.** Once kube-belay has decided to send a quiet write, it sends it and reads and checks
 the answer even if the agent's client has gone (review round 3: a disconnect in the right millisecond hid a stored
@@ -364,6 +373,21 @@ silent passes, all from one cause, the template around the diff checked against 
 Also: the pods a refused scale up reserved are given back, so the count on the QUIET line is what was added; server
 URLs are compared normalised.
 
+## Review round 7
+
+The seventh, confirming review (29.11.2026) proved one more pass, so quiet mode stays out of this release:
+
+| Finding | Fixed on the branch by |
+|---|---|
+| A quiet-eligible PATCH with `?timeout=900us…1500us` was answered 504 and stored; the line said "the API server answered HTTP 504, nothing counted", the pods were given back (27 added against the budget of 20), and no after-check ran | only `fieldManager`, `fieldValidation` and `pretty` in the query; every ambiguous answer counted as maybe stored, the object read to tell |
+| The agent's text for kube-belay's own 502 on a quiet write said "Nothing has been changed" | it says the write may have been stored |
+| Several containers' images could change in one quiet write | one container's image per write |
+| Hardened charts (`privileged: false`, `seLinuxOptions: {}`) asked | both allowed |
+
+Measured with it on real manifests (envtest `TestW3Review7Usefulness`): `kubectl create deployment`, `helm create`'s
+chart applied by kubectl, a restricted-profile and a hardened manifest all pass a quiet image upgrade and a 2 → 3
+scale up.
+
 ## What quiet mode does not promise
 
 - It is a closed list of changes kube-belay believes are harmless on a development cluster. "Harmless" depends on
@@ -379,10 +403,14 @@ URLs are compared normalised.
   kube-belay sees only volumes, and setting the old tag back does not undo such a migration.
 - A scale up may place pods on any node the template allows, and it costs CPU, memory and money on the cluster and
   on what the pods call; the 20-pod budget a session is the only bound.
+- A node chosen by name (`nodeAffinity` with `matchFields` on `metadata.name` of a control-plane node) is not seen:
+  only the control-plane role labels are.
+- A ReplicaSet that matches the Deployment's selector but is not yet adopted (no ownerReference) is not counted as
+  one of its ReplicaSets; the controller adopts it at its next sync.
 - Two serve instances keep separate counters (the flood limit, the pod budget, the scale bases, the noes).
 - The log grows by up to 64 KiB per quiet write (the body that went out) and is not rotated.
 - A write that changes nothing passes without a prompt in quiet mode as everywhere, with its limits
   ([threat-model.md](threat-model.md), E4).
-- Five of six review rounds found a way through. Assume the next one may too.
+- Six of seven review rounds found a way through. Assume the next one may too.
 - It does not make kube-belay a wall ([threat-model.md](threat-model.md)): everything that holds for the built-in
   defaults holds here, and quiet mode lets more through.

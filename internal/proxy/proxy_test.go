@@ -49,6 +49,9 @@ type fake struct {
 	// without an answer; delayReal waits before answering one.
 	dropReal  bool
 	delayReal time.Duration
+	// storeThenFail stores a persisted PATCH and then answers with that
+	// status (a 504 after the agent's ?timeout=).
+	storeThenFail int
 }
 
 func newFake() *fake {
@@ -199,6 +202,12 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			f.mu.Unlock()
 			time.Sleep(d)
 			f.mu.Lock()
+		}
+		if f.storeThenFail != 0 {
+			f.writes = append(f.writes, r.Method+" "+path+" "+string(body))
+			f.put(path, next)
+			statusJSON(w, f.storeThenFail, "timeout")
+			return
 		}
 		if f.dropReal {
 			f.writes = append(f.writes, r.Method+" "+path+" "+string(body))

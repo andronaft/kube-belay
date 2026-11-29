@@ -66,8 +66,8 @@ claude                                                                    # or a
 ```
 
 Want to watch a day of work before you gate it? `serve --observe` lets everything through and only reports what would
-have asked you ([observe mode](docs/getting-started.md#observe-mode-watch-a-real-day-of-work-first)). Experimental: on a
-dev cluster you name, `--policy quiet` lets three narrow changes through unasked and prints each ([docs/quiet.md](docs/quiet.md)).
+have asked you ([observe mode](docs/getting-started.md#observe-mode-watch-a-real-day-of-work-first)). Not shipped in this
+release: an experimental quiet mode for dev clusters, kept on a branch ([docs/quiet.md](docs/quiet.md)).
 
 ## What it explains today
 

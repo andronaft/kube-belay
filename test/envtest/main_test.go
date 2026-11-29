@@ -90,7 +90,10 @@ func (r *recorder) RoundTrip(req *http.Request) (*http.Response, error) {
 	r.sent = append(r.sent, sent{req.Method, req.URL.Path, req.URL.RawQuery, req.Header.Get("Content-Type"), hex.EncodeToString(sum[:]),
 		string(body), deleteopts.ServerDryRun(req.Method, req.URL.Query(), body)})
 	r.mu.Unlock()
-	return r.next.RoundTrip(req)
+	r.mu.Lock()
+	next := r.next
+	r.mu.Unlock()
+	return next.RoundTrip(req)
 }
 
 // writes returns the persisted (not dry-run) non-GET requests since mark.
@@ -108,6 +111,21 @@ func (r *recorder) writes(mark int) []sent {
 		}
 	}
 	return out
+}
+
+// swapNext puts wrap(next) in front of the API server for a test, and
+// returns the function that puts the old one back. Under the lock: the
+// proxy's requests read next concurrently.
+func (r *recorder) swapNext(wrap func(http.RoundTripper) http.RoundTripper) func() {
+	r.mu.Lock()
+	old := r.next
+	r.next = wrap(old)
+	r.mu.Unlock()
+	return func() {
+		r.mu.Lock()
+		r.next = old
+		r.mu.Unlock()
+	}
 }
 
 func (r *recorder) mark() int {

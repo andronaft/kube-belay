@@ -355,7 +355,7 @@ func TestQuietNoAnswerFromTheAPIServer(t *testing.T) {
 	h.fake.dropReal = true
 	h.fake.mu.Unlock()
 	h.do("PATCH", depPath, annPatch, nil)
-	if !strings.Contains(out.all(), "!!!") || !strings.Contains(out.all(), "no answer from the API server; the write may have been stored; look at the object") || strings.Contains(out.all(), "answered HTTP 502") {
+	if !strings.Contains(out.all(), "!!!") || !strings.Contains(out.all(), "no answer from the API server; the write may have been stored; the object now holds what the dry run showed: stored") || strings.Contains(out.all(), "answered HTTP 502") {
 		t.Fatalf("serve output:\n%s", out.all())
 	}
 	found := false
@@ -459,5 +459,46 @@ func TestQuietRefusedScaleUpGivesThePodsBack(t *testing.T) {
 	h.srv.qs.mu.Unlock()
 	if n != 0 {
 		t.Fatalf("%d pods counted", n)
+	}
+}
+
+// Review round 7: a 5xx answer to a quiet write may mean it was stored:
+// a !!! line, counted, pods kept, and the object read to tell which.
+func TestQuietAmbiguousAnswerIsMaybeStored(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		setup func(f *fake)
+		want  string
+	}{
+		{"stored, then 504", func(f *fake) { f.storeThenFail = 504 }, "stored"},
+		{"not stored, 503", func(f *fake) { f.failReal = 503 }, "not stored"},
+	} {
+		h, out := quietHarness(t, "")
+		h.fake.mu.Lock()
+		c.setup(h.fake)
+		h.fake.mu.Unlock()
+		h.do("PATCH", depPath, `{"spec":{"replicas":3}}`, nil)
+		h.srv.qs.mu.Lock()
+		pods, total := h.srv.qs.podsAdded, h.srv.qs.total
+		h.srv.qs.mu.Unlock()
+		if pods != 1 || total != 1 {
+			t.Errorf("%s: pods %d total %d", c.name, pods, total)
+		}
+		if !strings.Contains(out.all(), "!!!") || !strings.Contains(out.all(), "the write may have been stored") || !strings.Contains(out.all(), c.want) {
+			t.Errorf("%s: serve output:\n%s", c.name, out.all())
+		}
+	}
+}
+
+// Review round 7: kube-belay's own 502 for a quiet write does not tell the
+// agent that nothing has been changed.
+func TestQuietNoAnswerTextForTheAgent(t *testing.T) {
+	h, _ := quietHarness(t, "")
+	h.fake.mu.Lock()
+	h.fake.dropReal = true
+	h.fake.mu.Unlock()
+	r := h.do("PATCH", depPath, annPatch, nil)
+	if r.code != 502 || strings.Contains(r.body, "Nothing has been changed") || !strings.Contains(r.body, "may have been stored") {
+		t.Fatalf("%d %s", r.code, r.body)
 	}
 }

@@ -13,7 +13,7 @@ Wave 2: prompts that say something new, and one command to see what kube-belay s
   server's own rule); flags and environment variables that point the client elsewhere are refused or dropped;
   `-o json`, `--fail-on`. [docs/preview.md](docs/preview.md).
 - `serve --notify`: a desktop notification for every prompt (macOS `osascript`, Linux `notify-send`).
-- **Quiet mode (experimental)**, `serve --policy quiet --quiet-context <context> [--quiet-annotation-domain <domain>]`:
+- **Quiet mode (experimental, NOT SHIPPED in this release; on branch `feat/w3-quiet`)**, `serve --policy quiet --quiet-context <context> [--quiet-annotation-domain <domain>]`:
   off unless a context is named exactly (no wildcards; serve refuses to start when a name contains `prod`, or next to
   a policy file in `~/.config`). A merge or strategic merge patch passes without a prompt when its body sends only
   what its dry run changes and the whole diff is one of three changes: an annotation under a domain you named (or
@@ -24,8 +24,10 @@ Wave 2: prompts that say something new, and one command to see what kube-belay s
   API server refuses it if the object changed in between (the one case where kube-belay sends bytes other than the
   agent's; an asked write is sent as the agent sent it). Updates, server-side applies, JSON patches and directives
   other than `$setElementOrder` ask. Each is printed on its own line with its values and logged whole; the stored
-  result is compared afterwards; more than 20 in a minute switch it off (the slot is taken before sending). Six
-  review rounds; five found a way through, each closed by narrowing (round 6: the Deployment around the change is
+  result is compared afterwards; more than 20 in a minute switch it off (the slot is taken before sending). Seven
+  review rounds; six found a way through (round 7: a 504 to a stored write was counted as not stored; the branch now
+  asks for any query parameter but `fieldManager`, `fieldValidation`, `pretty`, and counts every ambiguous answer as
+  maybe stored), each closed by narrowing (round 6: the Deployment around the change is
   now checked against an allowlist of spec and pod template keys, the rollout must be settled, init container images
   ask, and quiet mode applies only in namespaces named with `--quiet-namespace`); scale ups ask from 1 and add at most
   20 pods a session;

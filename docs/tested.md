@@ -266,9 +266,9 @@ Not proven in wave 2: `preview` on kind or a cloud cluster; `preview` with Helm 
 
 Task 11: quiet mode ([quiet.md](quiet.md), **experimental**) and the removal of `[r]`. On branch `feat/w3-quiet`,
 not merged, not released. Tests: unit (`internal/…`) and envtest (kube-apiserver v1.34.1, the real kubectl v1.34.1,
-Helm 4.3.1 on this machine; envtest runs no controllers). Nothing here ran on kind or with a real agent. Six review
-rounds have attacked it; five found a way through (rounds 1, 2, 3, 5 and 6), each closed by narrowing; the fourth
-found no silent harmful pass (below).
+Helm 4.3.1 on this machine; envtest runs no controllers). Nothing here ran on kind or with a real agent. **Not shipped in this release.** Seven review
+rounds have attacked it; six found a way through (rounds 1, 2, 3, 5, 6 and 7), each closed by narrowing on this
+branch; the fourth found no silent harmful pass (below).
 
 | # | What | Test(s) | Proven on |
 |---|---|---|---|
@@ -287,6 +287,7 @@ found no silent harmful pass (below).
 | W3-13 | review round 4: an approved scale down only lowers the bound (after 2 → 4 quiet and an approved 4 → 3, 3 → 5 asks); a forward with no answer is a `!!!` line, "the write may have been stored", logged `quiet_unknown`, never "the API server answered 502"; the body that went out is logged whole (`verdict.sent`) and equals what the API server received; numbers keep their digits, invalid UTF-8 and trailing documents ask; a mismatch names the dry run's and the stored values and switches quiet mode off; serve waits for a quiet write in flight and says what is unknown about one still unfinished; `0.1` → `0.99` asks, `0.1.2` → `0.1.3` passes | fake upstream `TestQuietApprovedScaleDownNeverRaisesTheBase`, `TestQuietNoAnswerFromTheAPIServer`, `TestQuietLogsTheSentBody`, `TestQuietStoredResultIsChecked`, `TestQuietWaitAtShutdown`; `consequence` `TestConditionKeepsTheAgentsValues`, `TestSameRepoPinned` | unit |
 | W3-14 | review round 5: pods on `hostPath`, `nfs`, `iscsi`, `cephfs`, `csi` or a claim: a scale up and an image change ask (an `emptyDir` does not stop an upgrade); one replica with `maxSurge: 0` and `maxUnavailable` 25%, 1%, 1 or 100%: KB125 fires on the resolved fenceposts ("of 1 pod(s)") and the image change asks; a paused Deployment's image change asks, and `rollout resume` says at info that it rolls out what changed while paused; a scale from 1 and one with `maxSurge` 0 ask; the session's pod budget (18 of 20 shown on the line, then asked); a timed-out prompt blocks the object; a `dev` context for a `prod` context's server is refused | envtest `TestW3Review5…` (4 tests); fake upstream `TestQuietPodBudget`, `TestQuietTimeoutCountsAsANo`; `consequence` `TestFenceposts`, `TestResumeSaysWhatItReleases`, `TestQuietAsks`; `cli` `TestQuietProdServer` | unit, envtest |
 | W3-15 | review round 6: scale ups and image upgrades of pods that are `privileged`, `hostPID`, `hostIPC`, add `SYS_ADMIN`, select and tolerate the control plane, share a resource claim, mount a projected service-account token or trust bundle: asked; a plain Deployment as the API server stores it (every default filled in) is on the allowlist and its upgrade passes; a paused Deployment's scale up and one whose running ReplicaSet is on an `nfs` template (scale and image): asked; init container and sidecar images, a priority class, and namespaces not named (`traefik`, `rook-ceph`, `olm`, `dex`, `kong`, `sealed-secrets-x`): asked; 16 concurrent scale ups add at most 20 pods; a refused scale up gives its pods back; prod server URLs compared normalised; about 30 new unit cases over the allowlist, including an unknown key from a newer API | envtest `TestW3Review6…` (4 tests); fake upstream `TestQuietRefusedScaleUpGivesThePodsBack`; `consequence` `TestQuietAsks`, `TestRolloutSettled`; `cli` `TestQuietProdServerNormalised`, `TestQuietNamespaceCheck` | unit, envtest |
+| W3-16 | review round 7: a quiet candidate with `?timeout=` (`kubectl --request-timeout`) or any query parameter other than `fieldManager`, `fieldValidation`, `pretty` asks; a 5xx answer is a `!!!` line, counted, pods kept, and the object is read to tell stored from not stored (504 after storing: "stored"; 503 without: "not stored"); kube-belay's own 502 tells the agent the write may have been stored; two containers' images in one write ask; `privileged: false` and `seLinuxOptions: {}` pass, `seLinuxOptions` with a type asks; on real manifests (`kubectl create deployment`, `helm create`'s chart, restricted and hardened manifests) a quiet image upgrade and a 2 → 3 scale up pass; ReplicaSet layouts as the controller builds them: an equal active one and one at 0 pass, another image, two active and an annotation on the running template ask; the test harness's transport swap is locked (a data race the reviewer found under `-race`) | envtest `TestW3Review7…` (3 tests); fake upstream `TestQuietAmbiguousAnswerIsMaybeStored`, `TestQuietNoAnswerTextForTheAgent`; `consequence` `TestQuietRound7`, `TestQuietAsks` | unit, envtest |
 
 **Why the target of 8 is not met.** The 25 actions are this repo's own list (the plan's "25 routine actions" and
 "23 incident causes" are not in the repository), written by the author of quiet mode, who knew what it lets through,
@@ -359,6 +360,10 @@ budget and the fenceposts held, and proved four silent passes from one cause: th
 checked against a list of what to refuse. Fixed as a class: the Deployment's spec and pod template on an allowlist,
 the rollout state read from the ReplicaSets, init container images asked, quiet mode only in named namespaces
 (W3-15). The 25 actions (their namespace named) stay at 14 prompts, Helm at 11.
+
+**Review round 7** (the confirming round, 29.11.2026) proved one more pass: with `?timeout=` of about a millisecond
+the API server answered 504 and stored the write, and kube-belay counted it as not stored and gave the pods back
+(27 added against the 20 budget). With that, quiet mode stays out of this release. Fixed on the branch (W3-16).
 
 Left as they are: a controller that acts on keys under a domain the person named is not seen; a higher tag of the
 same major version that does not exist passes; an operator or Helm release that owns a Deployment puts its own values

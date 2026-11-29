@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"reflect"
 	"regexp"
 	"sort"
@@ -96,6 +97,10 @@ func Quiet(in *Input, findings []Finding) QuietVerdict {
 		return asks("namespace %s belongs to the cluster or its tooling", r.Namespace)
 	case !named(in.QuietNamespaces, r.Namespace):
 		return asks("namespace %s is not one you named with --quiet-namespace", r.Namespace)
+	case unsafeQuery(r.RawQuery) != "":
+		// Review round 7: with ?timeout=1ms the API server answered 504 and
+		// stored the write anyway.
+		return asks("the request carries the query parameter %s", unsafeQuery(r.RawQuery))
 	case sim.Err != nil || sim.Untrusted:
 		return asks("the dry run did not finish")
 	case sim.Rejected != nil:
@@ -638,6 +643,9 @@ func shapeOf(in *Input, gr string, paths []qpath, findings []Finding) QuietVerdi
 		if r.Subresource != "" || gr != "apps/deployments" {
 			return asks("a quiet image change is for Deployments only")
 		}
+		if len(paths) > 1 {
+			return asks("the images of %d containers change in one write; quiet mode takes one", len(paths))
+		}
 		if v := nonLocalVolume(before); v != "" {
 			// A new version may migrate the data on its volume, and that
 			// cannot be undone by setting the old tag back.
@@ -686,6 +694,28 @@ func shapeOf(in *Input, gr string, paths []qpath, findings []Finding) QuietVerdi
 		}
 	}
 	return v
+}
+
+// safeQuery are the query parameters a quiet write may carry.
+var safeQuery = map[string]bool{"fieldManager": true, "fieldValidation": true, "pretty": true}
+
+// unsafeQuery is the first query parameter not in safeQuery ("" for none).
+func unsafeQuery(raw string) string {
+	q, err := url.ParseQuery(raw)
+	if err != nil {
+		return "(unreadable)"
+	}
+	keys := make([]string, 0, len(q))
+	for k := range q {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if !safeQuery[k] {
+			return k
+		}
+	}
+	return ""
 }
 
 func named(list []string, ns string) bool {

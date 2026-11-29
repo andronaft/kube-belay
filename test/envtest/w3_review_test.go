@@ -112,13 +112,14 @@ func (h hookRT) RoundTrip(r *http.Request) (*http.Response, error) {
 // forwarded write.
 func (e *Env) afterDryRun(t *testing.T, path string, change func()) {
 	var once sync.Once
-	old := e.rec.next
-	e.rec.next = hookRT{next: old, fn: func(r *http.Request) {
-		if r.Method == "PATCH" && strings.Contains(r.URL.RawQuery, "dryRun=All") && strings.HasSuffix(r.URL.Path, path) {
-			once.Do(change)
-		}
-	}}
-	t.Cleanup(func() { e.rec.next = old })
+	restore := e.rec.swapNext(func(old http.RoundTripper) http.RoundTripper {
+		return hookRT{next: old, fn: func(r *http.Request) {
+			if r.Method == "PATCH" && strings.Contains(r.URL.RawQuery, "dryRun=All") && strings.HasSuffix(r.URL.Path, path) {
+				once.Do(change)
+			}
+		}}
+	})
+	t.Cleanup(restore)
 }
 
 // R1 (high): a JSON patch copies an annotation into the image; the

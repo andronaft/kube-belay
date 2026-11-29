@@ -61,19 +61,20 @@ spec:
 func (e *Env) afterNthDryRun(t *testing.T, suffix string, n int, change func()) {
 	var mu sync.Mutex
 	seen := 0
-	old := e.rec.next
-	e.rec.next = hookRT{next: old, fn: func(r *http.Request) {
-		if r.Method == "PATCH" && strings.Contains(r.URL.RawQuery, "dryRun=All") && strings.HasSuffix(r.URL.Path, suffix) {
-			mu.Lock()
-			seen++
-			fire := seen == n
-			mu.Unlock()
-			if fire {
-				change()
+	restore := e.rec.swapNext(func(old http.RoundTripper) http.RoundTripper {
+		return hookRT{next: old, fn: func(r *http.Request) {
+			if r.Method == "PATCH" && strings.Contains(r.URL.RawQuery, "dryRun=All") && strings.HasSuffix(r.URL.Path, suffix) {
+				mu.Lock()
+				seen++
+				fire := seen == n
+				mu.Unlock()
+				if fire {
+					change()
+				}
 			}
-		}
-	}}
-	t.Cleanup(func() { e.rec.next = old })
+		}}
+	})
+	t.Cleanup(restore)
 }
 
 // F1a: the person's image fix lands in the window. After the first dry run

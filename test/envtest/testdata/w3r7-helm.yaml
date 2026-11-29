@@ -1,0 +1,45 @@
+---
+# Source: hc/templates/deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rel-hc
+  labels:
+    helm.sh/chart: hc-0.1.0
+    app.kubernetes.io/name: hc
+    app.kubernetes.io/instance: rel
+    app.kubernetes.io/version: "1.16.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: hc
+      app.kubernetes.io/instance: rel
+  template:
+    metadata:
+      labels:
+        helm.sh/chart: hc-0.1.0
+        app.kubernetes.io/name: hc
+        app.kubernetes.io/instance: rel
+        app.kubernetes.io/version: "1.16.0"
+        app.kubernetes.io/managed-by: Helm
+    spec:
+      serviceAccountName: rel-hc
+      containers:
+        - name: hc
+          image: "nginx:1.16.0"
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 80
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /
+              port: http
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+

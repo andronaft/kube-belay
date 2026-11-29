@@ -144,8 +144,9 @@ var podSecurityContext = object(map[string]allowedValue{
 })
 
 var containerSecurityContext = object(map[string]allowedValue{
-	"allowPrivilegeEscalation": onlyFalse, "readOnlyRootFilesystem": anyValue, "runAsNonRoot": anyValue,
-	"runAsUser": anyValue, "runAsGroup": anyValue, "seccompProfile": seccompRuntimeDefault,
+	"allowPrivilegeEscalation": onlyFalse, "privileged": onlyFalse, "readOnlyRootFilesystem": anyValue, "runAsNonRoot": anyValue,
+	"seLinuxOptions": object(map[string]allowedValue{}), // only empty: hardened charts write {}
+	"runAsUser":      anyValue, "runAsGroup": anyValue, "seccompProfile": seccompRuntimeDefault,
 	"capabilities": object(map[string]allowedValue{"drop": anyValue}),
 })
 

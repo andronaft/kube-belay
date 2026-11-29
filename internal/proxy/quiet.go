@@ -418,6 +418,12 @@ func (s *Server) forwardQuiet(w http.ResponseWriter, p *request, v consequence.Q
 		s.quietDone(p, v, code, mismatch, p.r.Context().Err() != nil)
 	}()
 	s.normal.ServeHTTP(buf, out)
+	if na.err != nil && !buf.overflow {
+		// kube-belay's own 502: not "nothing has been changed" for a write
+		// that was sent.
+		writeStatus(w, http.StatusBadGateway, metav1.StatusReasonServiceUnavailable, message.QuietNoAnswer(p.id), req)
+		return
+	}
 	if buf.code == 0 {
 		return // the client went away or the API server did not answer; nothing is written to it
 	}
@@ -463,7 +469,10 @@ func (s *Server) quietDone(p *request, v consequence.QuietVerdict, code int, mis
 		BodySHA256: req.BodySHA256, Status: code})
 	switch {
 	case code == -1:
-		msg := "no answer from the API server; the write may have been stored; look at the object"
+		s.qs.mu.Lock()
+		s.qs.total++
+		s.qs.mu.Unlock()
+		msg := "no answer from the API server; the write may have been stored; " + s.storedOrNot(p)
 		s.printf("%s  !!!    %s %s %s passed quietly (%s), but %s", s.clock(), p.id, req.Action(), target, what, msg)
 		s.logEvent(audit.Event{Event: "quiet_unknown", Req: p.id, Context: s.Up.Context, Method: req.Method, Path: req.Path, Target: req.Target(),
 			BodySHA256: req.BodySHA256, Note: msg})
@@ -475,9 +484,22 @@ func (s *Server) quietDone(p *request, v consequence.QuietVerdict, code int, mis
 		s.releasePods(podsAdded(p))
 		s.printf("%s  write  QUIET  %s %s %s: %s; refused by the API server (changed in between), not counted", s.clock(), p.id, req.Action(), target, what)
 		return
-	case code/100 != 2:
+	case code >= 400 && code < 500 && code != http.StatusRequestTimeout && code != http.StatusTooManyRequests:
+		// A refusal of the request itself: nothing was stored.
 		s.releasePods(podsAdded(p))
-		s.printf("%s  write  QUIET  %s %s %s: %s; the API server answered HTTP %d, nothing counted", s.clock(), p.id, req.Action(), target, what, code)
+		s.printf("%s  write  QUIET  %s %s %s: %s; the API server refused it (HTTP %d), nothing counted", s.clock(), p.id, req.Action(), target, what, code)
+		return
+	case code/100 != 2:
+		// 5xx, 408, 429, anything else: the write may have been stored
+		// (review round 7: a 504 after a ?timeout= with the write stored).
+		// Counted, pods kept, and the object is read to tell.
+		s.qs.mu.Lock()
+		s.qs.total++
+		s.qs.mu.Unlock()
+		msg := fmt.Sprintf("the API server answered HTTP %d; the write may have been stored; %s", code, s.storedOrNot(p))
+		s.printf("%s  !!!    %s %s %s passed quietly (%s), but %s", s.clock(), p.id, req.Action(), target, what, msg)
+		s.logEvent(audit.Event{Event: "quiet_unknown", Req: p.id, Context: s.Up.Context, Method: req.Method, Path: req.Path, Target: req.Target(),
+			BodySHA256: req.BodySHA256, Status: code, Note: msg})
 		return
 	}
 	s.qs.mu.Lock()
@@ -683,4 +705,29 @@ func (s *Server) WaitQuiet(d time.Duration) int {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+}
+
+// storedOrNot reads the object after a quiet write with an ambiguous answer
+// and says whether it was stored: the precondition makes any write the API
+// server stored move the resourceVersion from the one in the body.
+func (s *Server) storedOrNot(p *request) string {
+	r := p.req
+	path := "/apis/apps/" + url.PathEscape(r.Version) + "/namespaces/" + url.PathEscape(r.Namespace) + "/" + url.PathEscape(r.Resource) + "/" + url.PathEscape(r.Name)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cur, code, err := s.Sim.Get(ctx, path)
+	switch {
+	case err != nil || code != http.StatusOK:
+		return "kube-belay could not read the object to tell; look at it"
+	case kobj.Str(cur, "metadata", "resourceVersion") == p.sim.BeforeRV:
+		return "the object is unchanged (resourceVersion " + p.sim.BeforeRV + "): not stored"
+	case r.Subresource == "scale":
+		want, _ := kobj.Int(p.sim.After, "spec", "replicas")
+		if got, ok := kobj.Int(cur, "spec", "replicas"); ok && got == want {
+			return fmt.Sprintf("the Deployment now has %d replicas, what the write asked: stored", got)
+		}
+	case consequence.QuietStoredDiffers(&classify.Request{Group: r.Group, Resource: r.Resource}, p.sim.After, cur) == "":
+		return "the object now holds what the dry run showed: stored"
+	}
+	return "the object changed since (resourceVersion " + kobj.Str(cur, "metadata", "resourceVersion") + "), not to what the dry run showed; look at it"
 }

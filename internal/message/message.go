@@ -245,6 +245,12 @@ func QuietWarning(id, what string) string {
 	return fmt.Sprintf("kube-belay: request %s passed without asking your user, under quiet mode, which your user turned on for this cluster: kube-belay recognised it as %s. It is logged", id, consequence.SafeText(what, 200))
 }
 
+// QuietNoAnswer is the text when a quiet write was sent and the API server
+// gave no answer: it may have been stored.
+func QuietNoAnswer(id string) string {
+	return fmt.Sprintf("kube-belay: request %s was sent to the API server under quiet mode, and no answer came back: it may have been stored. Do not send it again; tell your user, who sees in the kube-belay terminal what is known.", id)
+}
+
 // QuietMismatchWarning goes with a quiet write whose stored result is not
 // what its dry run showed. It is said after the fact: the write happened.
 func QuietMismatchWarning(id, what string) string {
