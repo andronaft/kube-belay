@@ -52,10 +52,11 @@ users. Privileged containers, host namespaces, `hostPath` and dangerous capabili
 ## Keys
 
 `y` yes (with a critical finding, `y` and then the word `yes`), `n` no, `m` no with a note for the agent, `d` the
-details (the whole request body, every exec argument), `r` yes to this and the rest (see
-[how-it-works.md](how-it-works.md#one-answer-for-plain-writes-of-one-command-r)), and `p` no and pause the agent
-(only during a burst of asks, see [how-it-works.md](how-it-works.md#many-asks-in-a-short-time)); the box says what
-`r` covers. There is no key that approves "similar" writes for a while (`a` was removed in v0.3). The key line names the
+details (the whole request body, every exec argument), and `p` no and pause the agent (only during a burst of asks,
+see [how-it-works.md](how-it-works.md#many-asks-in-a-short-time)). No key approves more than the request on screen:
+`a` ("yes to similar writes for 10 minutes") was removed in v0.3, `r` ("yes to this and the rest") in wave 3, with
+the list of several waiting writes that went with it. In quiet mode a write that is asked has a line
+`Quiet mode: asked, because …` ([quiet.md](quiet.md)). The key line names the
 request it answers (`#5 delete persistentvolumeclaim/data in shop. Approve? …`), and lines about other requests wait
 until you have answered.
 

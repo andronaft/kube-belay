@@ -66,7 +66,8 @@ claude                                                                    # or a
 ```
 
 Want to watch a day of work before you gate it? `serve --observe` lets everything through and only reports what would
-have asked you ([observe mode](docs/getting-started.md#observe-mode-watch-a-real-day-of-work-first)).
+have asked you ([observe mode](docs/getting-started.md#observe-mode-watch-a-real-day-of-work-first)). On a dev cluster
+you name, `--policy quiet` lets four kinds of ordinary change through unasked and counts them ([docs/quiet.md](docs/quiet.md)).
 
 ## What it explains today
 

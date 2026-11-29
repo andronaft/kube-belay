@@ -17,7 +17,9 @@ the stored object field by field: [how-it-works.md](how-it-works.md#no-prompt-wh
 - Before round 3 the list also held changes, LoadBalancer Services with externalIPs, HPAs, PDBs, Ingresses and
   kube-system ConfigMaps such as `aws-auth`, and those passed unseen.
 
-Today's list: [how-it-works.md](how-it-works.md#one-answer-for-plain-writes-of-one-command-r).
+Wave 3 removed `[r]`, and the list of several waiting writes whose yes covered the same, once quiet mode existed:
+every write that asks is answered on its own ([how-it-works.md](how-it-works.md#one-answer-one-request),
+[quiet.md](quiet.md)).
 
 ## Secrets written back
 

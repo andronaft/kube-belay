@@ -83,9 +83,9 @@ terminal; the agent's own responses are forwarded raw, warnings included.
 
 ### 1.4 Helm
 
-Each write Helm sends is dry-run and judged on its own. `[r]` (yes to the rest) covers the new ConfigMaps,
-ServiceAccounts and ClusterIP Services of one Helm command, never Deployments, Secrets, changes or deletes (see 5.2),
-and the prompt labels Helm release records (`sh.helm.release.v1.<release>.v<revision>`, and the
+Each write Helm sends is dry-run, judged and asked on its own (until wave 3, `[r]` covered the new ConfigMaps,
+ServiceAccounts and ClusterIP Services of one Helm command; in quiet mode, a change of a listed kind passes, see
+[quiet.md](quiet.md)), and the prompt labels Helm release records (`sh.helm.release.v1.<release>.v<revision>`, and the
 `owner=helm` list that reads them) as Helm's bookkeeping.
 
 **Release grant** (`internal/proxy/helm.go`, round 2, narrowed in round 3). Helm's first request of each command is a
@@ -112,7 +112,8 @@ chart) and `helm uninstall` (ran a hook nobody saw), R4-C1. A simpler rule was c
 the writes the same connection made: Helm writes the record before the objects, so at the record's create there is
 nothing to check it against yet. What is left: kube-belay does not check that the objects later written match the
 record's list, and it does not dry-run the record's objects at once. envtest `TestR2HelmPromptCounts`: install, upgrade
-and uninstall of `helm create`'s chart, 12 prompts (11 with `[r]`; 10 and 9 before round 4); rollback 3. Hooks of kind
+and uninstall of `helm create`'s chart, 11 prompts (10 in quiet mode; 12 after round 4, 10 and 9 before it, one less
+with `[r]` until wave 3); rollback 2. Hooks of kind
 Job or Pod are not tested.
 
 ---
@@ -307,17 +308,13 @@ H2; round 2, R2-M4), and `Printf` makes every string argument one line, so only 
 line (R2-H4). While a prompt is up the console is held: other lines wait until the answer (at most 200, then
 counted), and the key line names the request it answers (R2-M1).
 
-Several asks from one client (the same TCP connection and user agent) that wait at the same time are shown as one
-list, the most severe first, each with its changed fields and ⚠ facts, with `[y]` yes to the **plain** ones (and the
-rest), `[n]` no to all, `[o]` one by one. `[r]` on a single ask (a write in a namespace without a high finding, not in
-`kube-system`, `kube-public` or `kube-node-lease`) approves it and starts "the rest": up to 20 more plain writes from
-the same connection in the same namespace pass, 10 s idle and 2 minutes at most, each still dry-run, printed and logged
-with its count. Plain is `approve.RestCovers`: the creation of a **new** object (the dry run read none) of kind
-ConfigMap, ServiceAccount or Event, or a Service of type ClusterIP without externalIPs, with no finding above info, in a
-namespace that is not one of the three. Round 2's list also held updates, patches, Services of every type, PVCs,
-Ingresses, HPAs and PDBs, and the round-3 review showed each doing harm unseen (R3-H2). Pods and everything with a pod
-template, RBAC, Secrets, custom resources (their operators may start pods), webhooks, CRDs, nodes and namespaces were
-never covered (R2-H1).
+Every ask is answered on its own. Until wave 3 there were two ways to answer more than one: several asks from one
+client that waited together were shown as one list whose `[y]` approved the **plain** ones, and `[r]` on a single
+ask approved it and up to 20 more plain writes (creates of new ConfigMaps, ServiceAccounts, Events and ClusterIP
+Services without externalIPs) from the same connection. Round 2's list also held updates, patches, Services of every
+type, PVCs, Ingresses, HPAs and PDBs, and the round-3 review showed each doing harm unseen (R3-H2). Both went once
+quiet mode existed (`consequence.Quiet`, [quiet.md](quiet.md)): it decides on the dry-run diff of one write, on
+contexts the person names, and never on a create.
 
 When more than 10 asks were raised in the last minute (`approve.FloodAsks`; everything on the session's kubeconfig
 counts), the box says how many and offers `[p]`: no, and for 5 minutes every request that would ask is refused by
@@ -540,7 +537,7 @@ watch per object, or the audit log of the API server, would see more and is for 
 - `kube-belay run -- <agent>` and a separate `watch` window (the approver interface is ready for it); a read-only
   status socket; `policy explain`; `init claude`.
 - Helm release-aware review (one review of a whole release); a list of a whole `kubectl apply` before its first write
-  (kubectl sends one write at a time and waits, so v0.1 offers `[r]` instead).
+  (kubectl sends one write at a time and waits, so v0.1 offered `[r]` instead, removed in wave 3).
 - Rules KB118, KB132, KB134; ServiceAccount power summaries for workloads; managedFields owners for
   `force` server-side apply; consumers of a changed ConfigMap.
 - resourceVersion / uid preconditions on the forwarded request (v0.1 re-reads right before forwarding instead).
@@ -602,7 +599,7 @@ multi-user or remote approvals; non-Kubernetes traffic; any model deciding or ex
 | Re-simulate on a stale resourceVersion in v0.2 | In v0.1: re-read before forwarding, re-ask on change, and bind late grants to the resourceVersion | The task required "a write changed between approval and retry is asked again" |
 | A client that disconnects removes its ask | The ask stays; a later yes becomes a one-shot grant | An agent killed by its own tool timeout retries; the person's answer should still count |
 | Blast fast path for common owner chains, 10 s cache | Discovery-driven owner graph for every namespaced delete, 30 s discovery cache | One correct path is simpler; fast enough on envtest; revisit with numbers from big clusters |
-| Helm: per-write asks plus an `a` key "approve the rest of this operation" | Per-write asks; a client's record reads and status-only record writes pass after a yes to the release's record read (genuine records only); each record create is asked with its decoded object and hook list (KB154); `[r]` covers new plain objects | The grant is the smallest step that removed most prompts (round 2), narrowed in rounds 3 and 4 |
+| Helm: per-write asks plus an `a` key "approve the rest of this operation" | Per-write asks; a client's record reads and status-only record writes pass after a yes to the release's record read (genuine records only); each record create is asked with its decoded object and hook list (KB154); every object is asked (`[r]` covered new plain objects until wave 3) | The grant is the smallest step that removed most prompts (round 2), narrowed in rounds 3 and 4 |
 | A read-only status socket in v0.1 | None | Nothing the agent can call exists in v0.1 |
 | Rules LS117, LS118, LS132, LS134, LS141 in v0.2 | KB117 and KB141 shipped (rounds 3 and 2); KB118, KB132, KB134 planned | — |
 | `belay.yaml` "first match wins" with action `hold` (product note) | Strictest wins; actions `allow`/`ask`/`deny` | Lead's decision: order-independent rules cannot be weakened by an `allow` placed first |

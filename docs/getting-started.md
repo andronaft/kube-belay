@@ -56,7 +56,7 @@ kube-belay v0.2.0-7-g8414a41-dirty
   cluster   envtest (https://127.0.0.1:57183/, Kubernetes v1.34.1)
   proxy     https://127.0.0.1:57366  (session envtest-3df84a)
   rules     built-in defaults: reads pass; Secret reads, writes, exec and port-forward wait for you
-            a write that changes something waits for you, unless your [r] or Helm yes covers it
+            a write that changes something waits for you, unless your Helm yes covers it
   wait      a held request waits 1m40s, then the agent is told to wait for you
   log       ~/.local/state/kube-belay/audit
   agent     export KUBECONFIG=~/.local/state/kube-belay/try/agent.kubeconfig
@@ -66,7 +66,9 @@ Run your agent in another terminal with that KUBECONFIG. Approve here. Ctrl-C st
 ```
 
 The second `rules` line is printed only when the policy weakens nothing; a no-op and a dry run change nothing, and
-what `[r]` and a Helm release yes cover is in [how-it-works.md](how-it-works.md#what-passes-without-you).
+what a Helm release yes covers is in [how-it-works.md](how-it-works.md#what-passes-without-you). On a development
+cluster, `--policy quiet --quiet-context <that context>` lets four kinds of ordinary change through without a prompt
+([quiet.md](quiet.md)).
 Reads that pass are counted, not printed one by one (`N read(s) passed since …`); `kube-belay serve --show-reads`
 prints each one. Every read is in the log either way.
 

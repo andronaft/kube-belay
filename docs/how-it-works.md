@@ -36,9 +36,9 @@ agent ──kubectl / helm / client-go──▶ kube-belay on 127.0.0.1 (session
 ## What passes without you
 
 With the built-in rules, reads pass, and the only writes that pass without you are ones whose dry run stores exactly
-the object that is already there, the agent's own dry runs, the writes you cover with `[r]`, and, after you
-approve a release's record read, that client's reads of the release's records and its record writes that change only
-a record's status (all below). Secret values, exec, port-forward and every other write wait for you, Helm record
+the object that is already there, the agent's own dry runs, and, after you approve a release's record read, that
+client's reads of the release's records and its record writes that change only a record's status (all below). In
+quiet mode (`--policy quiet` on a context you name) four kinds of change pass too ([quiet.md](quiet.md)). Secret values, exec, port-forward and every other write wait for you, Helm record
 writes that change what a release manages or runs included; token requests (TokenRequest, certificate approval,
 service-account and bootstrap token Secrets) and impersonation are refused.
 
@@ -83,8 +83,8 @@ the budget's cause or message (throttling) is still KB152 "could not preview", a
 ## `kubectl drain`
 
 The cordon is an ordinary write to the node, and asked. Each eviction is shown as `EVICT pod/<name> (eviction)` and
-judged as a delete of that pod (KB104, KB105…), with which controller starts a new one. `[r]` is not
-offered for it. An eviction a budget refuses is answered as above.
+judged as a delete of that pod (KB104, KB105…), with which controller starts a new one. An eviction a budget
+refuses is answered as above.
 
 ## No prompt when nothing changes
 
@@ -94,23 +94,14 @@ decision is made on the dry run and the request is then forwarded as it is: a pa
 applies to whatever is stored at that moment, so a controller's change in between can make it a real write, and the
 real call runs admission webhooks again. That window is not closed in v0.1.
 
-## One answer for plain writes of one command: `[r]`
+## One answer, one request
 
-`[r]` approves this write and up to 20 more **creates of new** ConfigMaps, ServiceAccounts, Events and ClusterIP
-Services without externalIPs in the same namespace from the same client connection, each with no finding above info,
-each printed in the serve terminal; it ends after 10 s without a write or after 2 minutes. Not names the cluster gives
-meaning to: a new Service `kubernetes` or `kube-dns`, a ConfigMap `kube-root-ca.crt`, a ServiceAccount `default` are
-asked (the kubelet gives the address of a Service `kubernetes` to every new pod of the namespace as the API
-server's). A new ClusterIP Service whose selector matches pods that already run is still covered: it adds an
-in-cluster name for those pods and moves no existing traffic. Everything else is asked on its own: changes to
-existing objects, deletes, every other kind (pods and workloads, RBAC, Secrets, PVCs, Ingresses, HPAs, PDBs,
-EndpointSlices, Endpoints, Gateway API objects, custom resources), anything with a finding, and **anything in
-`kube-system`, `kube-public` or `kube-node-lease`**, where `[r]` and a batch yes are not offered at all. Writes from
-one client that wait at the same time are shown as one list, the dangerous first, with their changed fields and ⚠
-facts.
-
-There was a second key, `[a]` ("yes to similar writes for 10 minutes"). It was removed in v0.3: a yes covers the
-request it answers. `[r]` goes too once quiet mode exists ([history.md](history.md#wave-2)).
+A yes covers the request it answers, and nothing after it. There were two keys that covered more: `[a]` ("yes to
+similar writes for 10 minutes", removed in v0.3) and `[r]` ("yes to this and the rest": up to 20 more creates of
+new ConfigMaps, ServiceAccounts, Events and ClusterIP Services from the same connection), removed in wave 3 with the
+list that showed several waiting writes of one client together. kubectl sends one write at a time, so one `kubectl
+apply` of five objects is five prompts. On a development cluster, quiet mode lets a closed list of ordinary changes
+through instead ([quiet.md](quiet.md)); it never covers a create.
 
 ## Secret names are not Secret values
 
@@ -157,7 +148,8 @@ the rest of the manifests' text. A forged revision with the same object names an
 info; your own `helm rollback` to that revision would apply it. Only genuine records (the name, the type, the namespace) reach Helm with their
 values: any other Secret is removed from the answer. The grant starts from nothing else: not from a chart object's
 annotation, a label, or the User-Agent. `helm install`, `upgrade` and `uninstall` of `helm create`'s chart
-(ServiceAccount, Service, Deployment, a test hook) ask **11 times** (10 with `[r]`): each command's first record read,
+(ServiceAccount, Service, Deployment, a test hook) ask **11 times** (10 in quiet mode, where the upgrade's scale up
+passes): each command's first record read,
 the install's record create (the release-level review: it lists the chart's objects and hooks), the objects, and
 every delete. `helm rollback` asks 2 (the read and the Deployment). kube-belay does not
 check that a record's objects are the ones you approve one by one afterwards; you see the list once, in the record

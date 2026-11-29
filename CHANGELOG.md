@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-Wave 2: prompts that say something new, and one command to see what kube-belay says. Not released; `main` only.
+Wave 2: prompts that say something new, and one command to see what kube-belay says. Wave 3 (task 11): quiet mode,
+and `[r]` removed. Not released; `main` only.
 
 ### New
 
@@ -12,6 +13,15 @@ Wave 2: prompts that say something new, and one command to see what kube-belay s
   server's own rule); flags and environment variables that point the client elsewhere are refused or dropped;
   `-o json`, `--fail-on`. [docs/preview.md](docs/preview.md).
 - `serve --notify`: a desktop notification for every prompt (macOS `osascript`, Linux `notify-send`).
+- **Quiet mode**, `serve --policy quiet --quiet-context <context>`: on contexts named exactly (no wildcards; serve
+  refuses to start when the context, its kubeconfig cluster or its server host contains `prod`), a patch or update
+  passes without a prompt when its whole dry-run diff against the stored object is one of four changes: an annotation
+  outside service prefixes on a Deployment, StatefulSet, DaemonSet or ConfigMap; more replicas (at most ×2 and +10) on
+  a Deployment no autoscaler targets; one pinned image tag to another of the same repository; the data of a ConfigMap
+  no tool is known to read. No finding above info, nothing that could not be checked, no create, delete or subresource
+  but `/scale`, no new or growing server-side apply owner. Each is logged with its shape, counted in the serve
+  terminal, and the agent is told. On this repo's own list of 25 everyday actions: 10 prompts, 20 without it (the
+  plan's target was 8). [docs/quiet.md](docs/quiet.md).
 - Ten consequence rules for writes that had "no known risk": KB122 StatefulSet scale-down (the pods that stop, the
   claims its controller deletes), KB123 image tag `latest` or none, KB124 resources removed or a memory limit lowered,
   KB125 `maxUnavailable: 100%`, KB126 a finalizer removed, KB127 a PodDisruptionBudget deleted, KB128 replicas set by
@@ -23,14 +33,19 @@ Wave 2: prompts that say something new, and one command to see what kube-belay s
 - **KB102 (data loss, critical) fires in three more cases**: a StatefulSet scale-down with `whenScaled: Delete` (on
   kind, scale 3 → 2 destroyed a volume and the prompt said "no known risk"); a write that stops the last pod a claim
   already being deleted was waiting for; removing the last finalizer of such a claim.
-- **`[a]` ("yes to similar for 10 minutes") is removed.** A yes covers the request it answers. `[r]` stays for now.
+- **`[a]` ("yes to similar for 10 minutes") is removed.** A yes covers the request it answers.
+- **`[r]` ("yes to this and the rest") is removed**, with the list of several waiting writes whose `y` approved the
+  plain ones. Every write that asks is answered on its own: one `kubectl apply` of five ConfigMaps is five prompts.
+  Helm install, upgrade and uninstall of `helm create`'s chart: 11 prompts (10 with `[r]` before; 10 in quiet mode).
 - **KB154**: a Helm release record that follows a stored revision is compared with it. The same objects and hooks is
   info and passes on the release grant, so an ordinary `helm upgrade` asks once less (11 prompts for install, upgrade
   and uninstall of `helm create`'s chart, 12 before). An added object, an added or changed hook, a changed RBAC
   object or a pod spec that newly reaches its node stays high. Known limit: other changes in the manifests' text of a
   forged revision are not seen; a `helm rollback` to it would apply them.
-- With the new rules, some writes that had no finding now have one at high, so `[r]` and the Helm grant do not cover
-  them, and a policy rule with `severityAtLeast: high` now matches them.
+- With the new rules, some writes that had no finding now have one at high, so the Helm grant and quiet mode do not
+  cover them, and a policy rule with `severityAtLeast: high` now matches them.
+- The session summary counts writes that passed quietly; the audit verdict of such a write is `"by": "quiet"` with a
+  `shape`. A HorizontalPodAutoscaler list of more than one page now counts as not read in full.
 
 ## v0.2.0 (2026-11-28)
 

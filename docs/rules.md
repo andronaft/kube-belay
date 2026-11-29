@@ -15,8 +15,9 @@ agent can write a policy there (serve says when it ignores one). The `rules` lin
 defaults that ask or allow where the built-in asks or denies (impersonation and token requests too, and ask rules that
 name those classes), switched-off consequence rules, raised thresholds, allow rules, a missing critical-findings rule.
 While `serve` runs it reads the file every 3 seconds; a change is printed and logged, never loaded. `--policy builtin`
-always uses the built-in defaults. A commented example is [examples/belay.yaml](../examples/belay.yaml); it lets
-writes through on `kind-*` contexts.
+always uses the built-in defaults. `--policy quiet` is the built-in defaults plus quiet mode on the contexts named
+with `--quiet-context`: four recognised kinds of change pass without a prompt there ([quiet.md](quiet.md)). A
+commented example is [examples/belay.yaml](../examples/belay.yaml); it lets writes through on `kind-*` contexts.
 
 ## belay.yaml
 
@@ -98,7 +99,7 @@ weakens nothing (a weaker one must be named), else its built-in defaults (`kube-
 | KB155 | a custom resource (any API group Kubernetes does not serve itself) is deleted: kube-belay does not know what its controller does then | high |
 
 `kubectl drain`: each eviction is shown as `EVICT pod/<name> (eviction)` and judged as a delete of that pod (KB104,
-KB105…), with which controller starts a new one. `[r]` is not offered for it. An eviction that a
+KB105…), with which controller starts a new one. An eviction that a
 PodDisruptionBudget does not allow right now is answered with a 403 naming the budget, without asking
 ([how-it-works.md](how-it-works.md#kubectl-drain)).
 
