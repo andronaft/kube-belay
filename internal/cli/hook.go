@@ -172,19 +172,38 @@ func hookDecide(in io.Reader, budget time.Duration) hookDecision {
 	if why != "" {
 		return ask("kube-belay did not preview this command: " + why + ". Nothing was run.")
 	}
-	if why := hookRefuses(c); why != "" {
-		return ask("kube-belay did not preview this command: " + why + ". Nothing was run.")
+	// Rendering a chart runs its templates, which read files (--set-file,
+	// -f, .Files) into what the preview prints and can fetch (a
+	// values.schema.json $ref, getHostByName): review round 2, N2 and N3.
+	// The hook previews only Helm commands that act on stored releases.
+	if client == "helm" && !hookHelmPaths[c.path] {
+		return ask("kube-belay did not preview this command: rendering a chart runs its templates and can read files and fetch before you agree. To see what it would change, run yourself: kube-belay preview -- helm …. Nothing was run.")
 	}
 	// The client runs where the agent's command would: relative -f paths
-	// and chart folders mean the same.
-	if hin.Cwd != "" {
-		if st, err := os.Stat(hin.Cwd); err != nil || !st.IsDir() || !filepath.IsAbs(hin.Cwd) {
-			return ask("kube-belay did not preview this command: the folder it would run in (" + hookText(hin.Cwd, 120) + ") is not an existing absolute folder here. Nothing was run.")
-		}
+	// mean the same files.
+	if hin.Cwd == "" || !filepath.IsAbs(hin.Cwd) {
+		return ask("kube-belay did not preview this command: the hook's input names no absolute folder for it to run in. Nothing was run.")
 	}
-	if why := clientBinary(client, hin.Cwd); why != "" {
+	if st, err := os.Stat(hin.Cwd); err != nil || !st.IsDir() {
+		return ask("kube-belay did not preview this command: the folder it would run in (" + hookText(hin.Cwd, 120) + ") is not an existing folder here. Nothing was run.")
+	}
+	if why := hookRefuses(c, hin.Cwd); why != "" {
 		return ask("kube-belay did not preview this command: " + why + ". Nothing was run.")
 	}
+	bin, why := clientBinary(client, hin.Cwd)
+	if why != "" {
+		return ask("kube-belay did not preview this command: " + why + ". Nothing was run.")
+	}
+	// The flag table is for one version of each client: another version's
+	// flags may be read wrong.
+	version, err := hookClientVersion(client, bin)
+	if err != nil {
+		return ask("kube-belay did not preview this command: it could not read the version of " + hookText(bin, 120) + " (" + hookText(err.Error(), 120) + "). Nothing else was run.")
+	}
+	if mm := majorMinor(version); mm != generatedVersions[client] {
+		return ask(fmt.Sprintf("kube-belay did not preview this command: this build knows kubectl %s and Helm %s, yours is %s %s (%s). Nothing else was run.", generatedVersions["kubectl"], generatedVersions["helm"], client, hookText(version, 40), hookText(bin, 120)))
+	}
+	who := hookText(bin, 120) + " " + hookText(version, 40)
 
 	pargs := []string{"-o", "json", "--settle", "3s", "--timeout", clientTimeout(budget).String()}
 	if kctx != "" {
@@ -223,7 +242,7 @@ func hookDecide(in io.Reader, budget time.Duration) hookDecision {
 		d.ran = true
 		return d
 	}
-	d := previewDecision(r.out, r.serr, r.code)
+	d := previewDecision(r.out, r.serr, r.code, who)
 	d.ran = true
 	return d
 }
@@ -457,15 +476,29 @@ func takeContext(c *clientCommand) (args []string, kctx, why string) {
 	return args, kctx, ""
 }
 
+// hookHelmPaths are the Helm commands the hook previews: they act on
+// releases stored in the cluster and render no chart, read no values file
+// and fetch nothing (their flags are only the release's name, the
+// revision, and how to wait).
+var hookHelmPaths = set("uninstall", "rollback")
+
 // hookLocalFlags are flags the hook does not preview because the client
-// would fetch from, or read its configuration from, where the agent says,
-// before the person has agreed to anything. preview itself allows them (a
-// person at a terminal runs preview on purpose); the hook runs the agent's
-// text unasked. Flags that write files or start programs are refused by
-// preview itself.
+// would read a file, fetch, or take its configuration from where the agent
+// says, before the person has agreed to anything, and could put what it
+// read into the request or into what the preview reports (review round 2,
+// N2). preview itself allows them (a person at a terminal runs preview on
+// purpose); the hook runs the agent's text unasked. Flags that write files
+// or start programs are refused by preview itself.
 var hookLocalFlags = map[string]map[string]string{
 	"kubectl": {
-		"kustomize": "a kustomization can name remote bases that kubectl would fetch",
+		"kustomize":     "a kustomization can name remote bases that kubectl would fetch",
+		"from-file":     "it reads local files into the object",
+		"from-env-file": "it reads a local file into the object",
+		"patch-file":    "it reads a local file into the patch",
+		"template":      "it reads a template file",
+		"raw":           "it sends a file as it is, past the object checks",
+		"cert":          "it reads a local file into the Secret",
+		"key":           "it reads a local file into the Secret",
 	},
 	"helm": {
 		"repo":              "it fetches the chart from a repository the command names",
@@ -476,8 +509,11 @@ var hookLocalFlags = map[string]map[string]string{
 	},
 }
 
+// hookMaxFiles bounds the files of a -f folder the hook checks.
+const hookMaxFiles = 2000
+
 // hookRefuses says why the hook does not run a command preview accepts.
-func hookRefuses(c *clientCommand) string {
+func hookRefuses(c *clientCommand, cwd string) string {
 	for _, a := range c.args {
 		if strings.Contains(a, "://") {
 			return "it names a URL (" + hookText(a, 80) + "), which the client would fetch before you agreed to anything"
@@ -489,6 +525,21 @@ func hookRefuses(c *clientCommand) string {
 		}
 		if f.value == "-" {
 			return "--" + f.name + " - reads standard input, which the hook does not have"
+		}
+		if f.name == "output" {
+			o := strings.ToLower(f.value)
+			for _, p := range []string{"go-template-file", "templatefile", "template-file", "jsonpath-file"} {
+				if strings.HasPrefix(o, p) {
+					return "-o " + p + " reads a template file, before you agreed to anything"
+				}
+			}
+		}
+	}
+	for _, f := range c.flags {
+		if c.client == "kubectl" && f.name == "filename" {
+			if why := insideFolder(f.value, cwd); why != "" {
+				return "-f " + hookText(f.value, 80) + ": " + why
+			}
 		}
 	}
 	for _, a := range c.args {
@@ -502,21 +553,82 @@ func hookRefuses(c *clientCommand) string {
 	return ""
 }
 
-// clientBinary checks the kubectl or helm the preview would run: it must be
-// found on PATH as an absolute path (Go's lookup refuses a PATH entry like
-// "." that resolves in the current folder), and not inside the folder the
-// agent works in, which the agent can write.
-func clientBinary(client, cwd string) string {
+// insideFolder checks a -f path: a regular file, or a folder of regular
+// files and folders, inside cwd after symlinks are resolved. The client
+// reads what -f names outside any sandbox; a file there that is not the
+// agent's (a kubeconfig, a manifest of someone else's) must not become a
+// request or a finding before the person agreed (review round 2).
+func insideFolder(p, cwd string) string {
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(cwd, p)
+	}
+	outside := "it is outside the folder the command runs in; the hook reads only files there"
+	if !within(filepath.Clean(p), filepath.Clean(cwd)) {
+		return outside
+	}
+	root, err := filepath.EvalSymlinks(cwd)
+	if err != nil {
+		return "the command's folder cannot be resolved"
+	}
+	real, err := filepath.EvalSymlinks(p)
+	if err != nil {
+		return "it does not exist or cannot be resolved"
+	}
+	if !within(real, root) {
+		return outside + " (after its symlinks)"
+	}
+	st, err := os.Lstat(real)
+	if err != nil {
+		return "it cannot be read"
+	}
+	if st.Mode().IsRegular() {
+		return ""
+	}
+	if !st.IsDir() {
+		return "it is not a regular file"
+	}
+	n := 0
+	bad := ""
+	_ = filepath.WalkDir(real, func(path string, d os.DirEntry, err error) error {
+		n++
+		switch {
+		case err != nil:
+			bad = "a file in it cannot be read"
+		case n > hookMaxFiles:
+			bad = fmt.Sprintf("it holds more than %d files", hookMaxFiles)
+		case d.Type()&os.ModeSymlink != 0:
+			bad = "it holds a symlink (" + hookText(path, 80) + "); the hook reads only regular files"
+		case !d.IsDir() && !d.Type().IsRegular():
+			bad = "it holds something that is not a regular file (" + hookText(path, 80) + ")"
+		}
+		if bad != "" {
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	return bad
+}
+
+func within(p, dir string) bool {
+	rel, err := filepath.Rel(dir, p)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// clientBinary finds the kubectl or helm the preview would run: on PATH
+// as an absolute path (Go's lookup refuses a PATH entry like "." that
+// resolves in the current folder), and not inside the folder the agent
+// works in, which the agent can write. It returns the path, or why not.
+func clientBinary(client, cwd string) (string, string) {
 	bin, err := exec.LookPath(client)
 	if err != nil {
 		if errors.Is(err, exec.ErrDot) {
-			return fmt.Sprintf("the %s on PATH is in the current folder (a relative PATH entry), which the agent can write", client)
+			return "", fmt.Sprintf("the %s on PATH is in the current folder (a relative PATH entry), which the agent can write", client)
 		}
-		return fmt.Sprintf("%s is not on the hook's PATH", client)
+		return "", fmt.Sprintf("%s is not on the hook's PATH", client)
 	}
 	real, err := filepath.EvalSymlinks(bin)
 	if err != nil {
-		return fmt.Sprintf("the %s on PATH cannot be resolved", client)
+		return "", fmt.Sprintf("the %s on PATH cannot be resolved", client)
 	}
 	for _, dir := range []string{cwd, os.Getenv("CLAUDE_PROJECT_DIR")} {
 		if dir == "" {
@@ -526,13 +638,16 @@ func clientBinary(client, cwd string) string {
 			dir = d
 		}
 		for _, p := range []string{bin, real} {
-			if rel, err := filepath.Rel(dir, p); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-				return fmt.Sprintf("the %s on PATH (%s) is inside the project folder, which the agent can write", client, hookText(p, 120))
+			if within(p, dir) {
+				return "", fmt.Sprintf("the %s on PATH (%s) is inside the project folder, which the agent can write", client, hookText(p, 120))
 			}
 		}
 	}
-	return ""
+	return bin, ""
 }
+
+// hookClientVersion reads the client's version (tests replace it).
+var hookClientVersion = clientVersion
 
 // hookText makes text from the cluster, the agent or the client safe for a
 // permission prompt: one line, every control, bidi and invisible character
@@ -557,7 +672,7 @@ var hookServerText = map[string]string{
 }
 
 // previewDecision turns preview's JSON report into the hook's answer.
-func previewDecision(out []byte, serr string, code int) hookDecision {
+func previewDecision(out []byte, serr string, code int, who string) hookDecision {
 	var rep previewReport
 	if code != 0 && code != 3 || json.Unmarshal(out, &rep) != nil {
 		first := strings.TrimSpace(serr)
@@ -572,7 +687,7 @@ func previewDecision(out []byte, serr string, code int) hookDecision {
 	var b strings.Builder
 	// The context and server first: the Bash tool's shell may use another
 	// kubeconfig or an alias, and then this is not the cluster it changes.
-	fmt.Fprintf(&b, "kube-belay preview on context %s (%s), a dry run; nothing was changed: ", hookText(rep.Context, 60), hookText(rep.Cluster, 80))
+	fmt.Fprintf(&b, "kube-belay preview with %s on context %s (%s), a dry run; nothing was changed: ", who, hookText(rep.Context, 60), hookText(rep.Cluster, 80))
 	type item struct {
 		f      consequence.Finding
 		target string

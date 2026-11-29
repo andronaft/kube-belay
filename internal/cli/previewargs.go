@@ -1,11 +1,16 @@
 package cli
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
+	"time"
 )
 
 // What `kube-belay preview` lets a client command be. The client runs with
@@ -107,6 +112,7 @@ var previewClients = map[string]previewClient{
 			"kube-as-user": whyIdentity, "kube-as-group": whyIdentity,
 			"post-renderer": whyProgram, "post-renderer-args": whyProgram,
 			"output-dir":        whyWrites,
+			"enable-dns":        "it lets the chart's templates look up host names, which a preview must not do",
 			"dependency-update": "it fetches the chart's dependencies and writes them into the chart folder, which a preview must not do",
 		},
 	},
@@ -262,7 +268,13 @@ func parseClient(argv []string, allowContext bool) (*clientCommand, error) {
 		a := rest[j]
 		switch {
 		case a == "--":
-			j = len(rest) // what follows is not a flag (kubectl run … -- cmd)
+			// What follows is not a flag: the container's command of
+			// kubectl run and create deployment|job|cronjob. Nowhere else,
+			// so that no "--" can hide a word from the checks below.
+			if !dashDashPaths[client+" "+path] {
+				return nil, fmt.Errorf("%s %s: \"--\" is not allowed in a preview here (only for the container command of kubectl run and create deployment, job or cronjob)", client, path)
+			}
+			j = len(rest)
 		case strings.HasPrefix(a, "--"):
 			name, value, hasValue := strings.Cut(a[2:], "=")
 			takes, known := fs.long[name]
@@ -280,6 +292,9 @@ func parseClient(argv []string, allowContext bool) (*clientCommand, error) {
 				j++
 				value = rest[j]
 				n = 2
+			}
+			if value == "--" {
+				return nil, errDashDashValue(client, name)
 			}
 			cmd.flags = append(cmd.flags, flagUse{name, value, at, n})
 		case strings.HasPrefix(a, "-") && len(a) > 1:
@@ -303,14 +318,27 @@ func parseClient(argv []string, allowContext bool) (*clientCommand, error) {
 						j++
 						value, n = rest[j], 2
 					}
+					if value == "--" {
+						return nil, errDashDashValue(client, long)
+					}
 					cmd.flags = append(cmd.flags, flagUse{long, value, at, n})
 					break
 				}
 				if k+1 < len(a) && a[k+1] == '=' {
+					if a[k+2:] == "--" {
+						return nil, errDashDashValue(client, long)
+					}
 					cmd.flags = append(cmd.flags, flagUse{long, a[k+2:], at, 1})
 					break
 				}
 				cmd.flags = append(cmd.flags, flagUse{long, "", at, 1})
+			}
+		default:
+			// `kubectl create -f x` and `apply -f x` take no other word: a
+			// word there is what kubectl would look up as a child or a
+			// create-plugin.
+			if _, hasKids := spec.children[path]; hasKids {
+				return nil, fmt.Errorf("%s %s: %q is not a flag or a flag's value; %s %s takes none, and kubectl would look it up as a subcommand", client, path, a, client, path)
 			}
 		}
 	}
@@ -318,10 +346,10 @@ func parseClient(argv []string, allowContext bool) (*clientCommand, error) {
 	// finds a child by the first word that does not look like a flag, by
 	// its own cruder reading of flags, so no word may be a child's name.
 	if kids, ok := spec.children[path]; ok {
+		// Every argument, also after a "--" and as a flag's value: cobra's
+		// lookup lets a flag that takes a value swallow a "--" and then
+		// finds the child after it (review of the hook, round 2, N1).
 		for _, a := range rest {
-			if a == "--" {
-				break
-			}
 			for _, k := range append(append(append([]string{}, kids...), spec.notRun[path]...), keys(spec.aliases[path])...) {
 				if a == k {
 					return nil, fmt.Errorf("%s %s: %q would be taken for the subcommand %s %s %s; give the subcommand right after %s", client, path, a, client, path, k, path)
@@ -416,6 +444,13 @@ func PreviewCheckPath(argv []string, allowContext bool) (string, error) {
 	return c.path, nil
 }
 
+// dashDashPaths are the command paths where "--" may end the flags.
+var dashDashPaths = set("kubectl run", "kubectl create deployment", "kubectl create job", "kubectl create cronjob")
+
+func errDashDashValue(client, flag string) error {
+	return fmt.Errorf("%s --%s --: \"--\" as a flag's value is refused in a preview; kubectl and Helm would find a subcommand after it that the check did not", client, flag)
+}
+
 func contains(list []string, w string) bool {
 	for _, x := range list {
 		if x == w {
@@ -441,15 +476,18 @@ var previewEnvDrop = []string{
 	"HELM_KUBE*", "HELM_DRIVER*", "HELM_NAMESPACE", "HELM_PLUGINS", "HELM_POST_RENDERER*", "PATH",
 }
 
-// clientPath is the PATH the client gets: the folder of the client itself
-// and the system folders, nothing relative and nothing the agent's
-// project or PATH adds. kubectl looks for plugins on PATH and Helm for
-// programs; neither needs anything else (kubectl diff runs diff from the
-// system folders).
-func clientPath(bin string) string {
-	parts := []string{filepath.Dir(bin)}
+// clientPath is the PATH the client gets: the system folders only (the
+// client itself is started by its absolute path). Not the client's own
+// folder: /opt/homebrew/bin, say, holds every program the person
+// installed, an editor among them (review of the hook, round 2). kubectl
+// looks for plugins on PATH; in a preview it needs no program (its
+// kubeconfig has a token, so it runs no exec credential plugin: those of
+// the person's kubeconfig run in kube-belay's own connection), except
+// diff for kubectl diff, which is in /usr/bin. Helm's plugins are off.
+func clientPath() string {
+	var parts []string
 	for _, d := range []string{"/usr/bin", "/bin", "/usr/sbin", "/sbin"} {
-		if st, err := os.Stat(d); err == nil && st.IsDir() && d != parts[0] {
+		if st, err := os.Stat(d); err == nil && st.IsDir() {
 			parts = append(parts, d)
 		}
 	}
@@ -512,3 +550,53 @@ func insertBeforeDashDash(args []string, flag string) []string {
 // PreviewFlagTable is the generated flag table, for the envtest test that
 // measures it again on the real clients.
 func PreviewFlagTable() map[string]map[string]string { return generatedFlags }
+
+// clientVersion runs `kubectl version --client -o json` or `helm version
+// --short` and returns the version ("v1.34.1"). It runs with the system
+// PATH, no kubeconfig and kuberc off, in its own process group, for at
+// most 5 s.
+func clientVersion(client, bin string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	args := []string{"version", "--short"}
+	if client == "kubectl" {
+		args = []string{"version", "--client", "-o", "json"}
+	}
+	cmd := exec.CommandContext(ctx, bin, args...)
+	home, _ := os.UserHomeDir()
+	cmd.Env = []string{"PATH=" + clientPath(), "HOME=" + home, "KUBECONFIG=" + filepath.Join(os.TempDir(), "kube-belay-no-kubeconfig"), "KUBECTL_KUBERC=false"}
+	cmd.Dir = os.TempDir()
+	setProcessGroup(cmd)
+	out, err := cmd.Output()
+	killProcessGroup(cmd)
+	if err != nil {
+		return "", err
+	}
+	if client == "kubectl" {
+		var v struct {
+			ClientVersion struct {
+				GitVersion string `json:"gitVersion"`
+			} `json:"clientVersion"`
+		}
+		if err := json.Unmarshal(out, &v); err != nil || v.ClientVersion.GitVersion == "" {
+			return "", fmt.Errorf("kubectl version said %q", strings.TrimSpace(string(out)))
+		}
+		return v.ClientVersion.GitVersion, nil
+	}
+	v := strings.TrimSpace(string(out))
+	if v == "" {
+		return "", fmt.Errorf("helm version said nothing")
+	}
+	return v, nil
+}
+
+var versionRE = regexp.MustCompile(`^v?(\d+)\.(\d+)\.`)
+
+// majorMinor is "1.34" for "v1.34.1", "" when it is not a version.
+func majorMinor(v string) string {
+	m := versionRE.FindStringSubmatch(v)
+	if m == nil {
+		return ""
+	}
+	return m[1] + "." + m[2]
+}

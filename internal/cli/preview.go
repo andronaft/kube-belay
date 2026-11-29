@@ -77,9 +77,14 @@ type previewReport struct {
 	// protocol upgrade): what they would do was not previewed.
 	RefusedRequests []string `json:"refusedRequests"`
 	Client          string   `json:"client"`
-	ExitCode        int      `json:"clientExitCode"`
-	Stopped         string   `json:"clientStopped,omitempty"`
-	Note            string   `json:"note,omitempty"`
+	ClientPath      string   `json:"clientPath"`
+	ClientVersion   string   `json:"clientVersion"`
+	// VersionWarning is set when the client is not the version whose flags
+	// kube-belay knows: a flag may then be read wrong.
+	VersionWarning string `json:"versionWarning,omitempty"`
+	ExitCode       int    `json:"clientExitCode"`
+	Stopped        string `json:"clientStopped,omitempty"`
+	Note           string `json:"note,omitempty"`
 }
 
 // Preview runs `kube-belay preview`.
@@ -124,6 +129,14 @@ func preview(parent context.Context, args []string, stdin io.Reader, workDir str
 	if err != nil {
 		fmt.Fprintf(stderr, "kube-belay preview: %s is not on PATH\n", client)
 		return 1
+	}
+	cver, verr := clientVersion(client, bin)
+	vwarn := ""
+	switch {
+	case verr != nil:
+		vwarn = fmt.Sprintf("kube-belay could not read the version of %s (%v): it knows the flags of %s %s only, and a flag of another version may be read wrong", bin, verr, client, generatedVersions[client])
+	case majorMinor(cver) != generatedVersions[client]:
+		vwarn = fmt.Sprintf("this %s is %s; kube-belay knows the flags of %s %s only, and a flag of another version may be read wrong: check the command yourself", client, cver, client, generatedVersions[client])
 	}
 
 	// Every transport to the API server carries reads and dry runs only.
@@ -187,7 +200,7 @@ func preview(parent context.Context, args []string, stdin io.Reader, workDir str
 		fmt.Fprintln(stderr, "kube-belay preview:", err)
 		return 1
 	}
-	cmd.Env = previewEnv(os.Environ(), kc, noPlugins, clientPath(bin))
+	cmd.Env = previewEnv(os.Environ(), kc, noPlugins, clientPath())
 	// The client gets a process group of its own, and the whole group is
 	// killed when the preview stops it and when it ends: nothing it
 	// started outlives the preview (or the hook that runs it).
@@ -235,7 +248,7 @@ wait:
 
 	mu.Lock()
 	defer mu.Unlock()
-	rep := previewReport{Command: append([]string{client}, cargs...), Context: up.Context, Cluster: up.Server.String(), Client: client, Stopped: stopped, Note: note, Writes: []previewWrite{}, RefusedRequests: append([]string{}, refusedReqs...)}
+	rep := previewReport{Command: append([]string{client}, cargs...), Context: up.Context, Cluster: up.Server.String(), Client: client, ClientPath: bin, ClientVersion: cver, VersionWarning: vwarn, Stopped: stopped, Note: note, Writes: []previewWrite{}, RefusedRequests: append([]string{}, refusedReqs...)}
 	var ee *exec.ExitError
 	if errors.As(werr, &ee) {
 		rep.ExitCode = ee.ExitCode()
@@ -296,6 +309,10 @@ wait:
 func previewText(w io.Writer, rep *previewReport, asks []*approve.Ask, version string, full bool, clientErr string) {
 	fmt.Fprintf(w, "kube-belay preview: %s\n", consequence.SafeText(strings.Join(rep.Command, " "), 300))
 	fmt.Fprintf(w, "  cluster   %s (%s, Kubernetes %s)\n", rep.Context, rep.Cluster, version)
+	fmt.Fprintf(w, "  client    %s %s\n", rep.ClientPath, rep.ClientVersion)
+	if rep.VersionWarning != "" {
+		fmt.Fprintf(w, "  WARNING   %s\n", rep.VersionWarning)
+	}
 	fmt.Fprintf(w, "  NOTHING WAS CHANGED. Reads went to the cluster. Every write stopped at kube-belay: it was sent to the\n  API server as a dry run only (dryRun=All), and %s got the dry run's answer.\n", rep.Client)
 	if rep.Note != "" {
 		fmt.Fprintf(w, "  (%s)\n", rep.Note)

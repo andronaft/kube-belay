@@ -7,6 +7,10 @@ package cli
 // client accepts there ("s|long" when it has a one-letter form), "=v"
 // when it takes the next argument as its value and "=b" when it takes a
 // value only after "=" (booleans, and flags such as --dry-run).
+
+// generatedVersions are the major.minor versions the table was measured on.
+var generatedVersions = map[string]string{"kubectl": "1.34", "helm": "4.3"}
+
 var generatedFlags = map[string]map[string]string{
 	"kubectl": {
 		"annotate":                      "A|all-namespaces=b R|recursive=b all=b allow-missing-template-keys=b as-group=v as-uid=v as=v cache-dir=v certificate-authority=v client-certificate=v client-key=v cluster=v context=v disable-compression=b dry-run=b field-manager=v field-selector=v f|filename=v insecure-skip-tls-verify=b kubeconfig=v k|kustomize=v list=b local=b log-flush-frequency=v l|selector=v match-server-version=b n|namespace=v overwrite=b o|output=v password=v profile-output=v profile=v request-timeout=v resource-version=v show-managed-fields=b s|server=v template=v tls-server-name=v token=v user=v username=v vmodule=v v|v=v warnings-as-errors=b",

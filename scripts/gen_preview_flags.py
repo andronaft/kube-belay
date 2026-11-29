@@ -79,10 +79,17 @@ def takes_value(client, path, flag, tmp):
 
 def table(client, paths, tmp):
     rows = {}
+    globals_ = flags(client, "options", tmp) if "kubectl" in os.path.basename(client) else []
+    if "kubectl" in os.path.basename(client) and not globals_:
+        sys.exit(f"{client} options: no flags parsed (an older or newer help format?)")
     for path in paths:
         names = flags(client, path, tmp)
-        if "kubectl" in os.path.basename(client):
-            names += flags(client, "options", tmp)
+        if not names:
+            # An old help format (kubectl 1.21 prints flags differently) or
+            # a command this client does not have: fail, do not write an
+            # empty row that would refuse or misread every flag.
+            sys.exit(f"{client} {path}: no flags parsed from --help (an older or newer help format, or no such command)")
+        names += globals_
         ent = []
         seen = set()
         for short, long in names:
@@ -100,7 +107,17 @@ def table(client, paths, tmp):
 
 
 def version(argv, tmp):
-    return run(argv, tmp).strip().splitlines()[0]
+    out = run(argv, tmp).strip().splitlines()
+    if not out:
+        sys.exit(f"{argv}: no version")
+    return out[0]
+
+
+def major_minor(v):
+    m = re.search(r"v?(\d+)\.(\d+)\.", v)
+    if not m:
+        sys.exit(f"cannot read a version from {v!r}")
+    return f"{m.group(1)}.{m.group(2)}"
 
 
 def main():
@@ -119,6 +136,10 @@ def main():
     print("// client accepts there (\"s|long\" when it has a one-letter form), \"=v\"")
     print("// when it takes the next argument as its value and \"=b\" when it takes a")
     print("// value only after \"=\" (booleans, and flags such as --dry-run).")
+    print("")
+    print("// generatedVersions are the major.minor versions the table was measured on.")
+    print(f'var generatedVersions = map[string]string{{"kubectl": "{major_minor(kv)}", "helm": "{major_minor(hv)}"}}')
+    print("")
     print("var generatedFlags = map[string]map[string]string{")
     for name, rows in (("kubectl", k), ("helm", h)):
         print(f"\t{name!r}: {{".replace("'", '"'))

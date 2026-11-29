@@ -14,6 +14,7 @@ func TestPreviewCommandAllowed(t *testing.T) {
 		{"kubectl scale deploy/web --namespace=delete --replicas=0", "kubectl", "scale", "scale deploy/web --namespace=delete --replicas=0"},
 		{"kubectl patch deploy web -nshop -v 6 -p {}", "kubectl", "patch", "patch deploy web -nshop -v 6 -p {}"},
 		{"kubectl run x --image=busybox -- sh -c --server=http://x", "kubectl", "run", "run x --image=busybox -- sh -c --server=http://x"},
+		{"kubectl create job j --image=busybox -- sleep 10", "kubectl", "create job", "create job j --image=busybox -- sleep 10"},
 		{"kubectl get pods -l app=svc -o wide -A", "kubectl", "get", "get pods -l app=svc -o wide -A"},
 		{"kubectl apply -Rf dir --dry-run --validate", "kubectl", "apply", "apply -Rf dir --dry-run --validate"},
 		{"kubectl create -f x.yaml", "kubectl", "create", "create -f x.yaml"},
@@ -111,6 +112,19 @@ func TestPreviewCommandRefused(t *testing.T) {
 		"kubectl --context prod delete ns x":               "--context is not allowed", // preview has its own --context
 		"helm --kube-context prod uninstall web":           "--kube-context is not allowed",
 		"kubectl -A get pods":                              "may come before the subcommand",
+		// Review round 2, N1: "--" as a flag's value hid the child that
+		// cobra then ran (an editor on the object's YAML).
+		"kubectl apply --field-manager -- edit-last-applied configmap/cm1 -n ns": "as a flag's value is refused",
+		"kubectl apply -n ns --template -- edit-last-applied configmap/cm1":      "as a flag's value is refused",
+		"kubectl create --template -- token default":                             "as a flag's value is refused",
+		"kubectl apply -f x --field-manager=--":                                  "as a flag's value is refused",
+		"kubectl apply -f -- edit-last-applied":                                  "as a flag's value is refused",
+		"kubectl apply -f x -- edit-last-applied":                                "is not allowed in a preview here",
+		"kubectl delete ns x --":                                                 "is not allowed in a preview here",
+		"helm uninstall web --":                                                  "is not allowed in a preview here",
+		"kubectl create -f x.yaml --dry-run=client token":                        "look it up as a subcommand",
+		"kubectl create -f x.yaml --dry-run=client cfg":                          "takes none",
+		"helm install web ./chart --enable-dns":                                  "--enable-dns is not allowed",
 		// Unknown flags are refused, not guessed.
 		"kubectl apply -k kz --enable-helm --helm-command=./evil": "--enable-helm is not a flag kube-belay knows",
 		"kubectl delete ns x --frobnicate":                        "--frobnicate is not a flag kube-belay knows",
@@ -125,9 +139,9 @@ func TestPreviewCommandRefused(t *testing.T) {
 		"helm get":               "needs one of its subcommands",
 		// cobra finds a child by the first word that is not a flag, by its
 		// own reading of flags: no word may be a child's name.
-		"kubectl create -f x.yaml secret generic s": `"secret" would be taken for the subcommand`,
+		"kubectl create -f x.yaml secret generic s": "look it up as a subcommand",
 		"kubectl create -Rf secret":                 `"secret" would be taken for the subcommand`,
-		"kubectl apply -f x edit-last-applied":      "would be taken for the subcommand",
+		"kubectl apply -f x edit-last-applied":      "look it up as a subcommand",
 		// F7: editors.
 		"kubectl apply edit-last-applied deploy/web": "does not run kubectl apply edit-last-applied",
 		"kubectl create -f x.yaml --edit":            "starts your editor",
@@ -207,7 +221,17 @@ func TestPreviewEnv(t *testing.T) {
 	if strings.Count(got, "PATH=") != 1 {
 		t.Errorf("PATH twice: %s", got)
 	}
-	if p := clientPath("/opt/homebrew/bin/kubectl"); !strings.HasPrefix(p, "/opt/homebrew/bin") || strings.Contains(p, ".:") {
-		t.Errorf("clientPath: %s", p)
+	// System folders only: not the client's own folder (review round 2:
+	// /opt/homebrew/bin holds an editor and every program the person
+	// installed), nothing relative.
+	for _, d := range strings.Split(clientPath(), ":") {
+		if d != "/usr/bin" && d != "/bin" && d != "/usr/sbin" && d != "/sbin" {
+			t.Errorf("clientPath has %q: %s", d, clientPath())
+		}
+	}
+	for v, mm := range map[string]string{"v1.34.1": "1.34", "v4.3.1+gc0d08d0": "4.3", "1.21.4": "1.21", "nonsense": "", "v1.3": ""} {
+		if got := majorMinor(v); got != mm {
+			t.Errorf("majorMinor(%q) = %q", v, got)
+		}
 	}
 }

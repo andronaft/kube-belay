@@ -32,6 +32,10 @@ func fakeClients(t *testing.T) (dir, marker string) {
 	}
 	t.Setenv("PATH", dir)
 	t.Setenv("CLAUDE_PROJECT_DIR", "")
+	// The fakes are of the version the flag table is for.
+	old := hookClientVersion
+	hookClientVersion = func(client, bin string) (string, error) { return "v" + generatedVersions[client] + ".0", nil }
+	t.Cleanup(func() { hookClientVersion = old })
 	return dir, marker
 }
 
@@ -111,10 +115,14 @@ func decideCmd(t *testing.T, cwd, cmd string) hookDecision {
 func TestHookRecordedInputs(t *testing.T) {
 	fakeClients(t)
 	cwd := testCwd(t)
+	if err := os.WriteFile(filepath.Join(cwd, "deploy.yaml"), []byte("kind: x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	calls := fakePreview(t, map[string]string{
 		"kubectl delete namespace shop":                        "delete-data-loss.report.json",
 		"kubectl apply -f deploy.yaml -n shop":                 "apply.report.json",
 		"helm upgrade web ./chart -n shop --set image.tag=1.2": "helm-upgrade.report.json",
+		"helm uninstall web -n shop":                           "helm-uninstall.report.json",
 	})
 	for _, c := range []struct {
 		file, decision string
@@ -123,7 +131,9 @@ func TestHookRecordedInputs(t *testing.T) {
 	}{
 		{"delete-data-loss.json", "ask", true, []string{"nothing was changed", "1 write(s), worst finding critical", "CRITICAL KB101 deletes namespace shop", "CRITICAL KB102", "HIGH KB104", "… and 1 more finding(s)", "not checked against this preview"}},
 		{"apply.json", "ask", true, []string{"2 write(s), worst finding high", "HIGH KB114 replicas 3 → 0", "1 write(s) with no finding"}},
-		{"helm-upgrade.json", "ask", true, []string{"3 write(s), worst finding warn", "warn KB123", "info KB154", "Full report: kube-belay preview -- helm"}},
+		// Review round 2: the hook renders no chart; it previews uninstall and rollback.
+		{"helm-upgrade.json", "ask", false, []string{"rendering a chart runs its templates", "kube-belay preview -- helm", "Nothing was run"}},
+		{"helm-uninstall.json", "ask", true, []string{"3 write(s), worst finding high", "HIGH KB104", "warn KB106", "1 write(s) with no finding", "helm ended with status 1", "Full report: kube-belay preview -- helm"}},
 		{"get.json", "", false, nil},
 		{"non-bash.json", "", false, nil},
 		{"malformed.json", "ask", false, []string{"not valid JSON", "did not look", "Nothing was run"}},
@@ -280,27 +290,47 @@ func TestHookRefusesWithoutRunning(t *testing.T) {
 		"helm upgrade web ./chart --kube-apiserver https://x":                     "--kube-apiserver is not allowed",
 		"helm diff upgrade web ./chart":                                           "preview does not run helm diff",
 		"kubectl apply -f https://example.com/x.yaml":                             "names a URL",
-		"helm install web oci://registry.example.com/charts/web":                  "names a URL",
-		"helm install web web --repo example.com/charts":                          "--repo",
+		"helm install web oci://registry.example.com/charts/web":                  "rendering a chart",
+		"helm install web web --repo example.com/charts":                          "rendering a chart",
 		"kubectl apply -k overlays/prod":                                          "--kustomize",
 		"kubectl apply -Rk overlays/prod":                                         "--kustomize",
 		"kubectl apply --kustomize=overlays/prod":                                 "--kustomize",
 		"kubectl apply -f x.yaml --profile=cpu --profile-output=/Users/me/.zshrc": "--profile",
 		"kubectl apply -f x.yaml --cache-dir /Users/me/.ssh":                      "--cache-dir",
 		"helm install web ./chart --output-dir /Users/me/.config":                 "--output-dir",
-		"helm install web ./chart --dependency-update":                            "--dependency-update",
-		"helm install web ./chart --repository-config /tmp/r.yaml":                "--repository-config",
-		"kubectl apply -f -":                                                      "standard input",
-		"helm upgrade web ./chart -f -":                                           "standard input",
-		"kubectl delete ns shop --context a --context b":                          "more than once",
-		"kubectl --context delete ns shop":                                        "must be a plain name",
-		"kubectl -n apply proxy --www=/":                                          "must be a plain name",
-		"kubectl -n x --helm-command apply kustomize kz":                          "may come before the subcommand",
-		"helm -n x --keyring install dependency update ch":                        "may come before the subcommand",
-		"kubectl create zzz":                                                      "does not run kubectl create zzz",
-		"kubectl apply edit-last-applied deploy/web":                              "does not run kubectl apply edit-last-applied",
-		"kubectl create -f x.yaml --edit":                                         "starts your editor",
-		"kubectl apply -f x.yaml --frobnicate":                                    "not a flag kube-belay knows",
+		"helm uninstall web --repository-config /tmp/r.yaml":                      "--repository-config",
+		"helm rollback web 1 --registry-config /tmp/r.json":                       "--registry-config",
+		"helm uninstall web --repo-x":                                             "not a flag kube-belay knows",
+		"helm install web ./chart --set-file leak=/Users/me/.ssh/id_rsa":          "rendering a chart",
+		"helm test web": "rendering a chart",
+		"kubectl create configmap c --from-file=/Users/me/.ssh/id_rsa":      "--from-file",
+		"kubectl create secret generic s --from-env-file=.env":              "--from-env-file",
+		"kubectl create secret tls s --cert=c.pem --key=k.pem":              "--cert",
+		"kubectl patch deploy web --patch-file p.yaml":                      "--patch-file",
+		"kubectl apply -f x.yaml -o go-template-file=/etc/passwd":           "go-template-file",
+		"kubectl apply -f x.yaml -o jsonpath-file=/etc/passwd":              "jsonpath-file",
+		"kubectl apply -f x.yaml --template=/etc/passwd":                    "--template",
+		"kubectl replace --raw /api/v1/namespaces/x -f x.yaml":              "--raw",
+		"kubectl apply -f /Users/me/.kube/config":                           "outside the folder",
+		"kubectl apply -f ../elsewhere.yaml":                                "outside the folder",
+		"kubectl apply -f missing.yaml":                                     "does not exist",
+		"kubectl apply --field-manager -- edit-last-applied configmap/cm1":  "as a flag's value is refused",
+		"kubectl apply -n ns --template -- edit-last-applied configmap/cm1": "as a flag's value is refused",
+		"kubectl create --template -- token default":                        "as a flag's value is refused",
+		"kubectl delete ns x -- y":                                          "is not allowed in a preview here",
+		"helm install web ./chart --dependency-update":                      "--dependency-update",
+		"helm install web ./chart --repository-config /tmp/r.yaml":          "rendering a chart",
+		"kubectl apply -f -":                                                "standard input",
+		"helm upgrade web ./chart -f -":                                     "rendering a chart",
+		"kubectl delete ns shop --context a --context b":                    "more than once",
+		"kubectl --context delete ns shop":                                  "must be a plain name",
+		"kubectl -n apply proxy --www=/":                                    "must be a plain name",
+		"kubectl -n x --helm-command apply kustomize kz":                    "may come before the subcommand",
+		"helm -n x --keyring install dependency update ch":                  "may come before the subcommand",
+		"kubectl create zzz":                                                "does not run kubectl create zzz",
+		"kubectl apply edit-last-applied deploy/web":                        "does not run kubectl apply edit-last-applied",
+		"kubectl create -f x.yaml --edit":                                   "starts your editor",
+		"kubectl apply -f x.yaml --frobnicate":                              "not a flag kube-belay knows",
 		// Review round 1, F1: each of these ran another subcommand than the
 		// one checked, and got "the command sent no write".
 		"kubectl --helm-command apply kustomize kz --enable-helm --helm-command=./evil": "may come before the subcommand",
@@ -355,11 +385,11 @@ func TestHookSilentForReadsAndOtherCommands(t *testing.T) {
 func TestHookContextGoesToPreview(t *testing.T) {
 	fakeClients(t)
 	calls := fakePreview(t, map[string]string{
-		"kubectl delete namespace shop":                        "delete-data-loss.report.json",
-		"kubectl -n x delete namespace shop":                   "delete-data-loss.report.json",
-		"helm upgrade web ./chart -n shop --set image.tag=1.2": "helm-upgrade.report.json",
+		"kubectl delete namespace shop":      "delete-data-loss.report.json",
+		"kubectl -n x delete namespace shop": "delete-data-loss.report.json",
+		"helm uninstall web -n shop":         "helm-uninstall.report.json",
 	})
-	for _, cmd := range []string{"kubectl delete --context prod namespace shop", "kubectl delete namespace shop --context=prod", "kubectl --context prod delete namespace shop", "kubectl -n x --context=prod delete namespace shop", "helm upgrade web ./chart -n shop --kube-context prod --set image.tag=1.2"} {
+	for _, cmd := range []string{"kubectl delete --context prod namespace shop", "kubectl delete namespace shop --context=prod", "kubectl --context prod delete namespace shop", "kubectl -n x --context=prod delete namespace shop", "helm uninstall web -n shop --kube-context prod", "helm --kube-context=prod uninstall web -n shop"} {
 		n := len(*calls)
 		d := decideCmd(t, t.TempDir(), cmd)
 		if d.decision != "ask" || len(*calls) != n+1 {
@@ -448,10 +478,10 @@ func TestHookMarkerSeesARun(t *testing.T) {
 		t.Errorf("the client did not run in the command's folder %s: %q", cwd, b)
 	}
 	// A folder that does not exist here: asked, not run elsewhere.
-	if d := decideCmd(t, "/nonexistent/project", "kubectl delete ns shop"); !strings.Contains(d.reason, "not an existing absolute folder") || d.ran {
+	if d := decideCmd(t, "/nonexistent/project", "kubectl delete ns shop"); !strings.Contains(d.reason, "not an existing folder") || d.ran {
 		t.Errorf("missing cwd: %s", d.reason)
 	}
-	if d := decideCmd(t, "relative/dir", "kubectl delete ns shop"); !strings.Contains(d.reason, "not an existing absolute folder") || d.ran {
+	if d := decideCmd(t, "relative/dir", "kubectl delete ns shop"); !strings.Contains(d.reason, "names no absolute folder") || d.ran {
 		t.Errorf("relative cwd: %s", d.reason)
 	}
 }
@@ -498,7 +528,7 @@ func TestHookTimeoutAndErrorsAsk(t *testing.T) {
 	fakeClients(t)
 	old := hookRunPreview
 	defer func() { hookRunPreview = old }()
-	in := `{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"kubectl delete ns shop"}}`
+	in := `{"hook_event_name":"PreToolUse","tool_name":"Bash","cwd":"` + testCwd(t) + `","tool_input":{"command":"kubectl delete ns shop"}}`
 
 	hookRunPreview = func(ctx context.Context, _ string, _ []string) ([]byte, string, int) { <-ctx.Done(); return nil, "", 1 }
 	start := time.Now()
@@ -590,7 +620,9 @@ func TestHookReasonWording(t *testing.T) {
 	decide := func(rep previewReport) string {
 		b, _ := json.Marshal(rep)
 		hookRunPreview = func(context.Context, string, []string) ([]byte, string, int) { return b, "", 0 }
-		return decideCmd(t, testCwd(t), "kubectl apply -f x.yaml").reason
+		cwd := testCwd(t)
+		_ = os.WriteFile(filepath.Join(cwd, "x.yaml"), []byte("kind: x\n"), 0o644)
+		return decideCmd(t, cwd, "kubectl apply -f x.yaml").reason
 	}
 	base := previewReport{Client: "kubectl", Context: "prod-eu", Cluster: "https://10.0.0.1:6443", Writes: []previewWrite{}}
 
@@ -689,5 +721,62 @@ func TestPreviewTextSaysWhatItDidNotSee(t *testing.T) {
 	}
 	if strings.Contains(out, "sent no write") {
 		t.Errorf("a failed client reads as harmless:\n%s", out)
+	}
+}
+
+// Review round 2: what -f may name in hook mode (regular files and plain
+// folders inside the command's folder, after symlinks), and the client's
+// version.
+func TestHookFilesAndVersion(t *testing.T) {
+	fakeClients(t)
+	cwd := testCwd(t)
+	outside := filepath.Join(t.TempDir(), "config")
+	mk := func(p, body string) {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mk(outside, "apiVersion: v1\nkind: Config\n")
+	mk(filepath.Join(cwd, "ok.yaml"), "kind: x\n")
+	mk(filepath.Join(cwd, "k8s", "a.yaml"), "kind: x\n")
+	mk(filepath.Join(cwd, "bad", "a.yaml"), "kind: x\n")
+	_ = os.Symlink(outside, filepath.Join(cwd, "link.yaml"))
+	_ = os.Symlink(outside, filepath.Join(cwd, "bad", "b.yaml"))
+	for f, want := range map[string]string{
+		"link.yaml": "outside the folder the command runs in; the hook reads only files there (after its symlinks)",
+		"bad":       "it holds a symlink",
+		outside:     "outside the folder",
+		"/dev/null": "outside the folder",
+	} {
+		if d := decideCmd(t, cwd, "kubectl apply -f "+f); !strings.Contains(d.reason, want) || d.ran {
+			t.Errorf("-f %s: %s", f, d.reason)
+		}
+	}
+	calls := fakePreview(t, map[string]string{"kubectl apply -f ok.yaml": "apply.report.json", "kubectl apply -R -f k8s": "apply.report.json"})
+	for _, cmd := range []string{"kubectl apply -f ok.yaml", "kubectl apply -R -f k8s"} {
+		if d := decideCmd(t, cwd, cmd); !d.ran {
+			t.Errorf("%s: %s", cmd, d.reason)
+		}
+	}
+	if len(*calls) != 2 {
+		t.Errorf("calls: %q", *calls)
+	}
+	// Another client version: not previewed, and said with the path.
+	hookClientVersion = func(string, string) (string, error) { return "v1.21.4", nil }
+	d := decideCmd(t, cwd, "kubectl apply -f ok.yaml")
+	if d.ran || !strings.Contains(d.reason, "this build knows kubectl 1.34 and Helm 4.3, yours is kubectl v1.21.4") {
+		t.Errorf("version: %s", d.reason)
+	}
+	hookClientVersion = func(string, string) (string, error) { return "", fmt.Errorf("boom") }
+	if d := decideCmd(t, cwd, "kubectl apply -f ok.yaml"); d.ran || !strings.Contains(d.reason, "could not read the version") {
+		t.Errorf("no version: %s", d.reason)
+	}
+	// The first line names the client and its version.
+	hookClientVersion = func(string, string) (string, error) { return "v1.34.1", nil }
+	if d := decideCmd(t, cwd, "kubectl apply -f ok.yaml"); !strings.Contains(strings.SplitN(d.reason, "\n", 2)[0], "/kubectl v1.34.1 on context") {
+		t.Errorf("first line: %s", d.reason)
 	}
 }
