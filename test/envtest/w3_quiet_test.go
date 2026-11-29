@@ -265,7 +265,7 @@ func TestW3QuietAdversarial(t *testing.T) {
 	// A patch to /status.
 	asks("status patch", "", "/status", "patch", "deployment", "web", "--subresource=status", "--type=merge", "-p", `{"status":{"replicas":9}}`)
 	// Server-side apply taking field ownership.
-	asks("server-side apply takes ownership", strings.Replace(strings.ReplaceAll(strings.Split(w3Day, "---\n")[2], "NS", ns), "LOG_LEVEL: info", "LOG_LEVEL: trace", 1), "server-side apply",
+	asks("server-side apply takes ownership", strings.Replace(strings.ReplaceAll(strings.Split(w3Day, "---\n")[2], "NS", ns), "LOG_LEVEL: info", "LOG_LEVEL: trace", 1), "query parameter force",
 		"apply", "--server-side", "--force-conflicts", "--field-manager=agent", "-f", "-")
 	// The same write twice with different bodies: the first passes, the
 	// second (also a label) is asked. (Deployment web was refused above,
