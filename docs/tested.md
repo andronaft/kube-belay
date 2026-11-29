@@ -285,14 +285,23 @@ real kubectl v1.34.1, Helm 4.3.1 on this machine). Not run inside a real Claude 
 | W3-14 | F6: an agent-written Namespace name that speaks as kube-belay, echoed in KB151: not in the prompt (KB151-153 by rule and reason), quoted and defused in `preview` | envtest `TestW3ReviewWritesAreNotSilent`; `cli` `TestHookReasonWording` | envtest, unit |
 | W3-15 | R1/R3/R4: the context and server lead the reason; the client's process group is killed (a child of the fake client does not outlive the hook; the test fails without the group kill); PowerShell and Monitor commands that name a client get "did not look"; the matcher is `Bash\|PowerShell` | `cli` `TestHookReasonWording`, `TestHookKillsTheClientsProcessGroup`, `TestHookOtherShellTools`, `TestHookPrintSettings` | unit |
 | W3-16 | the namespace and context flags in front of the subcommand: for 17 accepted forms (`-n`, `--namespace`, `--namespace=`, `--context`/`--kube-context` in both forms, several at once, kubectl and Helm) the subcommand the real client runs (its `--help` usage) is the one the checker read; 16 forms are refused (the reviewer's F1 commands with `-n x` in front, `-n apply`, `-n proxy`, `-n kustomize`, `-n plugin`, `-n dependency`, `-n -h`, `-nshop`, `-A`, `--kube-context=install`), and the log shows what the client would have run instead | envtest `TestW3PrefixFormsRunTheCheckedSubcommand`; `cli` `TestPreviewCommandRefused`, `TestPreviewCommandAllowed`, `TestHookSilentForReadsAndOtherCommands` | envtest, unit |
+| W3-17 | review round 2, N1: `--` as a flag's value (`apply --field-manager -- edit-last-applied …`, `--template --`, `create --template -- token`) refused by the hook and by `preview`; a bare `--` only for `run` and `create deployment\|job\|cronjob`; `create -f`/`apply -f` take no other word. A `vi` beside kubectl leaves no marker; a control run shows it would | envtest `TestW3Review2DashDashValue`; `cli` `TestPreviewCommandRefused` | envtest, unit |
+| W3-18 | N2, N3: the hook renders no chart: `helm install` with `--set-file` of a local file and `-f` of the kubeconfig, `upgrade --install`, a chart whose `values.schema.json` `$ref` names a local server, one with `getHostByName`, `helm test`: "did not preview", no request, no fetch, the file not in the reason; `preview` refuses `--enable-dns` | envtest `TestW3Review2NoChartInTheHook` | envtest |
+| W3-19 | `helm uninstall` and `helm rollback` of a real two-revision release through the hook: asked with KB133 and KB154 on its records, the first line names `/opt/homebrew/bin/helm v4.3.1`, only reads and dry runs went out, the release unchanged | envtest `TestW3Review2HelmUninstallAndRollback` | envtest |
+| W3-20 | kubectl file flags in hook mode (`--from-file`, `--from-env-file`, `--patch-file`, `--template`, `-o *-file=`, `--raw`, `--cert`, `--key`) refused; `-f` only a regular file or a plain folder inside the command's folder after symlinks (outside, `../`, a symlink out, a folder with a symlink, `/dev/null` refused); the person's kubeconfig outside is not read, copied inside it makes kubectl fail and none of it reaches the reason | `cli` `TestHookRefusesWithoutRunning`, `TestHookFilesAndVersion`; envtest `TestW3Review2FileOutsideTheFolder` | unit, envtest |
+| W3-21 | the client's version: another major.minor than the table's is not previewed ("yours is kubectl v1.21.4 (/usr/local/bin/kubectl)", the machine's default kubectl); the client's PATH is the system folders only | envtest `TestW3Review2OtherClientVersion`; `cli` `TestHookFilesAndVersion`, `TestPreviewEnv` | envtest, unit |
 
 **Review round 1** (an independent reviewer with probes on envtest, 29.11.2026) proved seven holes, all fixed
 (W3-10 to W3-15; the list is in [claude-code-hook.md](claude-code-hook.md#review-round-1-what-it-found-and-what-changed)).
 The worst, F1, was in `preview` itself (on `main` since wave 2): a flag in front of the subcommand moved it, and
 `kubectl --helm-command apply kustomize …` ran a program the agent wrote.
 
-Not proven: the text inside Claude Code's real permission prompt; a Helm write through the hook on a real API
-server; what an "ask" does under `bypassPermissions`; Windows; kubectl and Helm versions other than 1.34 and 4.3.
+**Review round 2** (29.11.2026) proved three more holes (N1 `--` as a flag's value, also in `preview`; N2 a chart
+reading local files and the kubeconfig into the reason; N3 a chart fetching a host). They were closed by narrowing:
+the hook renders no chart (W3-17 to W3-21; [claude-code-hook.md](claude-code-hook.md#review-round-2-narrower-not-patched)).
+
+Not proven: the text inside Claude Code's real permission prompt; a Helm install or upgrade through the hook (it does
+not run them); what an "ask" does under `bypassPermissions`; Windows; kubectl and Helm versions other than 1.34 and 4.3.
 
 ## Round 1: the first run (part B) and its tests
 

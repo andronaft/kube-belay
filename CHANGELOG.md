@@ -6,15 +6,19 @@ Wave 2: prompts that say something new, and one command to see what kube-belay s
 
 ### New
 
-- `kube-belay hook claude-code`: a PreToolUse hook for Claude Code's Bash tool. For one plain kubectl or helm
-  command that writes, it runs `preview` (dry run only) and answers "ask" with the top findings, so they show in
+- `kube-belay hook claude-code`: a PreToolUse hook for Claude Code's Bash tool. For one plain kubectl command that
+  writes, or `helm uninstall` / `helm rollback`, it runs `preview` (dry run only) and answers "ask" with the top findings, so they show in
   Claude Code's own permission prompt. It never answers "allow". A command with any shell metacharacter, a wrapper or
   a path is not looked at and nothing is run ("did not look"); reads cost no run; URLs, `-k`, flags that write files
   and a client inside the project folder are refused; on its own timeout or an error it asks. `--print-settings`
   prints the settings block (exec form, `onFailure: "block"`, matcher `Bash|PowerShell`). It sees only command text:
   an addition to the proxy, not a gate. Review round 1 found seven holes, all fixed before release (F1 below; zsh
   `=word` expansion; `-h` read as help when it was a file name; agent text echoed by the API server; a failed client
-  read as "no write"; editors; children of the client that outlived the hook).
+  read as "no write"; editors; children of the client that outlived the hook). Review round 2 found three more:
+`--` as a flag's value moved the subcommand (also in `preview`), and a chart the agent wrote read local files and
+the kubeconfig into the reason and fetched a host. So the hook renders no chart (`helm install`/`upgrade` ask "did not
+preview" and name `kube-belay preview`), refuses kubectl's file-reading flags, keeps `-f` inside the command's
+folder, and does not preview a kubectl or Helm of another version than the flag table's.
   [docs/claude-code-hook.md](docs/claude-code-hook.md).
 - **`preview` checks that the subcommand it previews is the one that runs** (review of the hook, round 1, F1,
   critical; `preview` had the hole since wave 2): an unknown flag in front of the subcommand moved it, and
@@ -26,7 +30,10 @@ Wave 2: prompts that say something new, and one command to see what kube-belay s
   `--dependency-update`. The client gets a `PATH` of its own folder and the system folders, no `KUBECTL_*`,
   `EDITOR` or `VISUAL`, and runs in its own process group. Requests kube-belay refuses (exec, attach, proxy, an
   upgrade) are listed (`refusedRequests`) and count for `--fail-on`; a client that fails before any write says
-  kube-belay does not know what the command would do. KB151 quotes the API server's message as its words.
+  kube-belay does not know what the command would do. KB151 quotes the API server's message as its words. Since
+  the hook's review round 2: `--` is no flag's value and a bare `--` only ends the flags of `kubectl run` and `create
+  deployment|job|cronjob`; `create -f`/`apply -f` take no other word; `--enable-dns` is refused; the client's `PATH`
+  is the system folders only; a client of another version than the table's gets a WARNING line.
 - `kube-belay preview -- kubectl|helm …` runs the command against your cluster and changes nothing: reads pass, every
   write is dry-run on the API server, explained, and answered with the dry run's result, so Helm and a multi-object
   apply show every write. Nothing leaves kube-belay without `dryRun=All` (a guard on every transport applies the API

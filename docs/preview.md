@@ -79,11 +79,16 @@ So that exactly the subcommand it checked is the one that runs (since the review
   can-i|reconcile|whoami`, `apply set-last-applied|view-last-applied`, `helm get values|…`. An unknown child of
   `kubectl create` is a plugin (`kubectl-create-zzz` on `PATH`). `apply edit-last-applied` (an editor) and `create
   token` (a credential) are not run. With `create -f` or `apply -f`, no other word may be a child's name.
+- **`--` is no flag's value**, and a bare `--` is allowed only before the container command of `kubectl run` and
+  `create deployment|job|cronjob`; `create -f` and `apply -f` take no other word (review of the hook, round 2: `kubectl
+  apply --field-manager -- edit-last-applied …` ran an editor).
 - **Every flag must be known**, with whether it takes the next argument as its value, for that subcommand. The table
   (`internal/cli/previewflags_gen.go`) is measured on kubectl 1.34 and Helm 4.3 by `scripts/gen_preview_flags.py`:
   a flag that takes a value only after `=` (`--dry-run`, `--validate`, `--cascade`, Helm's `--wait`) is told apart
   by running it before `--help`. A flag that is not in the table is refused. With another version of kubectl or
-  Helm, a newer flag is refused; regenerate the table for it.
+  Helm, a newer flag is refused, and one whose arity changed would be read wrong: `preview` reads the client's version
+  and prints a WARNING line (`versionWarning` in `-o json`) when its major.minor is not the table's; regenerate the
+  table for it (the script stops with an error on a help format it cannot read, such as kubectl 1.21's).
 
 The client gets a temporary kubeconfig that points at kube-belay. So that it cannot reach the cluster any other way,
 `preview` refuses flags that name another kubeconfig, server, credential or identity (`--kubeconfig`, `--server`/`-s`,
@@ -91,10 +96,17 @@ The client gets a temporary kubeconfig that points at kube-belay. So that it can
 `--post-renderer`, which runs a local program, `--edit` (an editor), and flags that write files where the command
 says (kubectl `--cache-dir`, `--profile`, `--profile-output`; Helm `--output-dir`, `--dependency-update`). It drops
 `KUBECONFIG`, every `KUBECTL_…` variable, `HELM_KUBE…`, `HELM_DRIVER…`, `EDITOR`, `VISUAL`, `KUBE_EDITOR` and the
-in-cluster variables from the client's environment, switches kuberc off, gives the client a `PATH` of its own folder
-and the system folders only (no plugin from a folder the caller's `PATH` adds), and gives Helm an empty plugin
+in-cluster variables from the client's environment, switches kuberc off, gives the client a `PATH` of the system folders only, starting the client by its absolute path (no plugin or
+editor from a folder the caller's `PATH` adds, the client's own folder included), and gives Helm an empty plugin
 folder: a downloader plugin (helm-secrets' `secrets://`, for one) is a local program Helm would
 run for a chart reference, so in a preview such a reference fails with "scheme not supported".
+
+**A chart the agent wrote can read your files and fetch.** Rendering runs the chart's templates: they can put a
+local file (`--set-file`, `-f`, `.Files`) or your kubeconfig into the objects `preview` prints (an image name, a
+ConfigMap value), and a `values.schema.json` `$ref` makes Helm fetch the host it names. `preview` refuses
+`--enable-dns` (host lookups from templates), but it does not stop the rest: you chose to run it. **Do not paste
+`preview` output of an agent-written chart back to the agent.** The Claude Code hook renders no chart at all
+([claude-code-hook.md](claude-code-hook.md#review-round-2-narrower-not-patched)).
 
 What `preview` does not stop: the client still reads local files and fetches what you name (`kubectl apply -f
 https://…`, `-k` with a remote base, a chart from a repository) by itself, outside kube-belay. What it fetches is

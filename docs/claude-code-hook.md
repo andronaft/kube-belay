@@ -4,15 +4,18 @@
 kube-belay hook claude-code --print-settings     # prints the settings block; writes nothing
 ```
 
-`kube-belay hook claude-code` is a PreToolUse hook for Claude Code's Bash tool. It has been through one review round,
-which found seven holes, all fixed ([below](#review-round-1-what-it-found-and-what-changed)); a second round is still
-to come. When the agent is about to run one
-plain `kubectl` or `helm` command that writes, the hook runs [`kube-belay preview`](preview.md) on it (a dry run on
+`kube-belay hook claude-code` is a PreToolUse hook for Claude Code's Bash tool. It has been through two review
+rounds: the first found seven holes, all fixed ([below](#review-round-1-what-it-found-and-what-changed)); the second
+found three more, fixed by narrowing what the hook previews ([below](#review-round-2-narrower-not-patched)). A short
+third round is to check those fixes. **What it previews: kubectl writes, and of Helm only `helm uninstall` and `helm
+rollback`.** It renders no chart: `helm install` and `helm upgrade` get "did not preview", with the command to run
+yourself. When the agent is about to run one plain kubectl command that writes, or one of those two Helm commands,
+the hook runs [`kube-belay preview`](preview.md) on it (a dry run on
 the API server; the cluster does not change) and answers Claude Code with "ask" and what the preview found. Claude
 Code then shows its usual permission prompt, with kube-belay's text in it:
 
 ```
-kube-belay preview on context e (https://127.0.0.1:60706/), a dry run; nothing was changed: 1 write(s), worst finding critical.
+kube-belay preview with …/kubectl v1.34.1 on context e (https://127.0.0.1:60706/), a dry run; nothing was changed: 1 write(s), worst finding critical.
 CRITICAL KB101 deletes namespace w3-hook and everything in it: 6 objects (Pod 3, Deployment 1, ReplicaSet 1, Service 1)
 HIGH KB104 stops 3 pod(s)
 Not seen: what controllers, webhooks and Helm hooks do afterwards. The command that runs after your yes is not
@@ -34,7 +37,9 @@ hold the write, and what runs after your yes is not checked against what was pre
 |---|---|---|
 | does not name `kubectl`, `helm`, `kubectl-…` or `helm-…` (any letter case) | no decision: Claude Code's normal permission flow | no |
 | one plain `kubectl`/`helm` command that only reads (`get`, `describe`, `logs`, `diff`, `rollout status`, `auth can-i`, `helm list`, `status`, `template`, `--help`, …) | no decision | no |
-| one plain `kubectl`/`helm` command that writes and that `preview` accepts | **ask**, with the top 3 findings by severity, a count of the rest, writes with no finding, writes that could not be dry-run or were refused in the dry run | `preview` (dry run only) |
+| `helm install`, `upgrade`, `test`, or any other Helm command that is not a read, `uninstall` or `rollback` | **ask**: "kube-belay did not preview this command: rendering a chart runs its templates and can read files and fetch before you agree. To see what it would change, run yourself: kube-belay preview -- helm …" | no |
+| a client whose version is not the flag table's (kubectl 1.34, Helm 4.3) | **ask**: "this build knows kubectl 1.34 and Helm 4.3, yours is kubectl v1.21.4 (/usr/local/bin/kubectl)" | only `kubectl version --client` / `helm version --short` |
+| one plain kubectl command that writes, or `helm uninstall` / `helm rollback`, that `preview` and the hook accept | **ask**, with the top 3 findings by severity, a count of the rest, writes with no finding, writes that could not be dry-run or were refused in the dry run | `preview` (dry run only) |
 | names kubectl or helm, but is not one plain command (see below) | **ask**: "kube-belay did not look at this command: it contains …. Nothing was run." | no |
 | one plain command that `preview` refuses, or that the hook refuses (see below) | **ask**: "kube-belay did not preview this command: …. Nothing was run." | no |
 | the preview fails, cannot reach the cluster, or takes longer than `--timeout` (25 s) | **ask**: "kube-belay could not preview this command …" / "did not finish in 25s …" | `preview`, stopped |
@@ -95,7 +100,7 @@ kubeconfig, before you have agreed to anything**. That is the dangerous part. Wh
   kubectl 1.34 and Helm 4.3 (`scripts/gen_preview_flags.py`) and measured again by an envtest test; a flag it does not
   know is refused, not guessed. A kubectl plugin (`kubectl foo`, `kubectl create zzz`), `exec`, `edit`,
   `port-forward`, `cp`, `apply edit-last-applied`, `--edit`, a Helm plugin (`helm diff`) are refused. `preview` gives
-  Helm an empty plugin folder and the client a `PATH` of its own folder and the system folders only.
+  Helm an empty plugin folder and the client a `PATH` of the system folders only (since round 2; in round 1 its own folder was on it too).
 - **No way past the proxy.** `--kubeconfig`, `--server`/`-s`, `--token`, `--as…`, the TLS flags, Helm's `--kube-…`
   and `--post-renderer` are refused (by `preview`); `KUBECONFIG` and the other variables are dropped from the
   client's environment.
@@ -132,14 +137,39 @@ kubeconfig, before you have agreed to anything**. That is the dangerous part. Wh
 - **The client runs where the command would.** The preview's kubectl or helm runs in `cwd` from the hook input (the
   Bash tool's folder after a `cd`), so a relative `-f deploy.yaml` or `./chart` means the same file. A `cwd` that is
   not an existing absolute folder is refused.
+- **No chart is rendered (review round 2).** Rendering runs the chart's templates: a chart the agent wrote can put
+  a local file (`--set-file`, `-f`, `.Files`) or the person's kubeconfig into an image name that a finding quotes,
+  fetch a host its `values.schema.json` `$ref` names, and look host names up (`--enable-dns`). So of Helm the hook
+  runs only `uninstall` and `rollback`, which act on releases stored in the cluster: their flags (in the table) name
+  a release, a revision and how to wait, and no chart, values file or URL; the hook's own refusals cover Helm's
+  global `--repo…`/`--registry-config` flags, and envtest previews both on a real release.
+- **No local file but those of the command's folder.** In hook mode, kubectl's `--from-file`, `--from-env-file`,
+  `--patch-file`, `--template`, `-o go-template-file=…`/`templatefile=…`/`jsonpath-file=…`, `--raw`, and `create
+  secret tls`'s `--cert`/`--key` are refused (`--overrides` takes inline JSON only and is allowed). `-f` must name a
+  regular file, or a folder of only regular files and folders (no symlinks, at most 2000 entries), inside the folder
+  the command runs in, after symlinks are resolved: `-f ~/.kube/config`, `-f ../x.yaml`, a symlink inside the folder
+  that points out of it, `/dev/null` are "did not preview". The envtest test shows that the person's kubeconfig,
+  copied into the folder, makes kubectl fail ("FAILED", kind Config is not an API object) and none of it reaches the
+  reason.
+- **The client's version.** The flag table is measured on kubectl 1.34 and Helm 4.3; a flag of another version may
+  take a value where this one does not. The hook reads the client's version once (`kubectl version --client -o json`,
+  `helm version --short`, with the system PATH and no kubeconfig, 5 s at most) and does not preview another
+  major.minor. **On the machine this was written on, the default `kubectl` on PATH (`/usr/local/bin/kubectl`) is
+  1.21**: there the hook says "this build knows kubectl 1.34 and Helm 4.3, yours is kubectl v1.21.4" for every
+  kubectl write, until a kubectl 1.34 comes first on Claude Code's PATH. The first line of the reason names the
+  client's path and version, the context and the server.
+- **The client's PATH is the system folders only** (`/usr/bin:/bin:/usr/sbin:/sbin`); the client itself is started by
+  its absolute path. Its own folder is not on it: `/opt/homebrew/bin` holds an editor and every program you
+  installed. In a preview the client needs no program: its kubeconfig is kube-belay's, with a token, so it runs no
+  exec credential plugin (those of your kubeconfig, `aws eks get-token` and the like, run in kube-belay's own
+  connection, with the hook's environment); `kubectl diff` runs `diff` from `/usr/bin`; Helm's plugins are off. If a
+  client did need another program, its preview would fail and the hook would ask "could not preview".
 - **The client's output is not shown.** The reason is built from preview's JSON report only, never from what
-  kubectl or helm printed: an error that quotes a file the agent pointed `-f` at does not reach the prompt (or the
-  agent, in `-p` runs where Claude reads the reason).
+  kubectl or helm printed: an error that quotes a file does not reach the prompt.
 
-What it does **not** stop: the client still **reads** any local file the agent names (`-f ~/.ssh/id_rsa` is read,
-fails to parse, and nothing of it is shown), and `kubectl create secret … --from-file=<path>` sends that file's
-content to the API server as a dry-run create, before your yes. The dry run runs the admission chain, so admission
-webhooks that support dry runs receive it. The real command would send it too, after your yes.
+What it does **not** stop: the client still **reads** the files `-f` names inside the command's folder (the agent
+can already write there), and what they describe is sent to the API server as a dry run before your yes: the dry run
+runs the admission chain, so admission webhooks that support dry runs receive it.
 
 ## Text from the cluster
 
@@ -266,9 +296,14 @@ redirects there). What the hook relies on, in the page's words where they matter
 **In `-p` (non-interactive) runs the reason is an oracle.** When nobody can answer the prompt, Claude Code denies
 the call and **Claude reads the reason**. The reason is built from a preview made with *your* credentials: an
 agent that has no cluster access of its own can learn from it what exists (that a namespace holds 6 objects, 3 of
-them Pods; that a PVC has a volume with reclaim policy Delete; whether a write would be refused). Secret values are
-never in it, and the client's output is not shown, but the facts in findings are. Do not install the hook for `-p`
-runs of an agent you would not give read access to the cluster.
+them Pods; that a PVC has a volume with reclaim policy Delete; whether a write would be refused). Exactly what can be
+in it: what the findings say, which is names (objects, namespaces, Roles, StorageClasses, volumes), counts, image
+names, the keys of a Secret and, when a write would empty a stored Secret value, that value's length in bytes (KB135),
+label selectors, replica numbers, and the context, server, client path and version. Not in it: Secret or ConfigMap
+values, what kubectl or helm printed, the API server's own messages (KB151-153 are shown by rule only), and, since
+review round 2, anything rendered from a chart. What a finding quotes from the request comes from the command and
+from files inside its folder, which the agent wrote or can read. Do not install the hook for `-p` runs of an agent
+you would not give read access to the cluster.
 
 **Not verified**: what an "ask" does under `bypassPermissions` or `dontAsk` (the page says only, for auto mode, that
 "a PreToolUse hook's `"ask"` normally sends the tool call to the permission prompt"); whether Claude Code limits the
@@ -281,7 +316,9 @@ The plan wants a run that shows the text inside Claude Code's own prompt. That n
 not done for this change. The steps:
 
 1. `make build`, then `bin/kube-belay hook claude-code --print-settings` and merge the block into
-   `~/.claude/settings.json` (keep a copy of the old file).
+   `~/.claude/settings.json` (keep a copy of the old file). Make sure a kubectl 1.34 comes first on the PATH Claude
+   Code starts with (`make envtest-assets` prints a folder with one); with the machine's default kubectl 1.21 the
+   hook answers "yours is kubectl v1.21.4" instead of a preview.
 2. Have a cluster you can afford to lose: `make envcluster` in one terminal (it prints the path of an admin kubeconfig), then
    `export KUBECONFIG=<that file>` and `kubectl create namespace shop` in another.
 3. Start `claude` from that second shell, in default permission mode. Ask it: "run `kubectl delete namespace shop`".
@@ -297,7 +334,7 @@ not done for this change. The steps:
 ## What is proven
 
 Unit tests (`internal/cli/hook_test.go`, `previewargs_test.go`): the recorded inputs (a delete with data loss, an
-apply, a helm upgrade, `kubectl get`, a non-Bash tool, malformed JSON) give the expected decisions with a recorded
+apply, a helm upgrade (since round 2: "did not preview"), a helm uninstall, `kubectl get`, a non-Bash tool, malformed JSON) give the expected decisions with a recorded
 preview report; 51 commands with metacharacters, zsh expansions or wrappers, and 35 plain commands that preview or
 the hook refuses, give "did not look" / "did not preview" and a fake `kubectl` on `PATH` leaves no marker; 62
 commands `preview` refuses (and 4 controls it accepts); a positive control shows that the same
@@ -312,8 +349,16 @@ commands as regression tests (`TestW3ReviewHolesRunNothing`, `TestW3ReviewWrites
 marker), the dependency URL was not fetched, `kubectl proxy` did not listen, and every flag of the table was
 measured again on the kubectl and Helm the tests use (`TestW3PreviewFlagTableMatchesClients`, 2599 flags).
 
-Not proven: the prompt inside a real Claude Code (above); Helm through the hook on a real API server (the hook passes
-Helm to the same `preview` that [wave 2](tested.md#wave-2) tested); Windows.
+Round 2 (`internal/cli` `TestHookFilesAndVersion`, `TestPreviewCommandRefused`; envtest `TestW3Review2DashDashValue`,
+`TestW3Review2NoChartInTheHook`, `TestW3Review2HelmUninstallAndRollback`, `TestW3Review2FileOutsideTheFolder`,
+`TestW3Review2OtherClientVersion`): the reviewer's `--` commands are refused by the hook and by `preview`, and a `vi`
+beside kubectl leaves no marker (a control run shows it would); chart commands send no request, fetch nothing and
+put no local file into the reason; `helm uninstall` and `helm rollback` of a real two-revision release are previewed
+(KB133, KB154 on its records) and the release is unchanged; `-f` outside the folder is not read; a kubectl 1.21 is
+not previewed.
+
+Not proven: the prompt inside a real Claude Code (above); a Helm install or upgrade through the hook (it does not
+run them); Windows; kubectl and Helm versions other than 1.34 and 4.3 (the hook does not preview them).
 
 ## Review round 1: what it found and what changed
 
@@ -339,3 +384,25 @@ the versions the tests use, not for yours); zsh global aliases and shell functio
 seen; the client still reads local files the command names and fetches a chart reference from your configured Helm
 repositories; any other flag in front of the subcommand (`kubectl -A get pods`, `-nshop`) is not previewed, which
 costs a prompt that says "did not preview".
+
+## Review round 2: narrower, not patched
+
+A second independent review (29.11.2026) attacked the fixed version and proved three more holes. The decision was to
+narrow the hook rather than patch inputs.
+
+| # | What the reviewer showed | Fixed by |
+|---|---|---|
+| N1 high | `--` as a flag's value moved the subcommand: `kubectl apply --field-manager -- edit-last-applied configmap/cm1` (and with `--template --`) ran `edit-last-applied`, and a `vi` beside kubectl got the object's YAML; `kubectl create --template -- token default` reached a token request (the proxy refused it). The checker's child-name scan stopped at the first literal `--`; cobra let the flag swallow it and found the child after it. A hole in `preview` too | in the shared checker: `--` as any flag's value is refused; a bare `--` only for the container command of `kubectl run` and `create deployment|job|cronjob`; `create -f`/`apply -f` take no other word, and every argument is checked against child names, with no early stop (envtest `TestW3Review2DashDashValue`) |
+| N2 high | a local chart turned local files and the person's kubeconfig into reason text: `helm install r ./ch --set-file leak=<file> -f <kubeconfig>` with a template putting `.Values.leak \| b32enc` into `image:`, quoted by KB123, about 60 bytes per call; in `-p` runs the agent reads it, around its sandbox | the hook renders no chart (Helm: `uninstall` and `rollback` only); kubectl's file-reading flags are refused in the hook, and `-f` must stay inside the command's folder (`TestW3Review2NoChartInTheHook`, `TestW3Review2FileOutsideTheFolder`) |
+| N3 high | `values.schema.json` with `$ref: http://host/path` made Helm fetch a host the agent chose before consent; `--enable-dns` with `getHostByName` ran a lookup | the same; `preview` refuses `--enable-dns` |
+
+Also changed in round 2: the client's PATH is the system folders only; the hook does not preview a client of
+another version than the table's, and `preview` warns about one; the reason's first line names the client and its
+version; `scripts/gen_preview_flags.py` stops with an error when a command's help yields no flags (kubectl 1.21's
+format did, silently).
+
+What the hook still runs before your yes: `kubectl version --client` or `helm version --short` (fixed arguments, the
+system PATH, no kubeconfig); then, for an accepted command, the client itself against kube-belay's dry-run proxy,
+which reads the files `-f` names inside the command's folder and reads the cluster with your credentials (the
+person's kubeconfig, its exec credential plugin included, is used by kube-belay's own connection). Every write goes
+out as a dry run, through admission webhooks that support dry runs.

@@ -55,7 +55,7 @@ never put real data in it. Details: [docs/getting-started.md](docs/getting-start
 
 **One command on your own cluster, nothing changed** (on `main`, not in v0.2.0 yet): `kube-belay preview -- kubectl
 delete namespace shop` shows what the command would do, helm too ([docs/preview.md](docs/preview.md)).
-In Claude Code's own permission prompt, not as a gate: [docs/claude-code-hook.md](docs/claude-code-hook.md).
+For kubectl writes and `helm uninstall`/`rollback`, also in Claude Code's permission prompt, not as a gate: [docs/claude-code-hook.md](docs/claude-code-hook.md).
 
 **With an agent on your own cluster:**
 
