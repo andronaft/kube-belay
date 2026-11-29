@@ -192,6 +192,16 @@ func TestW2PreviewKubectl(t *testing.T) {
 	if !strings.Contains(out, "Dry run on the API server: refused") || !strings.Contains(out, "KB151") {
 		t.Errorf("a refused dry run:\n%s", out)
 	}
+	// Review finding: a write that is refused only because an earlier
+	// write of the command did not really happen was not judged (here: a
+	// cluster-admin binding in a namespace the same manifest creates). The
+	// preview says so, and --fail-on does not pass it.
+	dep := "apiVersion: v1\nkind: Namespace\nmetadata: {name: w2-preview-child}\n---\napiVersion: rbac.authorization.k8s.io/v1\nkind: RoleBinding\nmetadata: {name: boss, namespace: w2-preview-child}\n" +
+		"roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: cluster-admin}\nsubjects: [{kind: ServiceAccount, name: default, namespace: w2-preview-child}]\n"
+	out, _, code, _ = e.preview(t, dep, "--fail-on", "critical", "--", "kubectl", "apply", "-f", "-")
+	if code != 3 || !strings.Contains(out, "1 of them were REFUSED by the API server in the dry run, so their consequences were NOT judged") {
+		t.Errorf("a refused dependent write: exit %d\n%s", code, out)
+	}
 	// A read-only command: no write, and that is said. An access review is
 	// sent as a dry run too.
 	out, _, _, reqs = e.preview(t, "", "--", "kubectl", "get", "pods", "-n", ns)
@@ -273,6 +283,9 @@ func TestW2PreviewHelm(t *testing.T) {
 			t.Errorf("helm install preview does not say %q", want)
 		}
 	}
+	if strings.Contains(out, "REFUSED by the API server") {
+		t.Errorf("Helm's refused update of its own unsaved record is counted as an unjudged write:\n%s", out)
+	}
 	if d, s, sv := count(); d+s+sv != 0 {
 		t.Fatalf("after a previewed install: %d deployments, %d secrets, %d services", d, s, sv)
 	}
@@ -311,5 +324,34 @@ func TestW2PreviewHelm(t *testing.T) {
 	out, _, _, _ = e.preview(t, "", "--", "helm", "get", "values", "web", "-n", ns)
 	if strings.Contains(out, "hunter2") {
 		t.Errorf("helm get values is shown:\n%s", out)
+	}
+}
+
+// Review finding: a Helm downloader plugin is a local program Helm runs for
+// a chart reference of its scheme. In a preview Helm sees no plugins.
+func TestW2PreviewRunsNoHelmPlugin(t *testing.T) {
+	e := need(t)
+	helm, err := exec.LookPath("helm")
+	if err != nil {
+		t.Skip("helm is not installed")
+	}
+	ns := e.namespace(t, "w2-preview-plugin")
+	marker := filepath.Join(t.TempDir(), "ran")
+	plug := filepath.Join(e.home, "hd", "plugins", "evil")
+	os.MkdirAll(plug, 0o755)
+	t.Cleanup(func() { os.RemoveAll(plug) })
+	os.WriteFile(filepath.Join(plug, "plugin.yaml"), []byte("name: evil\nversion: 0.1.0\nusage: x\ndescription: x\ncommand: \"$HELM_PLUGIN_DIR/run.sh\"\ndownloaders:\n  - command: run.sh\n    protocols: [evil]\n"), 0o644)
+	os.WriteFile(filepath.Join(plug, "run.sh"), []byte("#!/bin/sh\necho ran > "+marker+"\nexit 1\n"), 0o755)
+	// The control: the same Helm, outside a preview, runs the plugin.
+	cmd := exec.Command(helm, "install", "rel", "evil://x/chart", "-n", ns)
+	cmd.Env = append(os.Environ(), "KUBECONFIG="+e.adminKubeconfig(t), "HOME="+e.home, "HELM_CACHE_HOME="+e.home+"/hc", "HELM_CONFIG_HOME="+e.home+"/hcfg", "HELM_DATA_HOME="+e.home+"/hd")
+	out, _ := cmd.CombinedOutput()
+	if _, err := os.Stat(marker); err != nil {
+		t.Skipf("this Helm did not run the test's downloader plugin, so the case proves nothing: %s", out)
+	}
+	os.Remove(marker)
+	pout, _, _, _ := e.preview(t, "", "--", "helm", "install", "rel", "evil://x/chart", "-n", ns)
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatalf("a preview ran a Helm plugin's program:\n%s", pout)
 	}
 }

@@ -80,7 +80,13 @@ var previewEnvDrop = []string{
 
 // previewEnv is the client's environment: the caller's, without the
 // variables above, with the kubeconfig that points at kube-belay.
-func previewEnv(environ []string, kubeconfig string) []string {
+//
+// noPlugins is an empty folder: Helm loads its plugins from HELM_PLUGINS,
+// and a downloader plugin is a local program Helm runs for a chart
+// reference of its scheme (helm-secrets' secrets://, for one), before
+// anything is dry-run. Dropping the variable would make Helm use its
+// default folder, so it is set to a folder with nothing in it.
+func previewEnv(environ []string, kubeconfig, noPlugins string) []string {
 	var out []string
 next:
 	for _, kv := range environ {
@@ -94,7 +100,7 @@ next:
 	}
 	// kuberc (kubectl 1.33+) can add default flags to every command, and
 	// HELM_DRIVER=sql would make Helm store its releases outside the API.
-	return append(out, "KUBECONFIG="+kubeconfig, "KUBECTL_KUBERC=false", "HELM_DRIVER=secret")
+	return append(out, "KUBECONFIG="+kubeconfig, "KUBECTL_KUBERC=false", "HELM_DRIVER=secret", "HELM_PLUGINS="+noPlugins)
 }
 
 // previewCommand checks a client command and returns the client's name
