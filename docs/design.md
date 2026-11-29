@@ -112,7 +112,7 @@ chart) and `helm uninstall` (ran a hook nobody saw), R4-C1. A simpler rule was c
 the writes the same connection made: Helm writes the record before the objects, so at the record's create there is
 nothing to check it against yet. What is left: kube-belay does not check that the objects later written match the
 record's list, and it does not dry-run the record's objects at once. envtest `TestR2HelmPromptCounts`: install, upgrade
-and uninstall of `helm create`'s chart, 12 prompts (11 with `[r]`; 10 and 9 before round 4); rollback 3. Hooks of kind
+and uninstall of `helm create`'s chart, 11 prompts (10 with `[r]`; 12 and 11 after round 4, 10 and 9 before it); rollback 2 (measured). Hooks of kind
 Job or Pod are not tested.
 
 ---
@@ -546,6 +546,57 @@ watch per object, or the audit log of the API server, would see more and is for 
 - resourceVersion / uid preconditions on the forwarded request (v0.1 re-reads right before forwarding instead).
 - A release: `.goreleaser.yaml` and a draft krew manifest are prepared (round 3), nothing is published; no Homebrew
   tap. Until then: `go install` or build from source.
+
+### Tried, not shipped: quiet mode
+
+Wave 3 built a quiet mode (`serve --policy quiet`) that let a closed list of ordinary changes through without a
+prompt, and seven independent review rounds attacked it. It is not in this release. The code, its tests and its own
+documentation are on branch `feat/w3-quiet`.
+
+**What it was, at the end.** Off unless the person named a kubeconfig context and the namespaces exactly (no
+wildcards; `prod` in any name, or a `prod` context pointing at the same server, refused at start; never next to a
+policy file). A merge or strategic merge patch passed only when its whole dry-run diff against the stored object was
+one of three shapes: an annotation under a domain the person named on a Deployment or StatefulSet; more replicas on a
+Deployment (from 2, at most ×2 and +10 against the lower of the first-seen and the current replicas, 20 pods a
+session in all, no autoscaler, a settled rollout); one container's image upgraded within its major version, same
+repository and form, on a Deployment that was not paused. Around both Deployment shapes, every key of the spec and
+pod template had to be on an allowlist built from the API types, and every volume pod-local. The body had to send
+only values the dry run changed (the body-leaf rule). The write was dry-run and forwarded with the resourceVersion
+kube-belay had read (a precondition), and the stored result was compared with the dry run afterwards (the
+after-check), which switched quiet mode off on any difference. A flood limit, a no that blocked the object for an
+hour, and accounting that printed every quiet write on its own line came with it.
+
+**What each round proved.**
+
+- Round 1: a JSON patch `copy` raced another registry's image in after the dry run; ConfigMap data was a script a pod
+  then ran; scale ups had no bound in total, and a no could be split in two; a quiet patch took a field from the
+  person's server-side apply owner.
+- Round 2: an "annotation" write that also re-sent `privileged: true` undid the person's hardening made in the
+  window; annotation keys tools act on passed (`janitor/ttl` deletes the object); downgrades passed; the scale bound
+  counted from a base above the current replicas.
+- Round 3: a race on the very field the quiet write set (the person's newer image, stored in the ~5 ms between dry
+  run and write, was overwritten), and `$setElementOrder` undid the person's reorder of init containers.
+- Round 4: no silent harmful pass; counting and wording faults.
+- Round 5: data volumes other than claims (postgres on NFS); a rollout that stops the only pod (replicas 1,
+  `maxSurge: 0`, `maxUnavailable: 25%`, also a KB125 bug outside quiet mode); a paused Deployment's image change that
+  rolled out at an approved `rollout resume`.
+- Round 6: the template around the diff was checked against a deny list, so privileged pods, host namespaces, the
+  control plane, shared resource claims, old ReplicaSets during a rollout, migration init containers and
+  unlisted tooling namespaces passed.
+- Round 7: with `?timeout=` of about a millisecond the API server answered 504 and stored the write; quiet mode
+  counted it as not stored and gave the pods back.
+
+**What it saved.** On this repo's own list of 25 everyday actions (written by the author of quiet mode, reads
+included): 20 prompts without it, 14 with it at the end (10 with the first version, 16 after round 1). Nothing for
+Helm, which writes with server-side apply. On a real cluster fewer still, while rollouts settle and ReplicaSets
+differ.
+
+**The lesson.** Every guard that was a list of what to refuse fell to what the list did not name; only allowlists
+held. A pass decided on a dry run needs a precondition on the real write, or someone else's change in between is
+overwritten. Accounting must treat every ambiguous answer as possibly stored.
+
+**Why `[r]` stays.** The plan removed `[r]` ("yes to this and the rest") only once quiet mode existed; without it,
+`[r]` and the batch review stay as they are.
 
 ### Not built yet: `kube-belay run -- <agent>`
 

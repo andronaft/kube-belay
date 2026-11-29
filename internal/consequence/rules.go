@@ -78,7 +78,7 @@ var Rules = []RuleInfo{
 	{"KB113", "traffic-change", High, "A Service's selector or ports change: traffic moves, and the finding counts the pods behind it before and after."},
 	{"KB114", "scale-down", High, "Replicas go to 0, or drop by half or more, on the object or through /scale."},
 	{"KB115", "recreate-rollout", High, "The pod template changes on a Deployment with strategy Recreate: all pods stop before new ones start."},
-	{"KB116", "rolling-restart", Info, "The pod template changes: a rolling restart of the workload's pods (image changes are named)."},
+	{"KB116", "rolling-restart", Info, "The pod template changes: a rolling restart of the workload's pods (image changes are named); or a paused Deployment is resumed, which rolls out whatever was changed while it was paused."},
 	{"KB117", "pdb-block", High, "A PodDisruptionBudget allows no voluntary disruption (maxUnavailable 0 or 0%, minAvailable 100%, however spelled) or selects every pod of its namespace: node drains and cluster upgrades stop at those pods."},
 	{"KB119", "exposure", High, "A Service is made reachable from outside its pods' usual path: type LoadBalancer, NodePort or ExternalName, externalIPs (with them every pod's traffic to those addresses goes to the Service, CVE-2020-8554), or a change of type, externalIPs, load balancer source ranges or external name; a Service named kubernetes (outside default) or kube-dns (outside kube-system) is created, which pods of its namespace take for the API server or DNS; an Ingress is created, or its hosts, TLS or backends change; an EndpointSlice or Endpoints is written that sets where an existing or future Service's traffic goes (high when it names addresses that are not pods, or is not the controller's); a Gateway API Gateway or route (HTTPRoute, GRPCRoute, TCPRoute, TLSRoute, UDPRoute) is written."},
 	{"KB120", "autoscaler-limits", High, "A HorizontalPodAutoscaler is created (from then on it sets the target's replicas, down too), or its minimum or maximum goes down, or its target or its metrics (what it scales on, and at which value) change."},
@@ -86,7 +86,7 @@ var Rules = []RuleInfo{
 	{"KB122", "statefulset-scale-down", High, "A StatefulSet is scaled down: the pods with the highest numbers stop for good (named), and with persistentVolumeClaimRetentionPolicy.whenScaled Delete the controller deletes their claims (named; KB102 says which data goes). Warn when the claims stay or there are none."},
 	{"KB123", "floating-image", Warn, "A container is created with, or changed to, an image with the tag latest or no tag: the name can point to a different image at any time."},
 	{"KB124", "resources-lowered", High, "A container's memory limit goes down (it is OOM-killed above the new limit). Warn when a memory or cpu limit or request is removed, or a cpu limit goes down."},
-	{"KB125", "rollout-all-at-once", High, "A Deployment, StatefulSet or DaemonSet has maxUnavailable 100% (or, as a number, at least its replicas): a rollout may stop all its pods at the same time. Fires when the object is created so, when the setting changes to it, and when the pod template changes with it in place."},
+	{"KB125", "rollout-all-at-once", High, "A Deployment, StatefulSet or DaemonSet has maxUnavailable 100% (or, as a number, at least its replicas; for a Deployment maxSurge and maxUnavailable are resolved as its controller does): a rollout may stop all its pods at the same time. Fires when the object is created so, when the setting changes to it, and when the pod template changes with it in place."},
 	{"KB126", "finalizer-removed", High, "A finalizer is removed from an object: the cleanup or protection it stands for is skipped. Removing the last one from an object that is being deleted deletes it at once; that delete is then judged like any other (KB102, KB104 …)."},
 	{"KB127", "pdb-removed", Warn, "A PodDisruptionBudget is deleted: a node drain or a cluster upgrade may then evict the pods it guarded all at once (counted)."},
 	{"KB128", "autoscaler-override", Warn, "Replicas are set by hand on a workload a HorizontalPodAutoscaler targets: the autoscaler changes the number again within seconds."},
@@ -159,6 +159,9 @@ type Input struct {
 	// Autoscalers are the HorizontalPodAutoscalers that target the workload
 	// whose replicas the write changes.
 	Autoscalers []blast.Autoscaler
+	// AutoscalersUnknown is set when the autoscalers were looked for and
+	// could not be listed in full (an error, more than one page).
+	AutoscalersUnknown bool
 	// Selected is the pods a NetworkPolicy being written, or a
 	// PodDisruptionBudget being deleted, selects.
 	Selected *blast.Selected
@@ -516,6 +519,13 @@ func (c *checker) scale(before, after map[string]any, kind string) {
 }
 
 func (c *checker) rollout(before, after map[string]any, kind string) {
+	if kind == "Deployment" && before != nil && kobj.Get(before, "spec", "paused") == true && kobj.Get(after, "spec", "paused") != true {
+		// kubectl rollout resume: the prompt shows only spec.paused going
+		// away (found while reviewing a quiet mode that was not shipped). kube-belay does not compare
+		// the template with the current ReplicaSet's; it says what resuming
+		// can do.
+		c.add("KB116", "resuming %s/%s: the Deployment rolls out whatever was changed in its pod template while it was paused", strings.ToLower(kind), safeText(kobj.Name(after), 120))
+	}
 	if !changed(before, after, "spec", "template") {
 		return
 	}

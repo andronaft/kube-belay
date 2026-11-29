@@ -264,6 +264,17 @@ Not proven in wave 2: `preview` on kind or a cloud cluster; `preview` with Helm 
 
 ## Wave 3
 
+### Rule fixes, and quiet mode that was not shipped (29.11.2026)
+
+| # | What | Test(s) | Proven on |
+|---|---|---|---|
+| W3-Q1 | quiet mode was built, attacked in seven review rounds, and not shipped ([design.md](design.md#tried-not-shipped-quiet-mode)); its code and tests are on branch `feat/w3-quiet` | there | |
+| W3-Q2 | KB125 resolves a Deployment's `maxSurge` and `maxUnavailable` as the controller does (surge rounds up, unavailable down, both default 25%, both 0 makes unavailable 1) and fires when the resolved unavailable count is at least the replicas: replicas 1, `maxSurge: 0`, `maxUnavailable: 25%` fires; the default strategy with one replica does not | `consequence` `TestFenceposts` | unit |
+| W3-Q3 | a write that unpauses a Deployment says, at info (KB116), that it rolls out whatever was changed while it was paused | `consequence` `TestResumeSaysWhatItReleases` | unit |
+| W3-Q4 | the HorizontalPodAutoscaler list is "not read in full" when it has more than one page, and KB128 then says at info that it could not check | `blast` `TestAutoscalersMoreThanOnePage`; `consequence` `TestAutoscalersUnknown` | unit |
+| W3-Q5 | a loud line (`!!!`: a policy file that changed, a change made around kube-belay) is never dropped while a prompt is open | `approve` `TestHeldConsoleKeepsLoudLines` | unit |
+| W3-Q6 | `helm rollback` of `helm create`'s chart asks 2 times (the docs said 3); install, upgrade and uninstall 11 (10 with `[r]`) | envtest `TestR2HelmPromptCounts` (logs each command) | envtest |
+
 ### Homebrew, krew and the sandbox recipe (29.11.2026)
 
 | What | Checked | Not checked |

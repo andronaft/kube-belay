@@ -5,9 +5,11 @@ import (
 	"testing"
 	"time"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+	clienttesting "k8s.io/client-go/testing"
 
 	"github.com/andronaft/kube-belay/internal/simulate"
 )
@@ -136,5 +138,24 @@ func TestPendingClaim(t *testing.T) {
 	b := c.ForDelete(context.Background(), del("/api/v1/namespaces/shop/pods/db-1"), &simulate.Simulation{Before: pod, After: pod})
 	if len(b.PVCs) != 1 || b.PVCs[0].Name != "data-db-1" || !b.PVCs[0].Terminating || !b.PVCs[0].DataLost() {
 		t.Fatalf("want the pending claim data-db-1 only (shared still has a user, idle is not being deleted): %+v", b.PVCs)
+	}
+}
+
+// More HPAs than one page: the first page's matches are returned, and the
+// list is reported as not read in full.
+func TestAutoscalersMoreThanOnePage(t *testing.T) {
+	hpa := map[string]any{"apiVersion": "autoscaling/v2", "kind": "HorizontalPodAutoscaler", "metadata": meta("web", nil),
+		"spec": map[string]any{"scaleTargetRef": map[string]any{"kind": "Deployment", "name": "web"}, "maxReplicas": int64(10)}}
+	c := factsRig(hpa)
+	fc := c.Dynamic.(*dynamicfake.FakeDynamicClient)
+	fc.PrependReactor("list", "horizontalpodautoscalers", func(a clienttesting.Action) (bool, runtime.Object, error) {
+		l := &unstructured.UnstructuredList{Object: map[string]any{"apiVersion": "autoscaling/v2", "kind": "HorizontalPodAutoscalerList",
+			"metadata": map[string]any{"continue": "next-page"}}}
+		l.Items = []unstructured.Unstructured{{Object: hpa}}
+		return true, l, nil
+	})
+	hs, ok := c.Autoscalers(context.Background(), "shop", "deployment", "web")
+	if ok || len(hs) != 1 {
+		t.Fatalf("autoscalers: %+v %v", hs, ok)
 	}
 }
