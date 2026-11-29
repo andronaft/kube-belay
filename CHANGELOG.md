@@ -23,7 +23,11 @@ path agreement held under fuzzing) found six more, fixed: `-f` is read by the ho
 (no comma, no `..`, no symlink out, one hard link, not from `/` or the home folder) and handed to the client on its
 standard input; the client is looked up once and that file is checked and run (no script, no shim, nothing others
 can write); its cache stays out of your home; the version probe keeps its limit; cluster and command text in the
-reason is quoted and defused. Meant as an opt-in addition.
+reason is quoted and defused. Review round 4 found eight more, fixed: your kubeconfig's exec credential plugin,
+which runs before consent, is checked like the client, pinned and run in an empty folder with a clean PATH, and only
+your current context is previewed; `-f` files are copied into a private folder and read by kubectl one stream per
+file, as the real command reads them; paths are compared by device and inode; FIFOs, limits, signals and look-alike
+characters are handled. Meant as an opt-in addition.
   [docs/claude-code-hook.md](docs/claude-code-hook.md).
 - **`preview` checks that the subcommand it previews is the one that runs** (review of the hook, round 1, F1,
   critical; `preview` had the hole since wave 2): an unknown flag in front of the subcommand moved it, and
