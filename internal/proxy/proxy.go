@@ -99,6 +99,9 @@ type Server struct {
 	// but nothing is blocked or held. It protects nothing.
 	observe atomic.Bool
 	Stats   Stats
+	// preview is set in preview mode (see preview.go): writes are answered
+	// with their dry run and handed to it, never forwarded.
+	preview func(*approve.Ask)
 
 	floodMu     sync.Mutex
 	asks        []time.Time // when the last asks were raised (FloodWindow)
@@ -331,6 +334,10 @@ func (s *Server) handle(w http.ResponseWriter, p *request, repeat string) {
 		req.Class = classify.Credential
 	}
 	p.decision = s.Policy().Decide(t, req, policy.Facts{Simulated: simulated, Findings: p.findings, Blast: p.blast})
+	if s.preview != nil {
+		s.previewed(w, p)
+		return
+	}
 	if s.observe.Load() {
 		s.observed(w, p)
 		return
@@ -804,6 +811,16 @@ func (s *Server) deny(w http.ResponseWriter, p *request, v audit.Verdict, text s
 func (s *Server) forward(w http.ResponseWriter, p *request, v audit.Verdict, warnings []string) {
 	r := p.r
 	req := p.req
+	if s.preview != nil {
+		switch req.Class {
+		case classify.Read, classify.Discovery, classify.DryRun, classify.Review, classify.SensitiveRead:
+		default:
+			// Never reached (previewed does not forward these); kept so that
+			// a later change cannot make preview send a write.
+			writeStatus(w, http.StatusForbidden, metav1.StatusReasonForbidden, message.PreviewRefused(p.id, req), req)
+			return
+		}
+	}
 	if req.Class == classify.Write || len(warnings) > 0 {
 		addWarnings(w.Header(), warnings, p.findings, consequence.Info)
 	}

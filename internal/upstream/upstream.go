@@ -42,6 +42,14 @@ type Upstream struct {
 // file descriptor of a file it already deleted, so neither serve's command
 // line nor the disk shows it) is read exactly once.
 func Load(kubeconfig, context string) (*Upstream, error) {
+	return LoadWrapped(kubeconfig, context, nil)
+}
+
+// LoadWrapped is Load with every transport to the API server (the proxy's,
+// the upgrade one, and those of kube-belay's own dynamic and discovery
+// clients) wrapped by each of wrap, the first innermost. preview wraps them
+// in a guard that carries reads and dry runs only.
+func LoadWrapped(kubeconfig, context string, wrap ...func(http.RoundTripper) http.RoundTripper) (*Upstream, error) {
 	rules := clientcmd.NewDefaultClientConfigLoadingRules()
 	if kubeconfig != "" {
 		rules.ExplicitPath = kubeconfig
@@ -86,6 +94,11 @@ func Load(kubeconfig, context string) (*Upstream, error) {
 	ns, _, err := cc.Namespace()
 	if err != nil {
 		ns = ""
+	}
+	for _, w := range wrap {
+		if w != nil {
+			cfg.Wrap(w)
+		}
 	}
 	return FromConfig(cfg, name, ns)
 }

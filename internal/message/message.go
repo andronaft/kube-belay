@@ -314,3 +314,20 @@ func SecretAnswerWithheld(why string) string {
 func ObserveWarning(would string, d policy.Decision) string {
 	return fmt.Sprintf("kube-belay (observe mode, nothing is protected): this would %s (rule %s)", would, consequence.SafeText(d.Rule, 80))
 }
+
+// PreviewWarning goes with every write answered in preview mode.
+func PreviewWarning(id string) string {
+	return fmt.Sprintf("kube-belay preview: request %s was NOT sent; this answer is the API server's dry run, and nothing was changed", id)
+}
+
+// PreviewUnknown answers a write kube-belay could not dry-run in preview
+// mode.
+func PreviewUnknown(id string) string {
+	return fmt.Sprintf("kube-belay preview: request %s could not be dry-run, so there is nothing to show for it; it was not sent, and nothing was changed", id)
+}
+
+// PreviewRefused answers a request preview mode never sends: exec, attach,
+// port-forward, proxy, token requests, impersonation.
+func PreviewRefused(id string, r *classify.Request) string {
+	return fmt.Sprintf("kube-belay preview: request %s (%s %s) is not sent in a preview: only reads and dry runs reach the cluster", id, r.Action(), consequence.SafeText(r.Target(), 120))
+}

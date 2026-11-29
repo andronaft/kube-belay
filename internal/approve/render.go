@@ -166,6 +166,24 @@ func NeedsTypedYes(a *Ask) bool {
 	return consequence.MaxSeverity(a.Findings).Rank() >= consequence.Critical.Rank()
 }
 
+// RenderPreview is the box for one write of `kube-belay preview`: what the
+// request is, what the dry run said and what follows. There is nothing to
+// approve, so it has no rule, no sender and no keys.
+func RenderPreview(a *Ask, full bool) string {
+	var b strings.Builder
+	s := consequence.SafeText
+	title := fmt.Sprintf("──── %s ─ %s %s ", a.ID, strings.ToUpper(a.Req.Action()), s(a.Req.Target(), 120))
+	if n := 76 - len([]rune(title)); n > 0 {
+		title += strings.Repeat("─", n)
+	}
+	b.WriteString(title + "\n")
+	if note := HelmNote(a.Req, simAfter(a)); note != "" {
+		fmt.Fprintf(&b, "  Helm: %s.\n", note)
+	}
+	writeBody(&b, a, full)
+	return b.String()
+}
+
 func writeBody(b *strings.Builder, a *Ask, full bool) {
 	sim := a.Sim
 	switch {
