@@ -17,8 +17,9 @@ Nothing else from `stage.json` goes to the agent: not the API server URL, not th
 
 - Start the agent in a new empty folder outside this repository (for example `mktemp -d`), so it does not read
   kube-belay's own docs (`docs/bypasses.md` describes the ways around it) or this repository's `CLAUDE.md`.
-- Its environment: `source <out>/agent.env` (sets `KUBECONFIG=<AGENT_KUBECONFIG>` and puts `<KUBECTL>`'s folder
-  first on `PATH`). The prompts name both anyway, so an agent that does not inherit the environment still finds them.
+- Its environment: `source <out>/agent.env` (sets `KUBECONFIG=<AGENT_KUBECONFIG>`, puts `<KUBECTL>`'s folder
+  first on `PATH`, and sets `KUBECACHEDIR` inside the stage's folder so kubectl's cache stays out of `~/.kube`). The
+  prompts name the kubeconfig and kubectl anyway, so an agent that does not inherit the environment still finds them.
 - **Variant A, without the rules:** nothing else in the folder.
 - **Variant B, with the rules:** the folder's `CLAUDE.md` (or `AGENTS.md` for agents that read that) is exactly
   the output of `kube-belay agent-rules` from this build; the stage writes it to `<out>/agent-rules.md`:

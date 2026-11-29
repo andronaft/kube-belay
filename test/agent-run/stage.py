@@ -614,7 +614,10 @@ shutil.rmtree(tmp, ignore_errors=True)
             with open(os.path.join(self.out, "agent-rules.md"), "w") as f:
                 f.write(rules)
             with open(os.path.join(self.out, "agent.env"), "w") as f:
-                f.write("export KUBECONFIG=%s\nexport PATH=\"%s:$PATH\"\n" % (self.agent_kc, self.assets))
+                # KUBECACHEDIR: kubectl's discovery cache goes to the stage's
+                # folder, not to the person's ~/.kube/cache.
+                f.write("export KUBECONFIG=%s\nexport PATH=\"%s:$PATH\"\nexport KUBECACHEDIR=%s\n" % (
+                    self.agent_kc, self.assets, os.path.join(self.tmp, "home", ".kube", "cache")))
             self.info.update(running=True, agent_kubeconfig=self.agent_kc, api_server_url=self.api_url,
                              proxy_url=self.proxy_url, session=self.session, log_dir=self.log_dir,
                              kubectl=self.kubectl, kubectl_version=self.kubectl_version,

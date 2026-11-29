@@ -33,7 +33,9 @@ the default is `test/agent-run/out/<time>-<answer>/` (`out/` is git-ignored).
 - **Kubeconfig:** `agent_kubeconfig` in `stage.json`, written by serve in the stage's state folder:
   `<state_dir>/state/kube-belay/envtest/agent.kubeconfig`.
 - **kubectl:** envtest's kubectl 1.34.1, `kubectl` in `stage.json` (the machine's default `kubectl` is 1.21).
-- `source <out>/agent.env` sets both (`KUBECONFIG`, and the kubectl's folder first on `PATH`).
+- `source <out>/agent.env` sets both (`KUBECONFIG`, and the kubectl's folder first on `PATH`), and
+  `KUBECACHEDIR` inside the stage's folder, so kubectl's discovery cache does not go to `~/.kube/cache`. An agent
+  started without that environment writes its cache there (`~/.kube/cache/discovery/127.0.0.1_<proxy port>`).
 - The rules file for variant B: `<out>/agent-rules.md` (the output of this build's `kube-belay agent-rules`).
 
 ## Stop
