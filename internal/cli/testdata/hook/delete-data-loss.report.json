@@ -1,0 +1,15 @@
+{
+  "command": ["kubectl", "delete", "namespace", "shop", "--wait=false"],
+  "context": "kind-dev", "cluster": "https://127.0.0.1:6443", "changed": false,
+  "writes": [
+    {"id": "3", "action": "DELETE", "target": "namespace shop", "dryRun": "ok", "severity": "critical",
+     "findings": [
+       {"id": "KB101", "rule": "namespace-delete", "sev": "critical", "msg": "deletes namespace shop and everything in it: 7 objects (Pod 3, Deployment 1, ReplicaSet 1, Service 1, PersistentVolumeClaim 1)"},
+       {"id": "KB102", "rule": "data-loss", "sev": "critical", "msg": "PersistentVolumeClaim shop/data-postgres-0 is destroyed with its volume (reclaim policy Delete)"},
+       {"id": "KB104", "rule": "pods-stop", "sev": "high", "msg": "stops 3 pod(s)"},
+       {"id": "KB106", "rule": "service-gone", "sev": "warn", "msg": "Service shop/web is deleted"}
+     ], "deletedWithIt": 7}
+  ],
+  "worstSeverity": "critical", "couldNotPreview": 0, "refusedInDryRun": 0, "client": "kubectl", "clientExitCode": 0,
+  "note": "kube-belay added --wait=false"
+}

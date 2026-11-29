@@ -1,0 +1,10 @@
+{
+  "command": ["kubectl", "apply", "-f", "deploy.yaml", "-n", "shop"],
+  "context": "kind-dev", "cluster": "https://127.0.0.1:6443", "changed": false,
+  "writes": [
+    {"id": "1", "action": "PATCH", "target": "deployment shop/web", "dryRun": "ok", "severity": "high",
+     "findings": [{"id": "KB114", "rule": "scale-to-zero", "sev": "high", "msg": "replicas 3 → 0: every pod of deployment web stops"}]},
+    {"id": "2", "action": "CREATE", "target": "configmap shop/web-config", "dryRun": "ok", "findings": []}
+  ],
+  "worstSeverity": "high", "couldNotPreview": 0, "refusedInDryRun": 0, "client": "kubectl", "clientExitCode": 0
+}

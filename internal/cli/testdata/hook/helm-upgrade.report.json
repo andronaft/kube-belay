@@ -1,0 +1,13 @@
+{
+  "command": ["helm", "upgrade", "web", "./chart", "-n", "shop", "--set", "image.tag=1.2"],
+  "context": "kind-dev", "cluster": "https://127.0.0.1:6443", "changed": false,
+  "writes": [
+    {"id": "1", "action": "CREATE", "target": "secret shop/sh.helm.release.v1.web.v2", "dryRun": "ok", "severity": "info",
+     "findings": [{"id": "KB154", "rule": "helm-release-record", "sev": "info", "msg": "Helm release record web v2: the same objects and hooks as v1"}]},
+    {"id": "2", "action": "PATCH", "target": "deployment shop/web", "dryRun": "ok", "severity": "warn",
+     "findings": [{"id": "KB123", "rule": "image-latest", "sev": "warn", "msg": "container web: image nginx:latest"}]},
+    {"id": "3", "action": "UPDATE", "target": "secret shop/sh.helm.release.v1.web.v2", "dryRun": "rejected", "findings": []}
+  ],
+  "worstSeverity": "warn", "couldNotPreview": 0, "refusedInDryRun": 0, "client": "helm", "clientExitCode": 1,
+  "clientStopped": ""
+}

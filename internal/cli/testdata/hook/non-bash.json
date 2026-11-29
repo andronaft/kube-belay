@@ -1,0 +1,1 @@
+{"session_id":"abc123","transcript_path":"/home/user/.claude/projects/p/t.jsonl","cwd":"/home/user/my-project","permission_mode":"default","hook_event_name":"PreToolUse","tool_name":"Edit","tool_input":{"file_path":"/home/user/my-project/kubectl.yaml","old_string":"a","new_string":"kubectl delete ns shop"},"tool_use_id":"toolu_01ABC"}
