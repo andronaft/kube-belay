@@ -290,6 +290,11 @@ real kubectl v1.34.1, Helm 4.3.1 on this machine). Not run inside a real Claude 
 | W3-19 | `helm uninstall` and `helm rollback` of a real two-revision release through the hook: asked with KB133 and KB154 on its records, the first line names `/opt/homebrew/bin/helm v4.3.1`, only reads and dry runs went out, the release unchanged | envtest `TestW3Review2HelmUninstallAndRollback` | envtest |
 | W3-20 | kubectl file flags in hook mode (`--from-file`, `--from-env-file`, `--patch-file`, `--template`, `-o *-file=`, `--raw`, `--cert`, `--key`) refused; `-f` only a regular file or a plain folder inside the command's folder after symlinks (outside, `../`, a symlink out, a folder with a symlink, `/dev/null` refused); the person's kubeconfig outside is not read, copied inside it makes kubectl fail and none of it reaches the reason | `cli` `TestHookRefusesWithoutRunning`, `TestHookFilesAndVersion`; envtest `TestW3Review2FileOutsideTheFolder` | unit, envtest |
 | W3-21 | the client's version: another major.minor than the table's is not previewed ("yours is kubectl v1.21.4 (/usr/local/bin/kubectl)", the machine's default kubectl); the client's PATH is the system folders only | envtest `TestW3Review2OtherClientVersion`; `cli` `TestHookFilesAndVersion`, `TestPreviewEnv` | envtest, unit |
+| W3-22 | review round 3, R3-1/R3-2: a comma in `-f` (the reviewer's decoy folder `a.yaml,/…`), `..`, a symlinked folder leading out, a hard link to an outside file, `-Rf`, an absolute path outside, `/` or the home folder or above as the command's folder: "did not preview", and on a real API server the outside Secret's value never left the machine; an accepted `-f` reaches the client as `-f -` with exactly the checked bytes (a JSON file among YAML) | `cli` `TestHookFilesRound3`; envtest `TestW3Review3FilesStayInTheFolder` | unit, envtest |
+| W3-23 | R3-3/R3-4: the client is resolved once and that file runs (preview given a binary runs it, not what PATH has); a `#!` script, a file not called kubectl, a group/other-writable file or folder refused; a shim that answers 1.21 in the command's folder and 1.34 elsewhere is caught (the probe runs in the folder) | `cli` `TestHookClientBinaryRound3` | unit |
+| W3-24 | R3-5: a preview and a helm uninstall through the hook leave nothing in a fresh home folder (before: `~/.kube/cache/discovery/127.0.0.1_<port>/`) | envtest `TestW3Review3NothingInHome` | envtest |
+| W3-25 | R3-6/R3-7: the version probe returns within 6 s when a child in its own session holds its output; cluster text and the context are quoted and defused in the reason; the hook refuses before running what preview's own parse would refuse | `cli` `TestHookVersionProbeLimit`, `TestHookQuotesClusterText` | unit |
+| W3-26 | the path-agreement invariant, seeded: 1500 accepted argument lists from the flag table, prefixes, child names, `--` and `-h`, run on kubectl 1.34.1 and Helm 4.3.1 with `--help`: 1315 run the checked subcommand, 185 are refused by the client, 0 mismatches (about 12 s). The reviewer's one-off run: 16,800 lists, 0 mismatches | envtest `TestW3PathAgreementFuzz` | envtest |
 
 **Review round 1** (an independent reviewer with probes on envtest, 29.11.2026) proved seven holes, all fixed
 (W3-10 to W3-15; the list is in [claude-code-hook.md](claude-code-hook.md#review-round-1-what-it-found-and-what-changed)).
@@ -299,6 +304,10 @@ The worst, F1, was in `preview` itself (on `main` since wave 2): a flag in front
 **Review round 2** (29.11.2026) proved three more holes (N1 `--` as a flag's value, also in `preview`; N2 a chart
 reading local files and the kubeconfig into the reason; N3 a chart fetching a host). They were closed by narrowing:
 the hook renders no chart (W3-17 to W3-21; [claude-code-hook.md](claude-code-hook.md#review-round-2-narrower-not-patched)).
+
+**Review round 3** (29.11.2026) fuzzed the path agreement (16,800 lists, 0 mismatches) and proved six holes about
+files, the client binary, the home folder's cache and quoting, all fixed (W3-22 to W3-26;
+[claude-code-hook.md](claude-code-hook.md#review-round-3-files-the-binary-quoting)). Verdict: ship as opt-in.
 
 Not proven: the text inside Claude Code's real permission prompt; a Helm install or upgrade through the hook (it does
 not run them); what an "ask" does under `bypassPermissions`; Windows; kubectl and Helm versions other than 1.34 and 4.3.

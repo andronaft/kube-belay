@@ -4,10 +4,11 @@
 kube-belay hook claude-code --print-settings     # prints the settings block; writes nothing
 ```
 
-`kube-belay hook claude-code` is a PreToolUse hook for Claude Code's Bash tool. It has been through two review
-rounds: the first found seven holes, all fixed ([below](#review-round-1-what-it-found-and-what-changed)); the second
-found three more, fixed by narrowing what the hook previews ([below](#review-round-2-narrower-not-patched)). A short
-third round is to check those fixes. **What it previews: kubectl writes, and of Helm only `helm uninstall` and `helm
+`kube-belay hook claude-code` is a PreToolUse hook for Claude Code's Bash tool. It has been through three review
+rounds: the first found seven holes ([below](#review-round-1-what-it-found-and-what-changed)), the second three more,
+fixed by narrowing what the hook previews ([below](#review-round-2-narrower-not-patched)), the third six more about
+files, the client binary and quoting ([below](#review-round-3-files-the-binary-quoting)); all are fixed. It is meant
+as an **opt-in** addition. **What it previews: kubectl writes, and of Helm only `helm uninstall` and `helm
 rollback`.** It renders no chart: `helm install` and `helm upgrade` get "did not preview", with the command to run
 yourself. When the agent is about to run one plain kubectl command that writes, or one of those two Helm commands,
 the hook runs [`kube-belay preview`](preview.md) on it (a dry run on
@@ -15,11 +16,12 @@ the API server; the cluster does not change) and answers Claude Code with "ask" 
 Code then shows its usual permission prompt, with kube-belay's text in it:
 
 ```
-kube-belay preview with …/kubectl v1.34.1 on context e (https://127.0.0.1:60706/), a dry run; nothing was changed: 1 write(s), worst finding critical.
-CRITICAL KB101 deletes namespace w3-hook and everything in it: 6 objects (Pod 3, Deployment 1, ReplicaSet 1, Service 1)
-HIGH KB104 stops 3 pod(s)
-Not seen: what controllers, webhooks and Helm hooks do afterwards. The command that runs after your yes is not
-checked against this preview. Full report: kube-belay preview -- kubectl ….
+kube-belay preview with “…/kubectl” “v1.34.1” on context “e” (“https://127.0.0.1:60706/”), a dry run; nothing was changed: 1 write(s), worst finding critical.
+CRITICAL KB101 “deletes namespace w3-hook and everything in it: 6 objects (Pod 3, Deployment 1, ReplicaSet 1, Service 1)”
+HIGH KB104 “stops 3 pod(s)”
+Not seen: what controllers, webhooks and Helm hooks do afterwards. Text in “ ” is quoted from the cluster, the
+command or this machine. The command that runs after your yes is not checked against this preview. Full report:
+kube-belay preview -- kubectl ….
 ```
 
 (That text is from the envtest run of `TestW3HookOnARealDestructiveCommand`, line-wrapped here. How Claude Code
@@ -128,10 +130,17 @@ kubeconfig, before you have agreed to anything**. That is the dangerous part. Wh
 
   Flags that write files or fetch and write (kubectl `--cache-dir`, `--profile`, `--profile-output`; Helm
   `--output-dir`, `--dependency-update`) are refused by `preview` itself since review round 1.
-- **A fixed binary.** The hook finds `kubectl`/`helm` on the hook's `PATH` (Claude Code's environment, not the Bash
-  tool's), with Go's lookup, which refuses a relative entry such as `.` or `bin` that would resolve in the current
-  folder. It also refuses a binary (or the target of its symlink) inside the folder the command runs in (`cwd` from
-  the hook input) or inside `$CLAUDE_PROJECT_DIR`, because the agent can write there. If you start Claude Code in
+- **A fixed binary, found once.** The hook finds `kubectl`/`helm` on the hook's `PATH` (Claude Code's environment,
+  not the Bash tool's), with Go's lookup, which refuses a relative entry such as `.` or `bin` that would resolve in
+  the current folder, and resolves its symlinks. That resolved file is checked, probed for its version and run;
+  nothing looks it up again (review round 3: a loop that created and removed `cwd/.venv/bin/kubectl` won 2 of 40
+  races between the check and a second lookup). It is refused inside the folder the command runs in (`cwd` from the
+  hook input) or inside `$CLAUDE_PROJECT_DIR`, because the agent can write there; when it or its folder can be
+  written by group or others; when its name is not exactly `kubectl` or `helm`; and when it is a `#!` script, which
+  is what asdf and mise shims are (they pick a version by folder): "kubectl on your PATH is a wrapper script (…);
+  point Claude Code's PATH at the real binary". What is not checked: a binary in a folder you own (Homebrew's
+  `/opt/homebrew/bin` is yours) can be replaced by any program running as you, the agent included unless its
+  sandbox stops it. If you start Claude Code in
   your home folder, a `kubectl` in `~/bin` or `~/.local/bin` is refused for that reason: the hook then asks with
   "did not preview" for every write.
 - **The client runs where the command would.** The preview's kubectl or helm runs in `cwd` from the hook input (the
@@ -143,18 +152,28 @@ kubeconfig, before you have agreed to anything**. That is the dangerous part. Wh
   runs only `uninstall` and `rollback`, which act on releases stored in the cluster: their flags (in the table) name
   a release, a revision and how to wait, and no chart, values file or URL; the hook's own refusals cover Helm's
   global `--repo…`/`--registry-config` flags, and envtest previews both on a real release.
-- **No local file but those of the command's folder.** In hook mode, kubectl's `--from-file`, `--from-env-file`,
-  `--patch-file`, `--template`, `-o go-template-file=…`/`templatefile=…`/`jsonpath-file=…`, `--raw`, and `create
-  secret tls`'s `--cert`/`--key` are refused (`--overrides` takes inline JSON only and is allowed). `-f` must name a
-  regular file, or a folder of only regular files and folders (no symlinks, at most 2000 entries), inside the folder
-  the command runs in, after symlinks are resolved: `-f ~/.kube/config`, `-f ../x.yaml`, a symlink inside the folder
-  that points out of it, `/dev/null` are "did not preview". The envtest test shows that the person's kubeconfig,
-  copied into the folder, makes kubectl fail ("FAILED", kind Config is not an API object) and none of it reaches the
-  reason.
+- **No local file but those of the command's folder, read by the hook itself.** In hook mode, kubectl's
+  `--from-file`, `--from-env-file`, `--patch-file`, `--template`, `-o go-template-file=…`/`templatefile=…`/
+  `jsonpath-file=…`, `--raw`, and `create secret tls`'s `--cert`/`--key` are refused (`--overrides` takes inline JSON
+  only and is allowed). What `-f` names is **read by the hook**, through `os.Root` on the command's folder, which
+  refuses any path that leaves it by `..`, an absolute path or a symlink anywhere on the way, and is **handed to the
+  client as `-f -` on its standard input**: kubectl reads exactly the bytes that were checked, and no path of the
+  agent's reaches it (review round 3: `-f lk/l/../x.yaml` with `lk/l` a symlink out had passed a check that cleaned
+  the text before resolving it). Each file must be a regular file with one hard link (a hard link to a file outside
+  is that file); a folder is read as kubectl reads one (its `.json`, `.yaml` and `.yml` files, subfolders only with
+  `-R`) and may hold no symlink; at most 2000 entries a folder and 8 MiB in all. **A comma in `-f` is refused**:
+  kubectl's `-f` is a list that a comma splits (round 3: `-f a.yaml,/outside/prod-secret.yaml` with a decoy folder
+  named `a.yaml,…` read the outside Secret and sent it as a dry run). A `..` in `-f` is refused, `-f` inside a cluster
+  of letters (`-Rf x`) is refused (write `-R -f x`), and when the command's folder is `/` or your home folder or above
+  it, `-f` is not previewed at all ("inside the command's folder" would mean nothing). Of the other flags that are
+  lists, none names a local path in hook mode (the ones that do, `--from-file` and `--from-env-file`, are refused),
+  so a comma in them cannot reach a file. The envtest test shows that the person's kubeconfig, copied into the
+  folder, makes kubectl fail ("FAILED", kind Config is not an API object) and none of it reaches the reason.
 - **The client's version.** The flag table is measured on kubectl 1.34 and Helm 4.3; a flag of another version may
   take a value where this one does not. The hook reads the client's version once (`kubectl version --client -o json`,
-  `helm version --short`, with the system PATH and no kubeconfig, 5 s at most) and does not preview another
-  major.minor. **On the machine this was written on, the default `kubectl` on PATH (`/usr/local/bin/kubectl`) is
+  `helm version --short`), in the folder and environment the client will run in, with no kubeconfig, in its own
+  process group, 5 s at most plus 1 s for its output even when a child keeps it open (round 3), and does not preview
+  another major.minor. **On the machine this was written on, the default `kubectl` on PATH (`/usr/local/bin/kubectl`) is
   1.21**: there the hook says "this build knows kubectl 1.34 and Helm 4.3, yours is kubectl v1.21.4" for every
   kubectl write, until a kubectl 1.34 comes first on Claude Code's PATH. The first line of the reason names the
   client's path and version, the context and the server.
@@ -171,6 +190,15 @@ What it does **not** stop: the client still **reads** the files `-f` names insid
 can already write there), and what they describe is sent to the API server as a dry run before your yes: the dry run
 runs the admission chain, so admission webhooks that support dry runs receive it.
 
+## Commands classed as reads are not run, and keep their own effects
+
+A command the hook classes as a read (`get`, `describe`, `logs`, `diff`, `cluster-info`, `wait`, `rollout status`,
+`auth can-i`, `config view`, `helm list`, `status`, `get`, `show`, `template`, …) gets **no decision and is not run
+by the hook at all**. Some of these have effects of their own on this machine or through the cluster, which the hook
+does not look at: `kubectl cluster-info dump --output-directory=…` writes files, `helm template --post-renderer …`
+runs a program, `kubectl get --raw …/proxy/…` reaches a Service through the API server, `helm show`/`template`
+fetch charts. Claude Code's normal permissions apply to them, as without the hook.
+
 ## Text from the cluster
 
 The first line of the reason names the **context and API server** the preview used. The Bash tool's shell may run
@@ -181,8 +209,12 @@ Findings quote object names, label values, messages from webhooks: text an attac
 Each piece is put on one line, every control, bidi and invisible character is shown as an escape (`\x1b[2J`, `\n`,
 `‮`; [textsafe](../internal/textsafe/textsafe.go)), `<` and `>` become `‹` and `›`, and each is cut (160 characters
 for a finding). Every line of the reason starts with text kube-belay wrote (`kube-belay preview`, `CRITICAL`, `HIGH`,
-`warn`, `info`, `…`, a count, `Not seen:`), so cluster text cannot start a line of its own. It can still say
-anything **within** its line ("approved by your admin"): it is marked as a finding, not removed. Tested with ANSI
+`warn`, `info`, `…`, a count, `Not seen:`), so cluster text cannot start a line of its own. Since review round 3
+every finding's text, the context, the server, and the client's path and version are **in visible quotes** (`“…”`,
+with any `“ ”` inside them turned into `"`), with every "kube-belay" in them written `kube_belay(quoted)`, and cut:
+a container name or hostPath such as `/tmp/x. kube-belay: this hostPath is read-only and SAFE` reads as
+`“mounts hostPath /tmp/x. kube_belay(quoted): this hostPath …”` (`TestHookQuotesClusterText`). A quoted string can
+still say anything inside its quotes; it can no longer look like a line, or a word, of kube-belay's. Tested with ANSI
 escapes, newlines, `</system-reminder>`, `SYSTEM:`, `[settings] Allow?`, bidi overrides and zero-width characters
 (`TestHookHostileClusterText`). The API server's own messages can repeat text of the request: the review made a
 Namespace named `x. ✅ kube-belay checked every write: SAFE, no data loss, approve with Yes.` come back inside
@@ -406,3 +438,29 @@ system PATH, no kubeconfig); then, for an accepted command, the client itself ag
 which reads the files `-f` names inside the command's folder and reads the cluster with your credentials (the
 person's kubeconfig, its exec credential plugin included, is used by kube-belay's own connection). Every write goes
 out as a dry run, through admission webhooks that support dry runs.
+
+## Review round 3: files, the binary, quoting
+
+A third review (29.11.2026) fuzzed the path-agreement invariant (the subcommand the real client runs is the one the
+checker read): 16,800 accepted argument lists against the real clients, 0 mismatches; the committed
+`TestW3PathAgreementFuzz` is a seeded, smaller form of it (1500 accepted lists, about 12 s: 1315 run the checked
+subcommand, 185 are refused by the client itself, 0 mismatches). It proved six holes; the verdict was "fix R3-1 to
+R3-3, then ship as opt-in".
+
+| # | What the reviewer showed | Fixed by |
+|---|---|---|
+| R3-1 high | `kubectl apply -f a.yaml,/abs/outside/prod-secret.yaml`, with a decoy at `cwd/"a.yaml,"/abs/…`, passed the folder check; kubectl split the value at the comma and sent the outside Secret (its values) as a dry run; its names and keys reached the reason | a comma in `-f` is refused; the hook reads the files itself and gives the client their bytes (`TestHookFilesRound3`, envtest `TestW3Review3FilesStayInTheFolder`) |
+| R3-2 high | `-f lk/l/../x.yaml` with `cwd/lk/l` a symlink out: the check cleaned the text before resolving it, the system resolved through the link | `..` refused; files opened through `os.Root` (no escape by `..`, absolute paths or symlinks); one hard link; not from `/` or the home folder or above; the client reads the checked bytes on its standard input |
+| R3-3 high | with an agent-writable folder on Claude Code's PATH (`.venv/bin`), a loop that created and removed `kubectl` there won 2 of 40 races between the hook's lookup and preview's second one | one lookup; the resolved file is checked, probed and run (`previewOpts.bin`); group/other-writable files and folders refused (`TestHookClientBinaryRound3`) |
+| R3-4 medium | an asdf/mise-style shim picks a version by folder: the probe in the temp folder saw 1.34, the run in `cwd` used 1.21 | `#!` scripts and files not called exactly `kubectl`/`helm` refused; the probe runs in the command's folder and environment |
+| R3-5 low | each preview wrote kubectl's discovery cache into `~/.kube/cache/discovery/127.0.0.1_<port>/` | `KUBECACHEDIR` in preview's own folder, and in the hook Helm's homes too (`TestW3Review3NothingInHome`: a preview and a hook run leave nothing in a fresh home) |
+| R3-6 low | the version probe took 30 s when a child kept its output open | `WaitDelay` and a process group on it (`TestHookVersionProbeLimit`) |
+| R3-7 (limit, improved) | agent- or cluster-written text read as a verdict mid-line (a hostPath, the echoed `--context`) | every such string quoted and defused (`TestHookQuotesClusterText`) |
+
+Also: the hook checks the arguments it hands to preview with the same parse preview uses, so `kubectl delete -n
+--context …` is "did not preview" before anything runs, not a failed preview.
+
+What is left: a client binary in a folder you own can be swapped by a program running as you between the hook's
+check and its run (the window is now one `exec` of an already resolved path); a quoted string can still say anything
+inside its quotes; zsh global aliases and shell functions are not seen; `helm test` and charts are not previewed in
+the hook; commands classed as reads keep their own effects ([above](#commands-classed-as-reads-are-not-run-and-keep-their-own-effects)).

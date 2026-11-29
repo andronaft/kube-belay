@@ -112,6 +112,11 @@ What `preview` does not stop: the client still reads local files and fetches wha
 https://…`, `-k` with a remote base, a chart from a repository) by itself, outside kube-belay. What it fetches is
 still only dry-run.
 
+kubectl's discovery and HTTP cache goes into the preview's own temporary folder (`KUBECACHEDIR`), not
+`~/.kube/cache` (review of the hook, round 3). The client's version is read in the folder and environment it runs
+in. Helm's own homes are yours in `preview` (a chart reference needs your repositories); in the Claude Code hook
+they are empty folders.
+
 The client runs in a process group of its own; the whole group is killed when the preview stops the client and
 when the client ends.
 

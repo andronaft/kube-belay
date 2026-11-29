@@ -18,7 +18,12 @@ Wave 2: prompts that say something new, and one command to see what kube-belay s
 `--` as a flag's value moved the subcommand (also in `preview`), and a chart the agent wrote read local files and
 the kubeconfig into the reason and fetched a host. So the hook renders no chart (`helm install`/`upgrade` ask "did not
 preview" and name `kube-belay preview`), refuses kubectl's file-reading flags, keeps `-f` inside the command's
-folder, and does not preview a kubectl or Helm of another version than the flag table's.
+folder, and does not preview a kubectl or Helm of another version than the flag table's. Review round 3 (the
+path agreement held under fuzzing) found six more, fixed: `-f` is read by the hook through the command's folder only
+(no comma, no `..`, no symlink out, one hard link, not from `/` or the home folder) and handed to the client on its
+standard input; the client is looked up once and that file is checked and run (no script, no shim, nothing others
+can write); its cache stays out of your home; the version probe keeps its limit; cluster and command text in the
+reason is quoted and defused. Meant as an opt-in addition.
   [docs/claude-code-hook.md](docs/claude-code-hook.md).
 - **`preview` checks that the subcommand it previews is the one that runs** (review of the hook, round 1, F1,
   critical; `preview` had the hole since wave 2): an unknown flag in front of the subcommand moved it, and
@@ -33,7 +38,8 @@ folder, and does not preview a kubectl or Helm of another version than the flag 
   kube-belay does not know what the command would do. KB151 quotes the API server's message as its words. Since
   the hook's review round 2: `--` is no flag's value and a bare `--` only ends the flags of `kubectl run` and `create
   deployment|job|cronjob`; `create -f`/`apply -f` take no other word; `--enable-dns` is refused; the client's `PATH`
-  is the system folders only; a client of another version than the table's gets a WARNING line.
+  is the system folders only; a client of another version than the table's gets a WARNING line. Since round 3:
+  the client's discovery cache goes to the preview's own folder (`KUBECACHEDIR`), not `~/.kube/cache`.
 - `kube-belay preview -- kubectl|helm …` runs the command against your cluster and changes nothing: reads pass, every
   write is dry-run on the API server, explained, and answered with the dry run's result, so Helm and a multi-object
   apply show every write. Nothing leaves kube-belay without `dryRun=All` (a guard on every transport applies the API
