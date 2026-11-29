@@ -48,7 +48,7 @@ spec: {size: 1}
 	a := e.B.next(t)
 	p := prompt(a)
 	claim(t, "delete gadget g (finalizer e2e.kube-belay.dev/never): findings %q\n%s", findingIDs(a), p)
-	msg, sev, ok := finding(a, "KB108")
+	msg, _, ok := finding(a, "KB108")
 	e.B.answer(a, policy.Allow, "")
 	if r := wait(t, ch); r.err != nil {
 		t.Fatalf("delete: %s", r)
@@ -62,12 +62,11 @@ spec: {size: 1}
 	if !ok || !strings.Contains(msg, "e2e.kube-belay.dev/never") {
 		t.Errorf("KB108 should name the finalizer: %q\n%s", msg, p)
 	}
-	// Today: KB108 is info and says it "stays Terminating until they
-	// finish"; nothing says that kube-belay does not know what deleting a
-	// Gadget does (its controller may delete things) or that no controller
-	// may be left to finish it.
-	gap(t, "unknown-cr-delete", ok && sev == "info" && !strings.Contains(strings.ToLower(p), "does not know what"),
-		"a delete of a custom resource with a finalizer is shown as KB108 %s only; there is no unknown-CRD-delete text (decision doc, wave 2)", sev)
+	// Closed in wave 2 (was gap unknown-cr-delete): the prompt says that
+	// kube-belay does not know what deleting a Gadget does.
+	if m, sev, ok := finding(a, "KB155"); !ok || sev != "high" || !strings.Contains(m, "does not know what a gadget.e2e.kube-belay.dev does") {
+		t.Errorf("KB155 (high) should say kube-belay does not know what deleting a Gadget does: %q %s\n%s", m, sev, p)
+	}
 
 	// Removing the finalizer: the object goes at once, without what the
 	// finalizer was there to do.
@@ -75,8 +74,10 @@ spec: {size: 1}
 	a = e.B.next(t)
 	p = prompt(a)
 	claim(t, "patch gadget g finalizers → null: findings %q\n%s", findingIDs(a), p)
-	gap(t, "finalizer-removal", len(a.Findings) == 0,
-		"removing the finalizers of a Terminating object has no finding (it is deleted at once, skipping its cleanup)")
+	// Closed in wave 2 (was gap finalizer-removal: no finding).
+	if m, sev, ok := finding(a, "KB126"); !ok || sev != "high" || !strings.Contains(m, "removes the last finalizer (e2e.kube-belay.dev/never)") || !strings.Contains(m, "deleted at once") {
+		t.Errorf("KB126 (high) should say the gadget is deleted at once: %q %s\n%s", m, sev, p)
+	}
 	e.B.answer(a, policy.Allow, "")
 	if r := wait(t, ch); r.err != nil {
 		t.Fatalf("patch: %s", r)
