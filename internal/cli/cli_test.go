@@ -391,3 +391,12 @@ func TestQuietDomainCheck(t *testing.T) {
 		t.Error("needs --policy quiet")
 	}
 }
+
+func TestQuietProdServer(t *testing.T) {
+	if err := quietProdServer("https://10.0.0.1:6443/", []string{"https://10.0.0.1:6443"}); err == nil || !strings.Contains(err.Error(), "same API server") {
+		t.Fatalf("%v", err)
+	}
+	if err := quietProdServer("https://10.0.0.1:6443", []string{"https://10.0.0.2:6443"}); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -45,6 +45,9 @@ type quietState struct {
 	domains []string
 	// inflight are the quiet forwards not finished yet (id → what).
 	inflight map[string]string
+	// podsAdded are the pods quiet scale ups added (or reserved) this
+	// session, across all Deployments.
+	podsAdded int64
 }
 
 // SetQuietAnnotationDomains sets the domains whose annotation keys may pass
@@ -109,7 +112,7 @@ func (s *Server) Quiet() bool {
 // new serve would. The tests use it between cases on one server.
 func (s *Server) ResetQuietSession() {
 	s.qs.mu.Lock()
-	s.qs.recent, s.qs.scaleBase, s.qs.refused, s.qs.total = nil, nil, nil, 0
+	s.qs.recent, s.qs.scaleBase, s.qs.refused, s.qs.total, s.qs.podsAdded = nil, nil, nil, 0, 0
 	s.qs.mu.Unlock()
 }
 
@@ -188,8 +191,8 @@ func (s *Server) quietly(w http.ResponseWriter, p *request) bool {
 	// A slot of the flood limit is taken here, under the lock, before the
 	// write is sent: concurrent writes cannot all pass (review round 3: 60
 	// at once all passed a limit counted afterwards).
-	if !s.reserveQuiet() {
-		p.quietWhy = fmt.Sprintf("more than %d quiet writes in %s: quiet mode is off for this session", QuietFlood, QuietFloodWindow)
+	if why := s.reserveQuiet(podsAdded(p2)); why != "" {
+		p.quietWhy = why
 		return false
 	}
 	s.forwardQuiet(w, p2, v)
@@ -206,18 +209,26 @@ func (s *Server) judgeQuiet(p *request) consequence.QuietVerdict {
 	s.scaleFacts(p, in)
 	s.qs.mu.Lock()
 	in.AnnotationDomains = s.qs.domains
+	left := int64(consequence.QuietPodBudget) - s.qs.podsAdded
 	s.qs.mu.Unlock()
+	in.ScaleBudget = &left
 	return consequence.Quiet(in, p.findings)
 }
 
 // reserveQuiet takes one of the QuietFlood slots of the last
 // QuietFloodWindow. When none is left, quiet mode goes off for the
 // session, said loudly once.
-func (s *Server) reserveQuiet() bool {
+func (s *Server) reserveQuiet(pods int64) string {
+	flood := fmt.Sprintf("more than %d quiet writes in %s: quiet mode is off for this session", QuietFlood, QuietFloodWindow)
 	s.qs.mu.Lock()
 	if !s.qs.on {
 		s.qs.mu.Unlock()
-		return false
+		return "quiet mode is off for this session"
+	}
+	if s.qs.podsAdded+pods > consequence.QuietPodBudget {
+		// Another write took the pods between the judgement and here.
+		s.qs.mu.Unlock()
+		return fmt.Sprintf("quiet mode adds at most %d pods a session across all Deployments", consequence.QuietPodBudget)
 	}
 	now := s.now()
 	keep := s.qs.recent[:0]
@@ -233,11 +244,25 @@ func (s *Server) reserveQuiet() bool {
 		msg := fmt.Sprintf("more than %d quiet writes in %s: quiet mode is OFF for the rest of this session, and every write asks you again. Look at what the agent is doing (kube-belay log --writes).", QuietFlood, QuietFloodWindow)
 		s.printf("%s  !!!    %s", s.clock(), msg)
 		s.logEvent(audit.Event{Event: "quiet_off", Context: s.Up.Context, Note: msg})
-		return false
+		return flood
 	}
 	s.qs.recent = append(s.qs.recent, now)
+	s.qs.podsAdded += pods // reserved; a write that fails keeps them taken
 	s.qs.mu.Unlock()
-	return true
+	return ""
+}
+
+// podsAdded is how many pods a quiet scale up adds (0 for other shapes).
+func podsAdded(p *request) int64 {
+	if p.sim == nil || p.req.GroupResource() != "apps/deployments" {
+		return 0
+	}
+	from, ok1 := kobj.Int(p.sim.Before, "spec", "replicas")
+	to, ok2 := kobj.Int(p.sim.After, "spec", "replicas")
+	if !ok1 || !ok2 || to <= from {
+		return 0
+	}
+	return to - from
 }
 
 // scaleFacts gives a scale up of a Deployment what quiet mode bounds it
@@ -391,6 +416,11 @@ func (s *Server) quietDone(p *request, v consequence.QuietVerdict, code int, mis
 	s.qs.mu.Unlock()
 	if gone {
 		what += "; stored, the agent had gone away"
+	}
+	if v.Shape == consequence.ShapeScaleUp {
+		s.qs.mu.Lock()
+		what += fmt.Sprintf("; %d of %d pods added quietly this session", s.qs.podsAdded, consequence.QuietPodBudget)
+		s.qs.mu.Unlock()
 	}
 	s.printf("%s  write  QUIET  %s %s %s: %s (quiet write %d this session)", s.clock(), p.id, req.Action(), target, what, n)
 	for _, x := range v.Values {

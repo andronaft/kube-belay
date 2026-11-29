@@ -612,14 +612,22 @@ func shapeOf(in *Input, gr string, paths []qpath, findings []Finding) QuietVerdi
 			return asks("HorizontalPodAutoscaler %s targets it", in.Autoscalers[0].Name)
 		case from < 1 || base < 1:
 			return asks("the Deployment was scaled to 0; starting it again is asked")
+		case from < 2:
+			// With ×2, the only quiet step from 1 is 1 → 2: exactly the case of
+			// an application that must run once (review round 5).
+			return asks("the Deployment runs one pod: a second copy is asked")
+		case in.ScaleBudget != nil && to-from > *in.ScaleBudget:
+			return asks("quiet mode adds at most %d pods a session across all Deployments, and %d are left", QuietPodBudget, *in.ScaleBudget)
 		case to > base*ScaleUpMaxFactor || to-base > ScaleUpMaxStep:
 			return asks("replicas %d → %d: it had %d when this session first saw it, and quiet mode allows at most ×%d and +%d in all", from, to, base, ScaleUpMaxFactor, ScaleUpMaxStep)
 		case d == nil:
 			return asks("the Deployment could not be read")
 		case kobj.Str(d, "spec", "strategy", "type") == "Recreate":
 			return asks("the Deployment has strategy Recreate")
-		case mountsClaim(d):
-			return asks("the Deployment's pods mount a PersistentVolumeClaim: a second pod may write the same volume")
+		case nonLocalVolume(d) != "":
+			return asks("the Deployment's pods mount a %s volume: a second pod may write the same data", nonLocalVolume(d))
+		case surgeOf(d, from) < 1:
+			return asks("the Deployment's maxSurge resolves to 0: its rollouts stop a pod before a new one is ready")
 		case kobj.Str(d, "spec", "template", "spec", "priorityClassName") != "":
 			return asks("the Deployment's pods have a priorityClassName: more of them can preempt other pods")
 		case kobj.Get(d, "spec", "template", "spec", "hostNetwork") == true || hostPort(d):
@@ -630,10 +638,25 @@ func shapeOf(in *Input, gr string, paths []qpath, findings []Finding) QuietVerdi
 		if r.Subresource != "" || gr != "apps/deployments" {
 			return asks("a quiet image change is for Deployments only")
 		}
-		if mountsClaim(before) {
+		if v := nonLocalVolume(before); v != "" {
 			// A new version may migrate the data on its volume, and that
 			// cannot be undone by setting the old tag back.
-			return asks("the Deployment's pods mount a PersistentVolumeClaim: a new version may run irreversible data migrations")
+			return asks("the Deployment's pods mount a %s volume: a new version may run irreversible data migrations", v)
+		}
+		if kobj.Get(before, "spec", "paused") == true {
+			// Stored now, rolled out when someone resumes it (review round 5).
+			return asks("the Deployment is paused: the change would roll out later, when someone resumes it")
+		}
+		replicas := int64(1)
+		if n, ok := kobj.Int(before, "spec", "replicas"); ok {
+			replicas = n
+		}
+		if surge, unavail, ok := Fenceposts(before); !ok {
+			return asks("kube-belay cannot read the Deployment's rollout strategy")
+		} else if replicas > 0 && unavail >= replicas {
+			return asks("the Deployment's rollout may stop all its %d pod(s) at once (maxUnavailable resolves to %d)", replicas, unavail)
+		} else if replicas == 1 && surge < 1 {
+			return asks("the Deployment runs one pod and maxSurge resolves to 0: the rollout stops it before the new one is ready")
 		}
 		var parts []string
 		for _, p := range paths {
@@ -674,15 +697,52 @@ func hostPort(d map[string]any) bool {
 	return false
 }
 
-// mountsClaim reports whether a Deployment's pod template mounts a
-// PersistentVolumeClaim (or an ephemeral volume that makes one).
-func mountsClaim(d map[string]any) bool {
+// QuietPodBudget is how many pods quiet scale ups may add in one serve
+// session, across all Deployments.
+const QuietPodBudget = 20
+
+// localVolumes are the volume kinds whose data lives and dies with the pod
+// and that kube-belay knows hold no data of their own to migrate or to
+// share: everything else (a claim, an ephemeral claim, nfs, iscsi, csi,
+// hostPath, cephfs …) may be shared data (review round 5: postgres on an
+// inline nfs volume was scaled and upgraded quietly).
+var localVolumes = map[string]bool{"emptyDir": true, "configMap": true, "secret": true, "downwardAPI": true, "projected": true}
+
+// nonLocalVolume is the kind of the first volume of a Deployment's pod
+// template that is not pod-local ("" when all are): a projected volume
+// counts only when all its sources are configMap, secret or downwardAPI.
+func nonLocalVolume(d map[string]any) string {
 	for _, vol := range kobj.Slice(d, "spec", "template", "spec", "volumes") {
-		if kobj.Get(vol, "persistentVolumeClaim") != nil || kobj.Get(vol, "ephemeral") != nil {
-			return true
+		m, _ := vol.(map[string]any)
+		for k := range m {
+			if k == "name" {
+				continue
+			}
+			if !localVolumes[k] {
+				return k
+			}
+			if k == "projected" {
+				for _, src := range kobj.Slice(m, "projected", "sources") {
+					sm, _ := src.(map[string]any)
+					for sk := range sm {
+						if sk != "configMap" && sk != "secret" && sk != "downwardAPI" {
+							return "projected " + sk
+						}
+					}
+				}
+			}
 		}
 	}
-	return false
+	return ""
+}
+
+// surgeOf is a Deployment's resolved maxSurge for replicas pods.
+func surgeOf(d map[string]any, replicas int64) int64 {
+	surge, _, ok := fenceposts(d, replicas)
+	if !ok {
+		return 0
+	}
+	return surge
 }
 
 // annotatedKinds may change annotations quietly: kinds whose own

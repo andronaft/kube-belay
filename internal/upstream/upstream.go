@@ -23,6 +23,9 @@ type Upstream struct {
 	// ClusterName is the kubeconfig's name for the context's cluster (""
 	// when it was not loaded from a kubeconfig).
 	ClusterName string
+	// ProdServers are the server URLs of the kubeconfig's other contexts
+	// whose context or cluster name contains "prod" (any case).
+	ProdServers []string
 	Server      *url.URL
 	Namespace   string
 
@@ -108,6 +111,16 @@ func LoadWrapped(kubeconfig, context string, wrap ...func(http.RoundTripper) htt
 		return nil, err
 	}
 	up.ClusterName = raw.Contexts[name].Cluster
+	for cname, c := range raw.Contexts {
+		if c == nil || cname == name {
+			continue
+		}
+		if strings.Contains(strings.ToLower(cname), "prod") || strings.Contains(strings.ToLower(c.Cluster), "prod") {
+			if cl, ok := raw.Clusters[c.Cluster]; ok && cl != nil {
+				up.ProdServers = append(up.ProdServers, cl.Server)
+			}
+		}
+	}
 	return up, nil
 }
 

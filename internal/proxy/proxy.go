@@ -452,6 +452,11 @@ func (s *Server) handle(w http.ResponseWriter, p *request, repeat string) {
 		var ok bool
 		if v, ok = s.Queue.Detach(a); !ok {
 			s.printf("%s  %-6s WAITING %s: the agent was told to wait; your answer still counts for an exact retry", s.clock(), short(req.Class), a.ID)
+			if req.Class == classify.Write {
+				// Unanswered counts as a no for quiet mode's hour-long block
+				// (review round 5).
+				s.quietNo(fp, objectKey(req))
+			}
 			text := message.Held(a.ID, req, p.decision)
 			s.deny(w, p, audit.Verdict{Action: "held", By: "kube-belay", Reason: "hold time ran out", WaitMs: s.since(p)}, text)
 			return

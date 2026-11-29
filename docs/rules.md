@@ -74,7 +74,7 @@ weakens nothing (a weaker one must be named), else its built-in defaults (`kube-
 | KB113 | a Service's selector or ports change (pods behind it, before → after) | high |
 | KB114 | replicas go to 0 or drop by 50 % or more, also through `/scale` | high |
 | KB115 | the pod template changes with `strategy: Recreate` | high |
-| KB116 | the pod template changes: rolling restart (image changes named; `kubectl rollout restart` named as such) | info |
+| KB116 | the pod template changes: rolling restart (image changes named; `kubectl rollout restart` named as such); a paused Deployment is resumed (it rolls out whatever changed while paused) | info |
 | KB117 | a PodDisruptionBudget allows no voluntary disruption (`0`, `"0%"`, `"100%"`, however spelled: `"00%"`, `"0100%"`) or selects every pod of its namespace (drains stop); an integer `minAvailable` equal to the replicas is not judged | high |
 | KB119 | a Service of type LoadBalancer, NodePort or ExternalName, with externalIPs, or a change of these; a new Service named `kubernetes` (outside default) or `kube-dns` (outside kube-system); an Ingress created or its hosts, TLS or backends changed; an EndpointSlice labelled for a Service or an Endpoints written (where that Service's traffic goes); a Gateway API Gateway or route written | high (an EndpointSlice or Endpoints the controller wrote, with Pod references only: warn) |
 | KB120 | an HPA is created, or its minimum or maximum goes down, or its target or its metrics (what it scales on and the target value) change | high |
@@ -82,7 +82,7 @@ weakens nothing (a weaker one must be named), else its built-in defaults (`kube-
 | KB122 | a StatefulSet is scaled down, also through `/scale`: the pods that stop are named (the highest numbers), and the claims its controller deletes with `whenScaled: Delete` (KB102 says which data goes) | high; warn when the claims stay or there are none |
 | KB123 | a container is created with, or changed to, an image with the tag `latest` or no tag (a digest is pinned) | warn |
 | KB124 | a container's memory limit goes down (OOM kills above the new limit); a memory or cpu limit or request is removed, or a cpu limit goes down | high; warn for the removals and the cpu limit |
-| KB125 | a Deployment, StatefulSet or DaemonSet has `maxUnavailable: 100%` (or a number that covers its replicas): on create, when the setting changes to it, and when the pod template changes with it in place | high |
+| KB125 | a Deployment, StatefulSet or DaemonSet has `maxUnavailable: 100%` (or a number that covers its replicas; for a Deployment, resolved as its controller does, so replicas 1 with `maxSurge: 0` counts): on create, when the setting changes to it, and when the pod template changes with it in place | high |
 | KB126 | a finalizer is removed, or a namespace's `/finalize` is written. Removing the last one from an object that is being deleted deletes it at once, and that delete is judged like any other (KB102, KB104 …) | high |
 | KB127 | a PodDisruptionBudget is deleted (the pods it guards counted) | warn |
 | KB128 | replicas are set by hand on a workload a HorizontalPodAutoscaler targets (it sets them again within seconds) | warn; info for a scale up inside its range |

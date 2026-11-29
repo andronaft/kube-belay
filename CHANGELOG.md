@@ -24,8 +24,10 @@ Wave 2: prompts that say something new, and one command to see what kube-belay s
   API server refuses it if the object changed in between (the one case where kube-belay sends bytes other than the
   agent's; an asked write is sent as the agent sent it). Updates, server-side applies, JSON patches and directives
   other than `$setElementOrder` ask. Each is printed on its own line with its values and logged whole; the stored
-  result is compared afterwards; more than 20 in a minute switch it off (the slot is taken before sending). Four
-  review rounds: the first three each found a way through, closed by narrowing, the fourth no silent harmful pass;
+  result is compared afterwards; more than 20 in a minute switch it off (the slot is taken before sending). Five
+  review rounds: the first three each found a way through, closed by narrowing, the fourth no silent harmful pass,
+  the fifth three in the semantic guards (data volumes other than claims, a rollout that stops the only pod, a paused
+  Deployment), closed; scale ups ask from 1 and add at most 20 pods a session;
   after a mismatch between the stored result and the dry run quiet mode goes off; the plan's ConfigMap shape was dropped. On this repo's
   own list of 25 everyday actions: 14 prompts, 20 without it (the plan's target was 8). [docs/quiet.md](docs/quiet.md).
 - Ten consequence rules for writes that had "no known risk": KB122 StatefulSet scale-down (the pods that stop, the
@@ -50,6 +52,9 @@ Wave 2: prompts that say something new, and one command to see what kube-belay s
   forged revision are not seen; a `helm rollback` to it would apply them.
 - With the new rules, some writes that had no finding now have one at high, so the Helm grant and quiet mode do not
   cover them, and a policy rule with `severityAtLeast: high` now matches them.
+- **KB125** resolves `maxSurge` and `maxUnavailable` as the Deployment controller does: replicas 1, `maxSurge: 0`,
+  `maxUnavailable: 25%` stops the only pod first, and fires now. A write that unpauses a Deployment says, at info
+  (KB116), that it rolls out whatever was changed while it was paused.
 - The session summary counts writes that passed quietly; the audit verdict of such a write is `"by": "quiet"` with a
   `shape` and its `values`; a stored result that differs from the dry run is a `quiet_mismatch` event.
 - `kube-belay agent-rules`: "your user decides which changes go through" instead of "approves every change". A HorizontalPodAutoscaler list of more than one page now counts as not read in full.

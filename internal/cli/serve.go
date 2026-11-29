@@ -95,6 +95,9 @@ func Serve(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	quietOn, quietLines, err := quietCheck(*policyPath, quietNames, *observe, up.Context, up.ClusterName, up.Server.Hostname())
+	if err == nil && *policyPath == policy.QuietName {
+		err = quietProdServer(up.Server.String(), up.ProdServers)
+	}
 	if err == nil {
 		err = quietDomainCheck(*policyPath, quietDomains)
 	}
@@ -467,7 +470,7 @@ func quietCheck(policyFlag string, named []string, observe bool, ctx, cluster, h
 	if !on {
 		return false, []string{fmt.Sprintf("  quiet     OFF: context %q is not one you named with --quiet-context (%s); every write asks as with --policy builtin", ctx, strings.Join(named, ", "))}, nil
 	}
-	return true, []string{fmt.Sprintf("EXPERIMENTAL quiet mode on context %q: a write passes without you when kube-belay recognises its dry run as one of three changes and nothing else (an annotation under a domain you named on a Deployment or StatefulSet; more replicas on a Deployment no autoscaler targets, within ×2 and +10 this session; an image tag upgraded within its major version of the same repository on a Deployment without data volumes). Such a write is sent with the resourceVersion kube-belay read added, so the API server refuses it if the object changed. Each is printed here and logged. Three of four review rounds found a way through it (docs/quiet.md)", ctx)}, nil
+	return true, []string{fmt.Sprintf("EXPERIMENTAL quiet mode on context %q: a write passes without you when kube-belay recognises its dry run as one of three changes and nothing else (an annotation under a domain you named on a Deployment or StatefulSet; more replicas on a Deployment no autoscaler targets, within ×2 and +10 this session; an image tag upgraded within its major version of the same repository on a Deployment without data volumes). Such a write is sent with the resourceVersion kube-belay read added, so the API server refuses it if the object changed. Each is printed here and logged. Four of five review rounds found a way through it (docs/quiet.md)", ctx)}, nil
 }
 
 func quietNote(on bool, ctx string) string {
@@ -502,6 +505,19 @@ func quietDomainCheck(policyFlag string, domains []string) error {
 	for _, d := range domains {
 		if why := consequence.ServiceDomain(d); why != "" {
 			return fmt.Errorf("--quiet-annotation-domain %q: refused, it %s", d, strings.TrimPrefix(why, "has the prefix "+d+", "))
+		}
+	}
+	return nil
+}
+
+// quietProdServer refuses quiet mode when another context of the
+// kubeconfig whose context or cluster name contains "prod" points at the
+// same API server: a context named dev for a production server.
+func quietProdServer(server string, prodServers []string) error {
+	norm := func(u string) string { return strings.TrimRight(strings.ToLower(strings.TrimSpace(u)), "/") }
+	for _, p := range prodServers {
+		if norm(p) == norm(server) {
+			return fmt.Errorf("--policy quiet: refused, another context of your kubeconfig with \"prod\" in its name points at the same API server %s; quiet mode is for clusters you can afford to break", p)
 		}
 	}
 	return nil

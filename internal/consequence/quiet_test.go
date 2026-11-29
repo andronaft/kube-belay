@@ -136,7 +136,7 @@ func autoBody(in *Input) (string, []byte) {
 
 // findingGated are the rules with a test input that is a recognised quiet
 // change but for the finding.
-var findingGated = []string{"KB115", "KB125", "KB141", "KB153"}
+var findingGated = []string{"KB141", "KB153"}
 
 // permissive gives a fixture the body and facts under which quiet mode
 // would let it through if its diff were recognised.
@@ -584,7 +584,7 @@ func TestQuietAsks(t *testing.T) {
 		{"a v prefix added", "PATCH", qURL, before, qd(rep("web:1.4.2", "web:v1.4.3")), nil, "another form"},
 		{"the same version", "PATCH", qURL, before, qd(rep("web:1.4.2", "web:1.4.2.0")), nil, "same version"},
 		// Scale: against the lower of base and now; priority, host ports.
-		{"scale past the current replicas when the base is higher", "PATCH", qURL, qd(rep("replicas: 3\n  selector", "replicas: 1\n  selector")), qd(rep("replicas: 3\n  selector", "replicas: 20\n  selector")), func(in *Input) { in.ScaleBase = 11 }, "in all"},
+		{"scale past the current replicas when the base is higher", "PATCH", qURL, qd(rep("replicas: 3\n  selector", "replicas: 2\n  selector")), qd(rep("replicas: 3\n  selector", "replicas: 20\n  selector")), func(in *Input) { in.ScaleBase = 11 }, "in all"},
 		{"scale with a priorityClassName", "PATCH", qURL, qd(rep("      initContainers:", "      priorityClassName: high\n      initContainers:")), qd(chain(rep("      initContainers:", "      priorityClassName: high\n      initContainers:"), rep("replicas: 3\n  selector", "replicas: 4\n  selector"))), nil, "priorityClassName"},
 		{"scale with a hostPort", "PATCH", qURL, qd(rep("          resources: {limits: {memory: 512Mi}}", "          resources: {limits: {memory: 512Mi}}\n          ports: [{containerPort: 80, hostPort: 80}]")), qd(chain(rep("          resources: {limits: {memory: 512Mi}}", "          resources: {limits: {memory: 512Mi}}\n          ports: [{containerPort: 80, hostPort: 80}]"), rep("replicas: 3\n  selector", "replicas: 4\n  selector"))), nil, "hostPort"},
 		{"scale with hostNetwork", "PATCH", qURL, qd(rep("      initContainers:", "      hostNetwork: true\n      initContainers:")), qd(chain(rep("      initContainers:", "      hostNetwork: true\n      initContainers:"), rep("replicas: 3\n  selector", "replicas: 4\n  selector"))), nil, ""},
@@ -606,7 +606,7 @@ func TestQuietAsks(t *testing.T) {
 		{"stable-2", "PATCH", qURL, before, qd(rep("web:1.4.2", "web:stable-2")), nil, "two numbers"},
 		// Scale ups: Recreate, a claim, the session's total.
 		{"scale up with Recreate", "PATCH", qURL, qd(rep("{type: RollingUpdate, rollingUpdate: {maxUnavailable: 25%, maxSurge: 25%}}", "{type: Recreate}")), qd(chain(rep("{type: RollingUpdate, rollingUpdate: {maxUnavailable: 25%, maxSurge: 25%}}", "{type: Recreate}"), rep("replicas: 3\n  selector", "replicas: 4\n  selector"))), nil, "Recreate"},
-		{"scale up of pods with a claim", "PATCH", qURL, qd(rep("      initContainers:", "      volumes: [{name: d, persistentVolumeClaim: {claimName: data}}]\n      initContainers:")), qd(chain(rep("      initContainers:", "      volumes: [{name: d, persistentVolumeClaim: {claimName: data}}]\n      initContainers:"), rep("replicas: 3\n  selector", "replicas: 4\n  selector"))), nil, "PersistentVolumeClaim"},
+		{"scale up of pods with a claim", "PATCH", qURL, qd(rep("      initContainers:", "      volumes: [{name: d, persistentVolumeClaim: {claimName: data}}]\n      initContainers:")), qd(chain(rep("      initContainers:", "      volumes: [{name: d, persistentVolumeClaim: {claimName: data}}]\n      initContainers:"), rep("replicas: 3\n  selector", "replicas: 4\n  selector"))), nil, "persistentVolumeClaim volume"},
 		{"scale up past the session's total", "PATCH", qURL, before, qd(rep("replicas: 3\n  selector", "replicas: 5\n  selector")), func(in *Input) { in.ScaleBase = 2 }, "first saw it"},
 		{"/scale when the Deployment could not be read", "PATCH", qURL + "/scale", "apiVersion: autoscaling/v1\nkind: Scale\nmetadata: {name: web, namespace: shop, uid: u-1}\nspec: {replicas: 3}\n", "apiVersion: autoscaling/v1\nkind: Scale\nmetadata: {name: web, namespace: shop, uid: u-1}\nspec: {replicas: 4}\n", func(in *Input) { in.ScaleTarget = nil }, "could not be read"},
 		// Field owners: any change of an Apply owner asks, a loss too.
@@ -633,6 +633,15 @@ func TestQuietAsks(t *testing.T) {
 		{"an escape in an annotation value", "PATCH", qURL, before, qd(ann("example.com/owner: \"a\\e[2Kb\"")), nil, "control or invisible"},
 		{"a major upgrade", "PATCH", qURL, before, qd(rep("web:1.4.2", "web:2.0.0")), nil, "major"},
 		{"an image upgrade of pods with a claim", "PATCH", qURL, qd(rep("      initContainers:", "      volumes: [{name: d, persistentVolumeClaim: {claimName: data}}]\n      initContainers:")), qd(chain(rep("      initContainers:", "      volumes: [{name: d, persistentVolumeClaim: {claimName: data}}]\n      initContainers:"), rep("web:1.4.2", "web:1.4.3"))), nil, "irreversible data migrations"},
+		// Review round 5.
+		{"image of pods on nfs", "PATCH", qURL, qd(rep("      initContainers:", "      volumes: [{name: d, nfs: {server: n, path: /pg}}]\n      initContainers:")), qd(chain(rep("      initContainers:", "      volumes: [{name: d, nfs: {server: n, path: /pg}}]\n      initContainers:"), rep("web:1.4.2", "web:1.4.3"))), nil, "nfs volume"},
+		{"scale of pods on hostPath", "PATCH", qURL, qd(rep("      initContainers:", "      volumes: [{name: d, hostPath: {path: /srv}}]\n      initContainers:")), qd(chain(rep("      initContainers:", "      volumes: [{name: d, hostPath: {path: /srv}}]\n      initContainers:"), rep("replicas: 3\n  selector", "replicas: 4\n  selector"))), nil, "hostPath volume"},
+		{"a projected service account token", "PATCH", qURL, qd(rep("      initContainers:", "      volumes: [{name: d, projected: {sources: [{serviceAccountToken: {path: t}}]}}]\n      initContainers:")), qd(chain(rep("      initContainers:", "      volumes: [{name: d, projected: {sources: [{serviceAccountToken: {path: t}}]}}]\n      initContainers:"), rep("web:1.4.2", "web:1.4.3"))), nil, "projected serviceAccountToken"},
+		{"image of a paused Deployment", "PATCH", qURL, qd(rep("  replicas: 3\n", "  replicas: 3\n  paused: true\n")), qd(chain(rep("  replicas: 3\n", "  replicas: 3\n  paused: true\n"), rep("web:1.4.2", "web:1.4.3"))), nil, "paused"},
+		{"one pod, maxSurge 0, maxUnavailable 25%", "PATCH", qURL, qd(chain(rep("replicas: 3\n  selector", "replicas: 1\n  selector"), rep("{maxUnavailable: 25%, maxSurge: 25%}", "{maxUnavailable: 25%, maxSurge: 0}"))), qd(chain(rep("replicas: 3\n  selector", "replicas: 1\n  selector"), rep("{maxUnavailable: 25%, maxSurge: 25%}", "{maxUnavailable: 25%, maxSurge: 0}"), rep("web:1.4.2", "web:1.4.3"))), nil, ""},
+		{"scale from 1", "PATCH", qURL, qd(rep("replicas: 3\n  selector", "replicas: 1\n  selector")), qd(rep("replicas: 3\n  selector", "replicas: 2\n  selector")), nil, "one pod"},
+		{"scale with maxSurge 0", "PATCH", qURL, qd(rep("{maxUnavailable: 25%, maxSurge: 25%}", "{maxUnavailable: 1, maxSurge: 0}")), qd(chain(rep("{maxUnavailable: 25%, maxSurge: 25%}", "{maxUnavailable: 1, maxSurge: 0}"), rep("replicas: 3\n  selector", "replicas: 4\n  selector"))), nil, "maxSurge resolves to 0"},
+		{"scale past the session's pod budget", "PATCH", qURL, before, qd(rep("replicas: 3\n  selector", "replicas: 6\n  selector")), func(in *Input) { left := int64(2); in.ScaleBudget = &left }, "pods a session"},
 	}
 	for _, c := range cases {
 		mods := []func(*Input){}
@@ -713,12 +722,6 @@ func TestQuietFindingGated(t *testing.T) {
 		return strings.Replace(d, `          resources: {limits: {memory: 512Mi}}`, `          resources: {limits: {memory: 512Mi}}
           securityContext: {privileged: true}`, 1)
 	}
-	allAtOnce := func(d string) string {
-		return strings.Replace(d, "maxUnavailable: 25%", "maxUnavailable: 100%", 1)
-	}
-	recreate := func(d string) string {
-		return strings.Replace(d, "{type: RollingUpdate, rollingUpdate: {maxUnavailable: 25%, maxSurge: 25%}}", "{type: Recreate}", 1)
-	}
 	bump := rep("web:1.4.2", "web:1.4.3")
 	for _, c := range []struct {
 		name, id      string
@@ -726,8 +729,6 @@ func TestQuietFindingGated(t *testing.T) {
 		mod           func(*Input)
 	}{
 		{"privileged pods, image bump", "KB141", priv(before), priv(qd(bump)), nil},
-		{"maxUnavailable 100%, image bump", "KB125", allAtOnce(before), allAtOnce(qd(bump)), nil},
-		{"Recreate, image bump", "KB115", recreate(before), recreate(qd(bump)), nil},
 		{"a server warning, annotation", "KB153", before, qd(rep("annotations: {example.com/team: shop}", "annotations: {example.com/team: checkout}")), func(in *Input) { in.Sim.Warnings = []string{"deprecated"} }},
 	} {
 		mods := []func(*Input){}
@@ -795,4 +796,37 @@ func TestConditionKeepsTheAgentsValues(t *testing.T) {
 	if _, why = Condition([]byte(`{"a":1} {"b":2}`), "7"); why == "" {
 		t.Fatal("two documents conditioned")
 	}
+}
+
+// Review round 5: the fenceposts as the Deployment controller resolves
+// them, and KB125 on them.
+func TestFenceposts(t *testing.T) {
+	dep := func(replicas, strategy string) map[string]any {
+		return obj(t, "apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: w, namespace: shop}\nspec:\n  replicas: "+replicas+"\n  strategy: "+strategy+"\n")
+	}
+	for _, c := range []struct {
+		replicas, strategy string
+		surge, unavail     int64
+	}{
+		{"1", "{type: RollingUpdate}", 1, 0},
+		{"1", "{type: RollingUpdate, rollingUpdate: {maxSurge: 0, maxUnavailable: \"25%\"}}", 0, 1},
+		{"1", "{type: RollingUpdate, rollingUpdate: {maxSurge: \"0%\", maxUnavailable: \"1%\"}}", 0, 1},
+		{"4", "{type: RollingUpdate, rollingUpdate: {maxSurge: \"25%\", maxUnavailable: \"25%\"}}", 1, 1},
+		{"10", "{type: RollingUpdate, rollingUpdate: {maxSurge: \"25%\", maxUnavailable: \"25%\"}}", 3, 2},
+		{"3", "{type: Recreate}", 0, 3},
+	} {
+		s, u, ok := Fenceposts(dep(c.replicas, c.strategy))
+		if !ok || s != c.surge || u != c.unavail {
+			t.Errorf("%s %s: %d %d %v", c.replicas, c.strategy, s, u, ok)
+		}
+	}
+	one := "apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web, namespace: shop}\nspec:\n  replicas: 1\n  strategy: {type: RollingUpdate, rollingUpdate: {maxSurge: 0, maxUnavailable: \"25%\"}}\n  template:\n    spec:\n      containers: [{name: web, image: \"nginx:1.25.3\"}]\n"
+	must(t, eval(t, "PATCH", dURL, one, strings.Replace(one, "1.25.3", "1.999", 1)), "KB125", "resolves to 1 of 1 pod(s)")
+}
+
+// Review round 5: resuming a paused Deployment says what it releases.
+func TestResumeSaysWhatItReleases(t *testing.T) {
+	d := deploy("nginx:1.27", res512, rolling)
+	paused := strings.Replace(d, "replicas: 3", "replicas: 3\n  paused: true", 1)
+	must(t, eval(t, "PATCH", dURL, paused, d), "KB116", "rolls out whatever was changed in its pod template while it was paused")
 }

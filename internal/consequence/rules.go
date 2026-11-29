@@ -171,6 +171,9 @@ type Input struct {
 	// AnnotationDomains are the domains the person named for quiet
 	// annotations (serve --quiet-annotation-domain).
 	AnnotationDomains []string
+	// ScaleBudget is how many more pods quiet scale ups may add this
+	// session (nil: no limit given, as in the rule tests).
+	ScaleBudget *int64
 	// Selected is the pods a NetworkPolicy being written, or a
 	// PodDisruptionBudget being deleted, selects.
 	Selected *blast.Selected
@@ -541,6 +544,13 @@ func (c *checker) scale(before, after map[string]any, kind string) {
 }
 
 func (c *checker) rollout(before, after map[string]any, kind string) {
+	if kind == "Deployment" && before != nil && kobj.Get(before, "spec", "paused") == true && kobj.Get(after, "spec", "paused") != true {
+		// kubectl rollout resume: the prompt shows only spec.paused going
+		// away (review round 5 of quiet mode). kube-belay does not compare
+		// the template with the current ReplicaSet's; it says what resuming
+		// can do.
+		c.add("KB116", "resuming %s/%s: the Deployment rolls out whatever was changed in its pod template while it was paused", strings.ToLower(kind), safeText(kobj.Name(after), 120))
+	}
 	if !changed(before, after, "spec", "template") {
 		return
 	}

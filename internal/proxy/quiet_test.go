@@ -405,3 +405,41 @@ func TestQuietWaitAtShutdown(t *testing.T) {
 		t.Fatalf("%d still unfinished", n)
 	}
 }
+
+// Review round 5: at most 20 pods a session are added quietly, across all
+// Deployments; the QUIET line shows the running total.
+func TestQuietPodBudget(t *testing.T) {
+	h, out := quietHarness(t, "")
+	h.srv.qs.mu.Lock()
+	h.srv.qs.podsAdded = 17
+	h.srv.qs.mu.Unlock()
+	if r := h.do("PATCH", depPath, `{"spec":{"replicas":3}}`, nil); r.code != 200 || h.q.Len() != 0 {
+		t.Fatalf("2 → 3: %d", r.code)
+	}
+	if !strings.Contains(out.all(), "18 of 20 pods added quietly this session") {
+		t.Fatalf("serve output:\n%s", out.all())
+	}
+	ch := h.async("PATCH", depPath, `{"spec":{"replicas":6}}`)
+	a := h.next()
+	if !strings.Contains(a.Quiet, "pods a session") {
+		t.Fatalf("reason %q", a.Quiet)
+	}
+	h.q.Answer(a, approve.Verdict{Action: policy.Deny})
+	wait(t, ch)
+}
+
+// Review round 5: a prompt on an object that times out counts as a no for
+// the hour-long block.
+func TestQuietTimeoutCountsAsANo(t *testing.T) {
+	h, _ := quietHarness(t, "")
+	h.srv.SetHold(200 * time.Millisecond)
+	if r := h.do("PATCH", depPath, `{"metadata":{"labels":{"x":"y"}}}`, nil); r.code != 403 {
+		t.Fatalf("%d", r.code)
+	}
+	// Nobody answered; the ask waits, detached. The object is blocked
+	// already.
+	if !h.srv.quietRefused("obj\x00apps\x00deployments\x00default\x00web") {
+		t.Fatal("a timed-out prompt did not block the object")
+	}
+	h.q.StopAll(approve.Verdict{Action: policy.Deny, By: "kube-belay"})
+}

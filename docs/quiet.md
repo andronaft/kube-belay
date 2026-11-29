@@ -2,7 +2,7 @@
 
 **Quiet mode is experimental, and it is off unless you name a cluster for it.** On a development cluster that you
 name, it lets three narrow kinds of change through without a prompt; everything else is asked as with
-`--policy builtin`. It has been through four independent review rounds, and more are planned. Each round so far
+`--policy builtin`. It has been through five independent review rounds, and more are planned. Each round so far
 found a way to pass a write the person would not call harmless: round 1 a JSON patch that copied another registry's
 image into a Deployment after the dry run, and ConfigMap data that was a script a pod then ran; round 2 an
 "annotation" write that also re-sent `privileged: true` and so undid the person's hardening made a moment before,
@@ -10,7 +10,8 @@ and annotation keys that tools act on (`janitor/ttl` makes kube-janitor delete t
 very field the quiet write sets (the person's newer image, stored in the milliseconds between kube-belay's dry run
 and its write, was overwritten by the older one). Each was closed by narrowing what passes, and since round 3 a
 quiet write carries a resourceVersion precondition (below). Round 4 found no silent harmful pass, and smaller faults
-in the counting and the doc. Use it where an unwanted change costs you little. It is
+in the counting and the doc; round 5 found three in the semantic guards (data volumes other than claims, a rollout
+that stops the only pod, a paused Deployment), all closed. Use it where an unwanted change costs you little. It is
 on `main`, not in a release.
 
 ```bash
@@ -30,8 +31,10 @@ kube-belay serve --context kind-dev --policy quiet --quiet-context kind-dev --qu
   common tool acts on, or that contains such a tool's word, is refused at start (the list is `serviceDomains` and
   `servicePrefixWords` in [internal/consequence/quiet.go](../internal/consequence/quiet.go)).
 - serve refuses to start when a named context, or the context it runs on, its kubeconfig cluster name or its API
-  server's host name contains `prod` in any case. This is a guard against a mistake, not a proof: an EKS endpoint
-  host carries no name, and a cluster called `live` passes.
+  server's host name contains `prod` in any case, and when another context of the kubeconfig whose context or
+  cluster name contains `prod` points at the same server URL (a `dev` context for a production server). This is a
+  guard against a mistake, not a proof: an EKS endpoint host carries no name, a cluster called `live` passes, and the
+  same server under another URL (an IP for a host name) is not seen.
 - When the context serve runs on is not one you named, quiet mode is off: the banner says `quiet OFF` and every
   write asks. When it is on, the banner says `WEAKER THAN THE BUILT-IN DEFAULTS: EXPERIMENTAL quiet mode on context …`.
 - More than 20 quiet writes in a minute switch quiet mode off for the rest of the session, with a `!!!` line: every
@@ -87,7 +90,8 @@ A write passes quietly only when all of these hold:
    found anything above info, and nothing is "could not check" (KB152, KB109). The only info finding allowed is
    KB116 (rolling restart) with an image change.
 7. Nothing passes quietly while you have paused the agent with `[p]`. After you say no to any write to an object (on
-   screen, or late), no write to that object passes quietly for an hour, whatever its body or subresource.
+   screen, or late), and after a prompt on it that nobody answered in time, no write to that object passes quietly
+   for an hour, whatever its body or subresource.
 8. No server-side apply owner (`operation: Apply`) of the object changes: not a new one, a gone one, a field gained
    or a field lost (review round 1).
 9. kube-belay compares the dry run's answer with the stored object field by field, and **every** difference is one
@@ -120,7 +124,8 @@ the first time, or one that differs elsewhere, is asked.
 
 **1. An annotation** added, changed or removed in the object's own `metadata.annotations` of a Deployment or
 StatefulSet, whose key is `kubernetes.io/change-cause` (the Deployment controller only copies it to the new
-ReplicaSet for `kubectl rollout history`) or has, before the `/`, exactly a domain you named. Subdomains of it ask,
+ReplicaSet for `kubectl rollout history`; it is free text, and it relabels the current revision there, so a misleading
+note passes) or has, before the `/`, exactly a domain you named. Subdomains of it ask,
 and so do unprefixed keys: tools act on keys of every form (review round 2: kube-janitor deletes an object with
 `janitor/ttl`; LitmusChaos reads `litmuschaos.io/chaos`, Polaris `polaris.fairwinds.com/exempt`; the API server
 reads a DaemonSet's unprefixed `deprecated.daemonset.template.generation`, kiwigrid's k8s-sidecar a ConfigMap's
@@ -135,8 +140,11 @@ each Deployment may grow quietly to at most twice, and at most 10 more than, the
 the session first saw a scale of it and the replicas it has now; a change of its replicas that does not pass quietly
 (one you approved) can lower the count's start to what it then has, never raise it (review round 2: after an
 approved 11 → 1, 1 → 20 passed against 11; review round 4: approved scale-downs of one, each followed by a quiet
-×2, took a Deployment from 3 to 36). Asked: no HorizontalPodAutoscaler list read in full, or one that targets it; a Deployment at 0;
-strategy `Recreate`; pods that mount a PersistentVolumeClaim or an ephemeral volume; pods with a `priorityClassName`
+×2, took a Deployment from 3 to 36). In all, quiet scale ups add at most 20 pods a serve session across all
+Deployments; after that every scale up asks, and each QUIET line of a scale up shows the running total. Asked: no
+HorizontalPodAutoscaler list read in full, or one that targets it; a Deployment at 0 or at 1 (with ×2 the only quiet
+step from 1 is 1 → 2: exactly the case of an application that must run once); a `maxSurge` that resolves to 0;
+strategy `Recreate`; pods with any volume that is not pod-local (below); pods with a `priorityClassName`
 (more of them can preempt other pods), a `hostPort` or `hostNetwork` (port clashes); a `/scale` write whose
 Deployment kube-belay could not read. StatefulSets are asked.
 
@@ -151,13 +159,24 @@ the first number must be the same (under major version 0 the second too: semanti
 under 0.x, so `0.1` → `0.99` asks), and the numbers must be greater, compared one by one (`1.9` → `1.10` passes).
 A new major version (`postgres:15.4` → `16.0`), a downgrade, another build (`-debug`, `-windowsservercore-ltsc2022`),
 `node:20`, `alpine:3`, `stable-2`, anything with `latest`, digests and numbers of more than 9 digits are asked; so is
-any image change of a Deployment whose pods mount a PersistentVolumeClaim or an ephemeral volume claim, because a
-new version may run irreversible data migrations on it (review round 3: a quiet `postgres:15.4` → `16.0` with a data
-volume). StatefulSets and DaemonSets are asked. KB115 (Recreate) and KB125 (all at once) are high and ask.
+any image change of a Deployment whose pods mount a volume that is not pod-local, because a new version may run
+irreversible data migrations on it (review round 3: a quiet `postgres:15.4` → `16.0` with a data volume; review
+round 5: postgres on an inline `nfs` volume). It asks as well when the Deployment is paused (the change would be
+stored now and roll out later, when someone resumes it), when its existing strategy can stop all its pods at once,
+resolved as the Deployment controller resolves `maxSurge` and `maxUnavailable` (percentages of surge round up, of
+unavailable down, and when both come to 0 unavailable is 1: with one replica, `maxSurge: 0` and `maxUnavailable:
+25%` stop the only pod first), and with one replica unless `maxSurge` resolves to at least 1. StatefulSets and
+DaemonSets are asked. KB115 (Recreate) and KB125 (all at once, now on the resolved numbers) are high and ask.
+
+**Pod-local volumes.** For the scale up and the image upgrade, a volume is pod-local only when it is an `emptyDir`,
+`configMap`, `secret` or `downwardAPI` volume, or a `projected` volume of only those sources. Every other kind
+(`persistentVolumeClaim`, `ephemeral`, `nfs`, `iscsi`, `csi`, `hostPath`, `cephfs`, a projected service account
+token …) asks: it may hold data another pod shares, or that a new version migrates.
 
 *What is not promised:* kube-belay does not check that the tag exists. A higher number that does not exist
 (`nginx:1.999`) passes; the rollout's new pods then cannot pull their image and wait, and the old ReplicaSet keeps
-the rest of the pods running (with the default `maxUnavailable: 25%`, up to a quarter of them stop). A new image may
+the rest of the pods running: as many pods as `maxUnavailable` resolves to (rounded down; at least 1 when
+`maxSurge` also resolves to 0) stop and do not come back until the tag is fixed. A new image may
 also be broken or hostile; whoever can push a tag to that repository decides what runs.
 
 ### The plan's fourth shape was dropped
@@ -212,8 +231,8 @@ unanswered: it may have been stored.
 
 - Every input the consequence rule tests evaluate is collected and judged with the body a careful client would
   send. No input with a finding above info passes; every rule fires in at least one input and is asked in at least
-  one. For KB115, KB125, KB141 and KB153 there are inputs that are a recognised change which only the finding makes
-  ask; for the other 33 rules no recognised change can carry their finding, so this test does not prove their
+  one. For KB141 and KB153 there are inputs that are a recognised change which only the finding makes ask (KB115 and
+  KB125 are also checked by the image shape itself since round 5); for the other 35 rules no recognised change can carry their finding, so this test does not prove their
   finding is what asks (`consequence` `TestMain`, `TestQuietFindingGated`).
 - The shapes and about 120 cases that must ask (`consequence` `TestQuietShapes`, `TestQuietAsks`,
   `TestQuietLastApplied`, `TestQuietAnnotation`).
@@ -277,6 +296,21 @@ A fourth independent review (29.11.2026) proved no silent harmful pass and found
 | A quiet write in flight at shutdown left no result | serve waits for it, and says what is unknown |
 | `0.1` → `0.99` passed as a minor upgrade | under major 0 the minor must stay |
 
+## Review round 5
+
+A fifth independent review (29.11.2026, a semantic angle) found the byte path, the kinds and the API surface held,
+and proved three silent passes in the semantic guards:
+
+| Finding | Fixed by |
+|---|---|
+| Pods on inline `nfs`, `iscsi`, `csi` or `hostPath` volumes (postgres on NFS) were scaled 1 → 2 and upgraded quietly: only claims were checked | only pod-local volumes (`emptyDir`, `configMap`, `secret`, `downwardAPI`, `projected` of those) pass |
+| Replicas 1, `maxSurge: 0`, `maxUnavailable: 25%`: the controller resolves unavailable to 1 and stops the only pod first; KB125 did not fire, and `set image … nginx:1.999` passed | KB125 resolves the fenceposts as the controller does (outside quiet mode too); the image shape asks when the existing strategy can stop every pod, and for one replica without surge |
+| An image change of a paused Deployment was stored, printed as if rolled out, and rolled out at `rollout resume`, whose prompt showed only `spec.paused` going | the image shape asks on a paused Deployment; a write that unpauses one says, at info (KB116), that it rolls out whatever was changed while paused |
+
+Decided with it: a scale up from 1 asks, and so does one with `maxSurge` resolving to 0; at most 20 pods a session
+are added quietly; a prompt that times out counts as a no for the hour; a `dev` context for a server a `prod`
+context also points at is refused.
+
 ## What quiet mode does not promise
 
 - It is a closed list of changes kube-belay believes are harmless on a development cluster. "Harmless" depends on
@@ -288,6 +322,10 @@ A fourth independent review (29.11.2026) proved no silent harmful pass and found
 - A Deployment owned by an operator or a Helm release is changed quietly like any other, and its owner's next sync
   or `helm upgrade` puts its own values back; the quiet change does not last, and a change that does not last can
   still have done something while it lasted.
-- Each review round found a way through. Assume the next one may too.
+- Two serve instances keep separate counters (the flood limit, the pod budget, the scale bases, the noes).
+- The log grows by up to 64 KiB per quiet write (the body that went out) and is not rotated.
+- A write that changes nothing passes without a prompt in quiet mode as everywhere, with its limits
+  ([threat-model.md](threat-model.md), E4).
+- Four of five review rounds found a way through. Assume the next one may too.
 - It does not make kube-belay a wall ([threat-model.md](threat-model.md)): everything that holds for the built-in
   defaults holds here, and quiet mode lets more through.

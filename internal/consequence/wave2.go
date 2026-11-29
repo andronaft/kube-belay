@@ -218,8 +218,55 @@ func lower(a, b string) bool {
 
 // ---- a rollout that may stop every pod at once (KB125) -----------------------
 
+// Fenceposts resolves a Deployment's maxSurge and maxUnavailable for its
+// replicas as the Deployment controller does (ResolveFenceposts): a
+// percentage of surge rounds up, of unavailable rounds down, both default
+// to 25%, and when both resolve to 0 unavailable becomes 1. ok is false
+// when kube-belay cannot read them.
+func Fenceposts(d map[string]any) (surge, unavailable int64, ok bool) {
+	replicas := int64(1)
+	if n, set := kobj.Int(d, "spec", "replicas"); set {
+		replicas = n
+	}
+	return fenceposts(d, replicas)
+}
+
+func fenceposts(d map[string]any, replicas int64) (surge, unavailable int64, ok bool) {
+	if kobj.Str(d, "spec", "strategy", "type") == "Recreate" {
+		return 0, replicas, true
+	}
+	resolve := func(v any, up bool) (int64, bool) {
+		if v == nil {
+			v = "25%"
+		}
+		n, pct, ok := intOrPercent(v)
+		if !ok || n < 0 {
+			return 0, false
+		}
+		if !pct {
+			return int64(n), true
+		}
+		x := int64(n) * replicas
+		if up {
+			return (x + 99) / 100, true
+		}
+		return x / 100, true
+	}
+	s, ok1 := resolve(kobj.Get(d, "spec", "strategy", "rollingUpdate", "maxSurge"), true)
+	u, ok2 := resolve(kobj.Get(d, "spec", "strategy", "rollingUpdate", "maxUnavailable"), false)
+	if !ok1 || !ok2 {
+		return 0, 0, false
+	}
+	if s == 0 && u == 0 {
+		u = 1
+	}
+	return s, u, true
+}
+
 // allAtOnce reports whether a workload's rolling update may take every pod
-// down together, and how its maxUnavailable is spelled.
+// down together, and how its maxUnavailable is spelled. For a Deployment
+// it resolves the fenceposts as the controller does (review round 5:
+// replicas 1, maxSurge 0, maxUnavailable 25% resolves to 1, the only pod).
 func allAtOnce(obj map[string]any) (string, bool) {
 	var v any
 	switch kobj.Kind(obj) {
@@ -227,7 +274,22 @@ func allAtOnce(obj map[string]any) (string, bool) {
 		if kobj.Str(obj, "spec", "strategy", "type") == "Recreate" {
 			return "", false // KB115
 		}
-		v = kobj.Get(obj, "spec", "strategy", "rollingUpdate", "maxUnavailable")
+		replicas := int64(1)
+		if n, set := kobj.Int(obj, "spec", "replicas"); set {
+			replicas = n
+		}
+		if replicas < 1 {
+			return "", false
+		}
+		_, u, ok := Fenceposts(obj)
+		if !ok {
+			return "", false
+		}
+		spelled := fmt.Sprint(kobj.Get(obj, "spec", "strategy", "rollingUpdate", "maxUnavailable"))
+		if kobj.Get(obj, "spec", "strategy", "rollingUpdate", "maxUnavailable") == nil {
+			spelled = "25% (the default)"
+		}
+		return fmt.Sprintf("%s, which resolves to %d of %d pod(s)", spelled, u, replicas), u >= replicas
 	case "DaemonSet", "StatefulSet":
 		if kobj.Str(obj, "spec", "updateStrategy", "type") == "OnDelete" {
 			return "", false
