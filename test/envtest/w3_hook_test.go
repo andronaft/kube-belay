@@ -80,7 +80,7 @@ func TestW3HookOnARealDestructiveCommand(t *testing.T) {
 	if _, dry := notDryRun(reqs); dry == 0 {
 		t.Error("no dry run was sent: the case proves nothing")
 	}
-	for _, want := range []string{"nothing was changed", "worst finding critical", "CRITICAL KB101 deletes namespace " + ns + " and everything in it", "not checked against this preview"} {
+	for _, want := range []string{"nothing was changed", "worst finding critical", "CRITICAL KB101 “deletes namespace " + ns + " and everything in it", "not checked against this preview"} {
 		if !strings.Contains(reason, want) {
 			t.Errorf("the reason does not say %q", want)
 		}

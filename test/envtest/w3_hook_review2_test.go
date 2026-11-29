@@ -172,7 +172,7 @@ func TestW3Review2HelmUninstallAndRollback(t *testing.T) {
 	} {
 		decision, reason, reqs := e.hookIn(t, proj, c)
 		t.Logf("%s:\n%s", c, reason)
-		if decision != "ask" || !strings.Contains(reason, "kube-belay preview with ") || !strings.Contains(reason, "/helm v4.3") || strings.Contains(reason, "did not preview") {
+		if decision != "ask" || !strings.Contains(reason, "kube-belay preview with ") || !strings.Contains(reason, "/helm” “v4.3") || strings.Contains(reason, "did not preview") {
 			t.Errorf("%q: %q\n%s", c, decision, reason)
 		}
 		if bad, dry := notDryRun(reqs); len(bad) > 0 || dry == 0 {
