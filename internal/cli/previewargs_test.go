@@ -6,21 +6,32 @@ import (
 )
 
 func TestPreviewCommandAllowed(t *testing.T) {
-	for _, c := range []struct{ in, client, verb, args string }{
+	for _, c := range []struct{ in, client, path, args string }{
 		{"kubectl delete ns shop", "kubectl", "delete", "delete ns shop --wait=false"},
 		{"kubectl delete ns shop --wait=true", "kubectl", "delete", "delete ns shop --wait=true"},
-		{"kubectl -n shop delete pod x --wait", "kubectl", "delete", "-n shop delete pod x --wait"},
-		{"/usr/local/bin/kubectl --namespace shop apply -f -", "kubectl", "apply", "--namespace shop apply -f -"},
-		{"kubectl --namespace=delete scale deploy/web --replicas=0", "kubectl", "scale", "--namespace=delete scale deploy/web --replicas=0"},
-		{"kubectl -nshop -v 6 patch deploy web -p {}", "kubectl", "patch", "-nshop -v 6 patch deploy web -p {}"},
+		{"kubectl delete pod x -n shop --wait", "kubectl", "delete", "delete pod x -n shop --wait"},
+		{"/usr/local/bin/kubectl apply --namespace shop -f -", "kubectl", "apply", "apply --namespace shop -f -"},
+		{"kubectl scale deploy/web --namespace=delete --replicas=0", "kubectl", "scale", "scale deploy/web --namespace=delete --replicas=0"},
+		{"kubectl patch deploy web -nshop -v 6 -p {}", "kubectl", "patch", "patch deploy web -nshop -v 6 -p {}"},
 		{"kubectl run x --image=busybox -- sh -c --server=http://x", "kubectl", "run", "run x --image=busybox -- sh -c --server=http://x"},
 		{"kubectl get pods -l app=svc -o wide -A", "kubectl", "get", "get pods -l app=svc -o wide -A"},
+		{"kubectl apply -Rf dir --dry-run --validate", "kubectl", "apply", "apply -Rf dir --dry-run --validate"},
+		{"kubectl create -f x.yaml", "kubectl", "create", "create -f x.yaml"},
+		{"kubectl create cm web --from-literal=a=b", "kubectl", "create configmap", "create cm web --from-literal=a=b"},
+		{"kubectl create secret generic db --from-literal=p=q", "kubectl", "create secret generic", "create secret generic db --from-literal=p=q"},
+		{"kubectl create svc clusterip web --tcp=80:80", "kubectl", "create service clusterip", "create svc clusterip web --tcp=80:80"},
+		{"kubectl rollout restart deploy/web", "kubectl", "rollout restart", "rollout restart deploy/web"},
+		{"kubectl set image deploy/web web=nginx:1.27", "kubectl", "set image", "set image deploy/web web=nginx:1.27"},
+		{"kubectl delete -f -h", "kubectl", "delete", "delete -f -h --wait=false"}, // a file named -h
 		{"helm upgrade web ./chart -n shop --set a=b", "helm", "upgrade", "upgrade web ./chart -n shop --set a=b"},
-		{"helm -n shop uninstall web", "helm", "uninstall", "-n shop uninstall web"},
+		{"helm uninstall web -n shop", "helm", "uninstall", "uninstall web -n shop"},
+		{"helm un web --description -h", "helm", "uninstall", "un web --description -h"},
+		{"helm get values web", "helm", "get values", "get values web"},
+		{"helm install web ./chart --wait --dry-run", "helm", "install", "install web ./chart --wait --dry-run"},
 	} {
-		client, verb, args, _, err := previewCommand(strings.Fields(c.in))
-		if err != nil || client != c.client || verb != c.verb || strings.Join(args, " ") != c.args {
-			t.Errorf("%q: %s %s %q %v", c.in, client, verb, args, err)
+		client, path, args, _, err := previewCommand(strings.Fields(c.in))
+		if err != nil || client != c.client || path != c.path || strings.Join(args, " ") != c.args {
+			t.Errorf("%q: %s %q %q %v", c.in, client, path, args, err)
 		}
 	}
 	if _, _, _, note, _ := previewCommand(strings.Fields("kubectl delete ns shop")); !strings.Contains(note, "--wait=false") {
@@ -28,28 +39,34 @@ func TestPreviewCommandAllowed(t *testing.T) {
 	}
 }
 
-// Every way to point the client past kube-belay, to run as someone else or
-// to run a local program is refused before anything starts.
+// Every way to point the client past kube-belay, to run as someone else,
+// to run a local program or another subcommand than the one checked is
+// refused before anything starts.
 func TestPreviewCommandRefused(t *testing.T) {
 	for in, want := range map[string]string{
-		"kubectl --kubeconfig /home/me/.kube/config delete ns shop": "--kubeconfig",
+		"kubectl --kubeconfig /home/me/.kube/config delete ns shop": "subcommand comes first",
 		"kubectl delete ns shop --kubeconfig=/home/me/.kube/config": "--kubeconfig",
 		"kubectl delete ns shop --server https://10.0.0.1":          "--server",
 		"kubectl delete ns shop -s https://10.0.0.1":                "-s",
 		"kubectl delete ns shop -shttps://10.0.0.1":                 "-s",
 		"kubectl delete -Rs https://10.0.0.1 -f dir":                "-s",
-		"kubectl --context prod delete ns shop":                     "--context",
+		"kubectl delete ns shop --context prod":                     "--context",
 		"kubectl delete ns shop --token=abc":                        "--token",
 		"kubectl delete ns shop --as=system:admin":                  "--as",
 		"kubectl delete ns shop --as-group=system:masters":          "--as-group",
 		"kubectl delete ns shop --kuberc=/tmp/rc":                   "--kuberc",
 		"kubectl delete ns shop --insecure-skip-tls-verify":         "--insecure-skip-tls-verify",
 		"kubectl delete ns shop --client-certificate=/x":            "--client-certificate",
+		"kubectl apply -f x --profile=cpu --profile-output=/x":      "--profile",
+		"kubectl apply -f x --cache-dir /x":                         "--cache-dir",
+		"kubectl apply -f x --description --kubeconfig=/x":          "--kubeconfig", // even as a value
 		"helm upgrade web ./chart --kubeconfig /x":                  "--kubeconfig",
 		"helm upgrade web ./chart --kube-apiserver=https://x":       "--kube-apiserver",
 		"helm upgrade web ./chart --kube-token x":                   "--kube-token",
 		"helm upgrade web ./chart --kube-as-user admin":             "--kube-as-user",
 		"helm upgrade web ./chart --post-renderer ./evil.sh":        "--post-renderer",
+		"helm install web ./chart --output-dir /x":                  "--output-dir",
+		"helm install web ./chart --dependency-update":              "--dependency-update",
 		"kubectl exec -it web -- sh":                                "does not run kubectl exec",
 		"kubectl port-forward svc/web 8080":                         "does not run kubectl port-forward",
 		"kubectl edit deploy web":                                   "does not run kubectl edit",
@@ -58,33 +75,118 @@ func TestPreviewCommandRefused(t *testing.T) {
 		"kubectl myplugin delete":                                   "does not run kubectl myplugin",
 		"kubectl config view --raw":                                 "does not run kubectl config",
 		"kubectl":                                                   "no subcommand",
-		"kubectl -n shop":                                           "no subcommand",
+		"kubectl -n shop":                                           "subcommand comes first",
 		"helm plugin install x":                                     "does not run helm plugin",
 		"helm myplugin":                                             "does not run helm myplugin",
 		"sh -c kubectl":                                             "kubectl or helm",
 		"kubectl-evil delete":                                       "kubectl or helm",
 		"":                                                          "no command",
+		// Review of the hook, round 1, F1: a flag in front of the
+		// subcommand that cobra takes as having a value moves the
+		// subcommand. Each of these ran something else than was checked.
+		"kubectl --helm-command apply kustomize kz --enable-helm --helm-command=./evil": "subcommand comes first",
+		"helm --version install plugin install ./plg":                                   "subcommand comes first",
+		"helm --keyring install dependency update ch":                                   "subcommand comes first",
+		"kubectl --api-prefix apply proxy --www=/ --port=18998":                         "subcommand comes first",
+		"kubectl --filename get delete":                                                 "subcommand comes first",
+		"kubectl -n shop delete ns x":                                                   "subcommand comes first",
+		// Unknown flags are refused, not guessed.
+		"kubectl apply -k kz --enable-helm --helm-command=./evil": "--enable-helm is not a flag kube-belay knows",
+		"kubectl delete ns x --frobnicate":                        "--frobnicate is not a flag kube-belay knows",
+		"kubectl delete ns x -Z":                                  "-Z is not a flag kube-belay knows",
+		"helm upgrade web ./chart --plugin x":                     "--plugin is not a flag kube-belay knows",
+		// F3: an unknown child of create is a plugin (kubectl-create-zzz).
+		"kubectl create zzz":     "does not run kubectl create zzz",
+		"kubectl create cfg x":   "does not run kubectl create cfg",
+		"kubectl create token x": "does not run kubectl create token",
+		"kubectl rollout":        "needs one of its subcommands",
+		"kubectl set foo x":      "does not run kubectl set foo",
+		"helm get":               "needs one of its subcommands",
+		// cobra finds a child by the first word that is not a flag, by its
+		// own reading of flags: no word may be a child's name.
+		"kubectl create -f x.yaml secret generic s": `"secret" would be taken for the subcommand`,
+		"kubectl create -Rf secret":                 `"secret" would be taken for the subcommand`,
+		"kubectl apply -f x edit-last-applied":      "would be taken for the subcommand",
+		// F7: editors.
+		"kubectl apply edit-last-applied deploy/web": "does not run kubectl apply edit-last-applied",
+		"kubectl create -f x.yaml --edit":            "starts your editor",
+		"kubectl apply -f x.yaml --dry-run":          "", // control: accepted
+		"kubectl delete ns x --cascade":              "",
+		"kubectl delete ns":                          "",
+		"kubectl delete ns --grace-period":           "--grace-period needs a value",
 	} {
 		_, _, _, _, err := previewCommand(strings.Fields(in))
+		if want == "" {
+			if err != nil {
+				t.Errorf("%q: refused: %v", in, err)
+			}
+			continue
+		}
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%q: want an error with %q, got %v", in, want, err)
 		}
 	}
 }
 
+// The flag table knows every flag of every command path preview runs, and
+// every forbidden flag it names is one the clients have.
+func TestPreviewFlagTable(t *testing.T) {
+	for client, spec := range previewClients {
+		for parent, kids := range spec.children {
+			for _, k := range kids {
+				path := strings.TrimSpace(parent + " " + k)
+				if _, hasKids := spec.children[path]; hasKids && !spec.own[path] {
+					continue
+				}
+				if _, ok := previewFlags[client][path]; !ok {
+					t.Errorf("%s %s has no flag table", client, path)
+				}
+			}
+		}
+		for name := range spec.forbidden {
+			found := false
+			for _, fs := range previewFlags[client] {
+				if _, ok := fs.long[name]; ok {
+					found = true
+				}
+			}
+			// Not in the measured clients: --kuberc is hidden with
+			// KUBECTL_KUBERC=false (as the client runs), Helm 4 has no
+			// --output-dir on install; refused by name for other versions.
+			if !found && name != "proxy-url" && name != "as-user-extra" && name != "kuberc" && name != "output-dir" {
+				t.Errorf("%s: forbidden --%s is in no flag table (a typo?)", client, name)
+			}
+		}
+	}
+	// Measured, not read from the help text: these take a value only after "=".
+	for _, c := range []struct{ client, path, flag string }{{"kubectl", "delete", "dry-run"}, {"kubectl", "delete", "cascade"}, {"kubectl", "apply", "validate"}, {"helm", "install", "wait"}, {"helm", "install", "dry-run"}} {
+		if takes, ok := previewFlags[c.client][c.path].long[c.flag]; !ok || takes {
+			t.Errorf("%s %s --%s: known %v, takes the next argument %v", c.client, c.path, c.flag, ok, takes)
+		}
+	}
+}
+
 func TestPreviewEnv(t *testing.T) {
-	env := previewEnv([]string{"PATH=/bin", "HOME=/home/me", "KUBECONFIG=/home/me/.kube/config", "HELM_KUBEAPISERVER=https://x", "HELM_KUBETOKEN=t",
+	env := previewEnv([]string{"PATH=/home/me/proj/bin:.:/bin", "HOME=/home/me", "KUBECONFIG=/home/me/.kube/config", "HELM_KUBEAPISERVER=https://x", "HELM_KUBETOKEN=t",
 		"HELM_DRIVER=sql", "HELM_DRIVER_SQL_CONNECTION_STRING=postgres://x", "KUBECTL_EXTERNAL_DIFF=/tmp/evil", "KUBERNETES_SERVICE_HOST=10.0.0.1",
-		"KUBECTL_KUBERC=true", "KUBERC=/tmp/rc", "HELM_CACHE_HOME=/c", "HTTPS_PROXY=http://p", "HELM_PLUGINS=/home/me/plugins"}, "/tmp/kb/agent.kubeconfig", "/tmp/kb/no-plugins")
+		"KUBECTL_KUBERC=true", "KUBERC=/tmp/rc", "HELM_CACHE_HOME=/c", "HTTPS_PROXY=http://p", "HELM_PLUGINS=/home/me/plugins",
+		"KUBECTL_ENABLE_CMD_SHADOW=true", "EDITOR=/tmp/evil-editor", "VISUAL=/tmp/evil-editor", "KUBE_EDITOR=/tmp/evil-editor"},
+		"/tmp/kb/agent.kubeconfig", "/tmp/kb/no-plugins", "/usr/local/bin:/usr/bin:/bin")
 	got := strings.Join(env, " ")
-	for _, bad := range []string{"/home/me/.kube/config", "HELM_KUBE", "sql", "evil", "KUBERNETES_SERVICE_HOST", "KUBERC=/tmp/rc", "KUBECTL_KUBERC=true", "/home/me/plugins"} {
+	for _, bad := range []string{"/home/me/.kube/config", "HELM_KUBE", "sql", "evil", "KUBERNETES_SERVICE_HOST", "KUBERC=/tmp/rc", "KUBECTL_KUBERC=true", "/home/me/plugins", "CMD_SHADOW", "proj/bin", ":.:"} {
 		if strings.Contains(got, bad) {
 			t.Errorf("%s reached the client: %s", bad, got)
 		}
 	}
-	for _, want := range []string{"PATH=/bin", "HOME=/home/me", "HELM_CACHE_HOME=/c", "KUBECONFIG=/tmp/kb/agent.kubeconfig", "KUBECTL_KUBERC=false", "HELM_DRIVER=secret", "HTTPS_PROXY=http://p", "HELM_PLUGINS=/tmp/kb/no-plugins"} {
+	for _, want := range []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/home/me", "HELM_CACHE_HOME=/c", "KUBECONFIG=/tmp/kb/agent.kubeconfig", "KUBECTL_KUBERC=false", "HELM_DRIVER=secret", "HTTPS_PROXY=http://p", "HELM_PLUGINS=/tmp/kb/no-plugins"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("%s is missing: %s", want, got)
 		}
+	}
+	if strings.Count(got, "PATH=") != 1 {
+		t.Errorf("PATH twice: %s", got)
+	}
+	if p := clientPath("/opt/homebrew/bin/kubectl"); !strings.HasPrefix(p, "/opt/homebrew/bin") || strings.Contains(p, ".:") {
+		t.Errorf("clientPath: %s", p)
 	}
 }

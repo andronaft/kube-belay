@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -9,23 +10,39 @@ import (
 
 // What `kube-belay preview` lets a client command be. The client runs with
 // a kubeconfig that points at kube-belay, and everything here exists so
-// that it cannot talk to the cluster any other way: the command must be
-// kubectl or helm, its subcommand one kube-belay knows (a plugin is another
-// program), and it must not carry a flag that names another kubeconfig,
-// server or credential, or one that runs a local program.
+// that it cannot talk to the cluster any other way or run anything but the
+// subcommand that was checked.
+//
+// The rules close classes, not inputs (review of the Claude Code hook,
+// round 1):
+//
+//   - The subcommand is the first argument. kubectl and helm are cobra
+//     programs, and cobra finds the subcommand by skipping flags; a flag it
+//     does not know swallows the next word as its value. So
+//     `kubectl --helm-command apply kustomize …` ran `kubectl kustomize`
+//     while an earlier version of this file, which took the unknown flag as
+//     a boolean, checked `apply`. Nothing may come before the subcommand.
+//   - A subcommand with children names its child next (`create secret
+//     generic`, `rollout restart`), from a list of built-in ones: an
+//     unknown child of `kubectl create` is a plugin (`kubectl-create-zzz`).
+//   - Every flag must be known, with whether it takes the next argument as
+//     its value (previewflags_gen.go, measured on the real kubectl and
+//     helm). A flag kube-belay does not know is refused, not guessed.
 
 // previewClient describes one client.
 type previewClient struct {
-	// verbs are the subcommands preview runs.
-	verbs map[string]bool
-	// valueFlags are global flags that take their value as the next
-	// argument (to find the subcommand behind them).
-	valueFlags map[string]bool
+	// children lists, for each command path with subcommands, the ones
+	// preview runs; own marks paths that also run on their own
+	// (`kubectl apply -f`, `kubectl create -f`).
+	children map[string][]string
+	own      map[string]bool
+	// notRun are the other built-in children of a path, which preview
+	// does not run; their names still count as subcommand names.
+	notRun map[string][]string
+	// aliases maps a path's other names to its own name, by parent.
+	aliases map[string]map[string]string
 	// forbidden long flags, with why.
 	forbidden map[string]string
-	// shortValue are the one-letter flags that take a value; forbiddenShort
-	// the one-letter flags that are refused.
-	shortValue, forbiddenShort string
 }
 
 func set(words ...string) map[string]bool {
@@ -40,53 +57,327 @@ const (
 	whyElsewhere = "it points the client at another kubeconfig, server or credential, past kube-belay"
 	whyIdentity  = "preview runs as you, with your kubeconfig; impersonation is not previewed"
 	whyProgram   = "it runs a local program, which a preview must not do"
+	whyEditor    = "it starts your editor, which a preview must not do"
+	whyWrites    = "it writes files on this machine where the command says, which a preview must not do"
 )
 
 var previewClients = map[string]previewClient{
 	"kubectl": {
-		verbs: set("apply", "create", "delete", "patch", "replace", "scale", "set", "label", "annotate", "rollout", "autoscale",
-			"expose", "taint", "cordon", "uncordon", "drain", "run", "get", "describe", "diff", "auth"),
-		valueFlags: set("-n", "--namespace", "-v", "--v", "--request-timeout", "--cache-dir", "--log-flush-frequency", "--profile", "--profile-output"),
-		forbidden: map[string]string{
-			"--kubeconfig": whyElsewhere, "--server": whyElsewhere, "--context": whyElsewhere, "--cluster": whyElsewhere, "--user": whyElsewhere,
-			"--token": whyElsewhere, "--certificate-authority": whyElsewhere, "--client-certificate": whyElsewhere, "--client-key": whyElsewhere,
-			"--insecure-skip-tls-verify": whyElsewhere, "--tls-server-name": whyElsewhere, "--username": whyElsewhere, "--password": whyElsewhere,
-			"--kuberc": whyElsewhere, "--proxy-url": whyElsewhere,
-			"--as": whyIdentity, "--as-group": whyIdentity, "--as-uid": whyIdentity, "--as-user-extra": whyIdentity,
+		children: map[string][]string{
+			"": {"apply", "create", "delete", "patch", "replace", "scale", "set", "label", "annotate", "rollout", "autoscale",
+				"expose", "taint", "cordon", "uncordon", "drain", "run", "get", "describe", "diff", "auth"},
+			// edit-last-applied starts an editor; it is not here.
+			"apply": {"set-last-applied", "view-last-applied"},
+			// token mints a credential; preview refuses it anyway.
+			"create": {"clusterrole", "clusterrolebinding", "configmap", "cronjob", "deployment", "ingress", "job", "namespace",
+				"poddisruptionbudget", "priorityclass", "quota", "role", "rolebinding", "secret", "service", "serviceaccount"},
+			"create secret":  {"generic", "tls", "docker-registry"},
+			"create service": {"clusterip", "nodeport", "loadbalancer", "externalname"},
+			"set":            {"env", "image", "resources", "selector", "serviceaccount", "subject"},
+			"rollout":        {"history", "pause", "restart", "resume", "status", "undo"},
+			"auth":           {"can-i", "reconcile", "whoami"},
 		},
-		shortValue: "nflockpLvs", forbiddenShort: "s",
+		own:    set("apply", "create"),
+		notRun: map[string][]string{"apply": {"edit-last-applied"}, "create": {"token"}},
+		aliases: map[string]map[string]string{
+			"create": {"cm": "configmap", "ns": "namespace", "sa": "serviceaccount", "deploy": "deployment", "svc": "service",
+				"resourcequota": "quota", "pc": "priorityclass", "pdb": "poddisruptionbudget", "cj": "cronjob", "ing": "ingress"},
+			"set": {"sa": "serviceaccount"},
+		},
+		forbidden: map[string]string{
+			"kubeconfig": whyElsewhere, "server": whyElsewhere, "context": whyElsewhere, "cluster": whyElsewhere, "user": whyElsewhere,
+			"token": whyElsewhere, "certificate-authority": whyElsewhere, "client-certificate": whyElsewhere, "client-key": whyElsewhere,
+			"insecure-skip-tls-verify": whyElsewhere, "tls-server-name": whyElsewhere, "username": whyElsewhere, "password": whyElsewhere,
+			"kuberc": whyElsewhere, "proxy-url": whyElsewhere,
+			"as": whyIdentity, "as-group": whyIdentity, "as-uid": whyIdentity, "as-user-extra": whyIdentity,
+			"edit": whyEditor, "cache-dir": whyWrites, "profile": whyWrites, "profile-output": whyWrites,
+		},
 	},
 	"helm": {
-		verbs: set("install", "upgrade", "uninstall", "delete", "del", "un", "rollback", "test", "status", "list", "ls", "get", "history"),
-		valueFlags: set("-n", "--namespace", "--burst-limit", "--qps", "--registry-config", "--repository-cache", "--repository-config",
-			"--content-cache", "--color", "--colour"),
-		forbidden: map[string]string{
-			"--kubeconfig": whyElsewhere, "--kube-apiserver": whyElsewhere, "--kube-context": whyElsewhere, "--kube-token": whyElsewhere,
-			"--kube-ca-file": whyElsewhere, "--kube-insecure-skip-tls-verify": whyElsewhere, "--kube-tls-server-name": whyElsewhere,
-			"--kube-as-user": whyIdentity, "--kube-as-group": whyIdentity,
-			"--post-renderer": whyProgram, "--post-renderer-args": whyProgram,
+		children: map[string][]string{
+			"":    {"install", "upgrade", "uninstall", "rollback", "test", "status", "list", "get", "history"},
+			"get": {"all", "hooks", "manifest", "metadata", "notes", "values"},
 		},
-		shortValue: "nfo",
+		aliases: map[string]map[string]string{
+			"": {"delete": "uninstall", "del": "uninstall", "un": "uninstall", "ls": "list", "hist": "history"},
+		},
+		forbidden: map[string]string{
+			"kubeconfig": whyElsewhere, "kube-apiserver": whyElsewhere, "kube-context": whyElsewhere, "kube-token": whyElsewhere,
+			"kube-ca-file": whyElsewhere, "kube-insecure-skip-tls-verify": whyElsewhere, "kube-tls-server-name": whyElsewhere,
+			"kube-as-user": whyIdentity, "kube-as-group": whyIdentity,
+			"post-renderer": whyProgram, "post-renderer-args": whyProgram,
+			"output-dir":        whyWrites,
+			"dependency-update": "it fetches the chart's dependencies and writes them into the chart folder, which a preview must not do",
+		},
 	},
+}
+
+// flagSpec is one command path's flags: long name to whether it takes the
+// next argument as its value, and the one-letter forms.
+type flagSpec struct {
+	long  map[string]bool
+	short map[byte]string // letter to long name
+}
+
+// previewFlags is generatedFlags, parsed.
+var previewFlags = func() map[string]map[string]flagSpec {
+	out := map[string]map[string]flagSpec{}
+	for client, paths := range generatedFlags {
+		out[client] = map[string]flagSpec{}
+		for path, list := range paths {
+			fs := flagSpec{long: map[string]bool{}, short: map[byte]string{}}
+			for _, f := range strings.Fields(list) {
+				name, arity, _ := strings.Cut(f, "=")
+				short, long, ok := strings.Cut(name, "|")
+				if !ok {
+					short, long = "", name
+				}
+				fs.long[long] = arity == "v"
+				if len(short) == 1 {
+					fs.short[short[0]] = long
+				}
+			}
+			out[client][path] = fs
+		}
+	}
+	return out
+}()
+
+// clientCommand is a checked client command.
+type clientCommand struct {
+	client string
+	path   string // the command path, aliases resolved: "delete", "create secret generic", "get values"
+	args   []string
+	// flags holds the long names of the flags given, with their values
+	// ("" for a flag without one).
+	flags []flagUse
+}
+
+// flagUse is one flag given: its long name, its value ("" for none), and
+// where it is in args (at, and n words).
+type flagUse struct {
+	name, value string
+	at, n       int
+}
+
+func (c *clientCommand) has(name string) bool {
+	for _, f := range c.flags {
+		if f.name == name {
+			return true
+		}
+	}
+	return false
+}
+
+// parseClientCommand checks a client command (argv[0] is kubectl or helm)
+// by the rules above.
+func parseClientCommand(argv []string) (*clientCommand, error) { return parseClient(argv, false) }
+
+// contextFlag is the client's flag that picks a kubeconfig context.
+var contextFlag = map[string]string{"kubectl": "context", "helm": "kube-context"}
+
+// parseClient is parseClientCommand; with allowContext the client's
+// context flag is accepted (the Claude Code hook moves it to preview's own
+// --context, which picks that context of the person's kubeconfig).
+func parseClient(argv []string, allowContext bool) (*clientCommand, error) {
+	if len(argv) == 0 {
+		return nil, fmt.Errorf("no command: kube-belay preview -- kubectl delete namespace shop")
+	}
+	client := filepath.Base(argv[0])
+	spec, ok := previewClients[client]
+	if !ok {
+		return nil, fmt.Errorf("preview runs kubectl or helm, not %q", argv[0])
+	}
+	forbidden := spec.forbidden
+	if allowContext {
+		forbidden = map[string]string{}
+		for k, v := range spec.forbidden {
+			if k != contextFlag[client] {
+				forbidden[k] = v
+			}
+		}
+	}
+	words := argv[1:]
+	known := func(parent string) string {
+		var k []string
+		k = append(k, spec.children[parent]...)
+		sort.Strings(k)
+		return strings.Join(k, ", ")
+	}
+	if len(words) == 0 {
+		return nil, fmt.Errorf("%s has no subcommand; preview runs: %s", client, known(""))
+	}
+	if strings.HasPrefix(words[0], "-") {
+		return nil, fmt.Errorf("%s %s: in a preview the subcommand comes first (%s <subcommand> [flags]): a flag in front of it can change which subcommand runs", client, words[0], client)
+	}
+	path, i := "", 0
+	for {
+		kids, hasKids := spec.children[path]
+		if !hasKids {
+			break
+		}
+		if i >= len(words) || strings.HasPrefix(words[i], "-") {
+			if spec.own[path] {
+				break
+			}
+			return nil, fmt.Errorf("%s %s needs one of its subcommands: %s", client, path, known(path))
+		}
+		w := words[i]
+		if a, ok := spec.aliases[path][w]; ok {
+			w = a
+		}
+		if !contains(kids, w) {
+			what := "a plugin, an interactive command or one that never writes"
+			if path != "" {
+				what = "not one of its built-in subcommands kube-belay knows; kubectl runs a plugin for an unknown one"
+			}
+			return nil, fmt.Errorf("preview does not run %s %s (%s); it runs: %s", client, strings.TrimSpace(path+" "+words[i]), what, known(path))
+		}
+		path = strings.TrimSpace(path + " " + w)
+		i++
+	}
+	fs, ok := previewFlags[client][path]
+	if !ok {
+		return nil, fmt.Errorf("preview does not run %s %s", client, path)
+	}
+	cmd := &clientCommand{client: client, path: path, args: append([]string{}, words...)}
+	rest := words[i:]
+	base := i // rest[j] is args[base+j]
+	// Anything that looks like a forbidden flag is refused wherever it is
+	// (also as another flag's value), before "--".
+	for _, a := range rest {
+		if a == "--" {
+			break
+		}
+		name, _, _ := strings.Cut(strings.TrimLeft(a, "-"), "=")
+		if why, bad := forbidden[name]; bad && strings.HasPrefix(a, "--") {
+			return nil, fmt.Errorf("%s --%s is not allowed in a preview: %s", client, name, why)
+		}
+	}
+	for j := 0; j < len(rest); j++ {
+		a := rest[j]
+		switch {
+		case a == "--":
+			j = len(rest) // what follows is not a flag (kubectl run … -- cmd)
+		case strings.HasPrefix(a, "--"):
+			name, value, hasValue := strings.Cut(a[2:], "=")
+			takes, known := fs.long[name]
+			if why, bad := forbidden[name]; bad {
+				return nil, fmt.Errorf("%s --%s is not allowed in a preview: %s", client, name, why)
+			}
+			if !known {
+				return nil, fmt.Errorf("%s %s: --%s is not a flag kube-belay knows for this command (it knows those of kubectl 1.34 and Helm 4.3); a flag it does not know could change what runs, so it is refused", client, path, name)
+			}
+			at, n := base+j, 1
+			if takes && !hasValue {
+				if j+1 >= len(rest) {
+					return nil, fmt.Errorf("%s --%s needs a value", client, name)
+				}
+				j++
+				value = rest[j]
+				n = 2
+			}
+			cmd.flags = append(cmd.flags, flagUse{name, value, at, n})
+		case strings.HasPrefix(a, "-") && len(a) > 1:
+			// A cluster of one-letter flags: booleans, then at most one
+			// that takes a value (the rest of the argument, or the next).
+			at := base + j
+			for k := 1; k < len(a); k++ {
+				long, known := fs.short[a[k]]
+				if !known {
+					return nil, fmt.Errorf("%s %s: -%c is not a flag kube-belay knows for this command; it is refused", client, path, a[k])
+				}
+				if why, bad := forbidden[long]; bad {
+					return nil, fmt.Errorf("%s -%c is not allowed in a preview: %s", client, a[k], why)
+				}
+				if fs.long[long] {
+					value, n := strings.TrimPrefix(a[k+1:], "="), 1
+					if k+1 == len(a) {
+						if j+1 >= len(rest) {
+							return nil, fmt.Errorf("%s -%c needs a value", client, a[k])
+						}
+						j++
+						value, n = rest[j], 2
+					}
+					cmd.flags = append(cmd.flags, flagUse{long, value, at, n})
+					break
+				}
+				if k+1 < len(a) && a[k+1] == '=' {
+					cmd.flags = append(cmd.flags, flagUse{long, a[k+2:], at, 1})
+					break
+				}
+				cmd.flags = append(cmd.flags, flagUse{long, "", at, 1})
+			}
+		}
+	}
+	// A path that has children and runs on its own (`create -f x`): cobra
+	// finds a child by the first word that does not look like a flag, by
+	// its own cruder reading of flags, so no word may be a child's name.
+	if kids, ok := spec.children[path]; ok {
+		for _, a := range rest {
+			if a == "--" {
+				break
+			}
+			for _, k := range append(append(append([]string{}, kids...), spec.notRun[path]...), keys(spec.aliases[path])...) {
+				if a == k {
+					return nil, fmt.Errorf("%s %s: %q would be taken for the subcommand %s %s %s; give the subcommand right after %s", client, path, a, client, path, k, path)
+				}
+			}
+		}
+	}
+	return cmd, nil
+}
+
+func contains(list []string, w string) bool {
+	for _, x := range list {
+		if x == w {
+			return true
+		}
+	}
+	return false
+}
+
+func keys(m map[string]string) []string {
+	var k []string
+	for x := range m {
+		k = append(k, x)
+	}
+	return k
 }
 
 // previewEnvDrop are environment variables the client must not inherit:
-// they name another cluster, credential, storage driver or program.
-// Prefixes end with "*".
+// they name another cluster, credential, storage driver, editor or
+// program. Prefixes end with "*".
 var previewEnvDrop = []string{
-	"KUBECONFIG", "KUBERNETES_SERVICE_HOST", "KUBERNETES_SERVICE_PORT", "KUBECTL_EXTERNAL_DIFF", "KUBECTL_KUBERC", "KUBERC",
-	"KUBECTL_PLUGINS_PATH", "KUBE_EDITOR", "HELM_KUBE*", "HELM_DRIVER*", "HELM_NAMESPACE", "HELM_PLUGINS",
+	"KUBECONFIG", "KUBERNETES_SERVICE_HOST", "KUBERNETES_SERVICE_PORT", "KUBECTL_*", "KUBERC", "KUBE_EDITOR", "EDITOR", "VISUAL",
+	"HELM_KUBE*", "HELM_DRIVER*", "HELM_NAMESPACE", "HELM_PLUGINS", "HELM_POST_RENDERER*", "PATH",
+}
+
+// clientPath is the PATH the client gets: the folder of the client itself
+// and the system folders, nothing relative and nothing the agent's
+// project or PATH adds. kubectl looks for plugins on PATH and Helm for
+// programs; neither needs anything else (kubectl diff runs diff from the
+// system folders).
+func clientPath(bin string) string {
+	parts := []string{filepath.Dir(bin)}
+	for _, d := range []string{"/usr/bin", "/bin", "/usr/sbin", "/sbin"} {
+		if st, err := os.Stat(d); err == nil && st.IsDir() && d != parts[0] {
+			parts = append(parts, d)
+		}
+	}
+	return strings.Join(parts, string(os.PathListSeparator))
 }
 
 // previewEnv is the client's environment: the caller's, without the
-// variables above, with the kubeconfig that points at kube-belay.
+// variables above, with the kubeconfig that points at kube-belay and the
+// PATH from clientPath.
 //
 // noPlugins is an empty folder: Helm loads its plugins from HELM_PLUGINS,
 // and a downloader plugin is a local program Helm runs for a chart
 // reference of its scheme (helm-secrets' secrets://, for one), before
 // anything is dry-run. Dropping the variable would make Helm use its
 // default folder, so it is set to a folder with nothing in it.
-func previewEnv(environ []string, kubeconfig, noPlugins string) []string {
+func previewEnv(environ []string, kubeconfig, noPlugins, path string) []string {
 	var out []string
 next:
 	for _, kv := range environ {
@@ -100,87 +391,25 @@ next:
 	}
 	// kuberc (kubectl 1.33+) can add default flags to every command, and
 	// HELM_DRIVER=sql would make Helm store its releases outside the API.
-	return append(out, "KUBECONFIG="+kubeconfig, "KUBECTL_KUBERC=false", "HELM_DRIVER=secret", "HELM_PLUGINS="+noPlugins)
+	return append(out, "KUBECONFIG="+kubeconfig, "KUBECTL_KUBERC=false", "HELM_DRIVER=secret", "HELM_PLUGINS="+noPlugins, "PATH="+path)
 }
 
 // previewCommand checks a client command and returns the client's name
-// ("kubectl" or "helm"), its subcommand, the arguments to run it with, and
-// a note for the person when kube-belay changed them.
-func previewCommand(argv []string) (client, verb string, args []string, note string, err error) {
-	if len(argv) == 0 {
-		return "", "", nil, "", fmt.Errorf("no command: kube-belay preview -- kubectl delete namespace shop")
+// ("kubectl" or "helm"), its command path, the arguments to run it with,
+// and a note for the person when kube-belay changed them.
+func previewCommand(argv []string) (client, path string, args []string, note string, err error) {
+	c, err := parseClientCommand(argv)
+	if err != nil {
+		return "", "", nil, "", err
 	}
-	client = filepath.Base(argv[0])
-	spec, ok := previewClients[client]
-	if !ok {
-		return "", "", nil, "", fmt.Errorf("preview runs kubectl or helm, not %q", argv[0])
+	args = c.args
+	if c.client == "kubectl" && c.path == "delete" && !c.has("wait") {
+		// Nothing is deleted in a preview, so kubectl would wait for the
+		// object to go for ever. The delete request is the same.
+		args = insertBeforeDashDash(args, "--wait=false")
+		note = "kube-belay added --wait=false: nothing is deleted in a preview, so kubectl would wait for the object to go for ever (the delete request itself is the same)"
 	}
-	args = append([]string{}, argv[1:]...)
-	skip := false
-	for i, a := range args {
-		if a == "--" {
-			break // what follows is not a flag (kubectl run … -- cmd)
-		}
-		if skip {
-			skip = false
-			continue
-		}
-		name, _, _ := strings.Cut(a, "=")
-		if why, bad := spec.forbidden[name]; bad {
-			return "", "", nil, "", fmt.Errorf("%s %s is not allowed in a preview: %s", client, name, why)
-		}
-		if strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") {
-			// A cluster of one-letter flags: booleans, then at most one
-			// that takes a value (the rest of the argument, or the next).
-			for j, ch := range a[1:] {
-				if strings.ContainsRune(spec.forbiddenShort, ch) {
-					return "", "", nil, "", fmt.Errorf("%s -%c is not allowed in a preview: %s", client, ch, whyElsewhere)
-				}
-				if strings.ContainsRune(spec.shortValue, ch) {
-					skip = verb == "" && j == len(a)-2 // its value is the next argument
-					break
-				}
-			}
-			continue
-		}
-		if strings.HasPrefix(a, "--") {
-			skip = verb == "" && spec.valueFlags[a]
-			continue
-		}
-		if verb == "" {
-			verb = a
-			_ = i
-		}
-	}
-	if !spec.verbs[verb] {
-		var known []string
-		for v := range spec.verbs {
-			known = append(known, v)
-		}
-		sort.Strings(known)
-		if verb == "" {
-			return "", "", nil, "", fmt.Errorf("%s has no subcommand; preview runs: %s", client, strings.Join(known, ", "))
-		}
-		return "", "", nil, "", fmt.Errorf("preview does not run %s %s (a plugin, an interactive command or one that never writes); it runs: %s", client, verb, strings.Join(known, ", "))
-	}
-	if client == "kubectl" && verb == "delete" {
-		wait := false
-		for _, a := range args {
-			if a == "--" {
-				break
-			}
-			if a == "--wait" || strings.HasPrefix(a, "--wait=") {
-				wait = true
-			}
-		}
-		if !wait {
-			// Nothing is deleted in a preview, so kubectl would wait for
-			// the object to go for ever. The delete request is the same.
-			args = insertBeforeDashDash(args, "--wait=false")
-			note = "kube-belay added --wait=false: nothing is deleted in a preview, so kubectl would wait for the object to go for ever (the delete request itself is the same)"
-		}
-	}
-	return client, verb, args, note, nil
+	return c.client, c.path, args, note, nil
 }
 
 func insertBeforeDashDash(args []string, flag string) []string {
