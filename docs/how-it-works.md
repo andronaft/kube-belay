@@ -38,7 +38,7 @@ agent ──kubectl / helm / client-go──▶ kube-belay on 127.0.0.1 (session
 With the built-in rules, reads pass, and the only writes that pass without you are ones whose dry run stores exactly
 the object that is already there, the agent's own dry runs, and, after you approve a release's record read, that
 client's reads of the release's records and its record writes that change only a record's status (all below). In
-quiet mode (`--policy quiet` on a context you name) four kinds of change pass too ([quiet.md](quiet.md)). Secret values, exec, port-forward and every other write wait for you, Helm record
+quiet mode (`--policy quiet` on a context you name) three kinds of change pass too ([quiet.md](quiet.md)). Secret values, exec, port-forward and every other write wait for you, Helm record
 writes that change what a release manages or runs included; token requests (TokenRequest, certificate approval,
 service-account and bootstrap token Secrets) and impersonation are refused.
 

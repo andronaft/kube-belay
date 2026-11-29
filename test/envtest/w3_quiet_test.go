@@ -205,14 +205,16 @@ func TestW3QuietEverydayActions(t *testing.T) {
 				}
 			}
 			t.Logf("quiet=%v: %d writes reached the API server", quiet, writes)
-			// The plan's target is at most 8. Measured on 29.11.2026: 10, and
-			// 4 of them are one command (kubectl apply --server-side on an
-			// object made with client-side apply: kubectl moves the field
-			// owners over in several writes, each of which hands fields to a
-			// server-side apply owner, which quiet mode always asks). The
-			// target is not met; this checks that it does not get worse.
-			if quiet && total > 10 {
-				t.Errorf("quiet mode: %d prompts for the 25 actions, measured 10 before (the plan's target is 8)", total)
+			// The plan's target is at most 8; it is not met. Measured on
+			// 29.11.2026: 10 before review round 1, 16 after it. ConfigMap
+			// data is no quiet change any more (5, 12), a ConfigMap
+			// annotation neither (23), and kubectl set image, set env and a
+			// client-side apply of a Deployment send a strategic merge patch
+			// with $setElementOrder/containers, which quiet mode asks (8, 13,
+			// 19, 20); 4 are one kubectl apply --server-side on an object made
+			// with client-side apply. This checks it does not get worse.
+			if quiet && total > 16 {
+				t.Errorf("quiet mode: %d prompts for the 25 actions, measured 16 (the plan's target is 8)", total)
 			}
 			if !quiet && total < 15 {
 				t.Errorf("without quiet mode: only %d prompts; every write should ask", total)
@@ -246,16 +248,18 @@ func TestW3QuietAdversarial(t *testing.T) {
 		}
 	}
 	// A patch that changes an allowed field and a forbidden one together.
-	asks("annotation and finalizer", "", "finalizers", "patch", "configmap", "app-config", "--type=merge", "-p", `{"metadata":{"annotations":{"note":"x"},"finalizers":["example.com/hold"]}}`)
+	asks("annotation and finalizer", "", "finalizers", "patch", "deployment", "web", "--type=merge", "-p", `{"metadata":{"annotations":{"note":"x"},"finalizers":["example.com/hold"]}}`)
 	asks("annotation and ownerReferences", "", "ownerReferences", "patch", "deployment", "web", "--type=merge", "-p",
 		`{"metadata":{"annotations":{"note":"x"},"ownerReferences":[{"apiVersion":"v1","kind":"ConfigMap","name":"app-config","uid":"00000000-0000-0000-0000-000000000001"}]}}`)
 	// An annotation a controller acts on.
 	asks("argocd annotation", "", "argoproj.io", "annotate", "deployment", "web", "argocd.argoproj.io/sync-options=Prune=false")
-	// A ConfigMap named like the cluster's, outside kube-system.
+	// A ConfigMap named like the cluster's, outside kube-system: ConfigMap
+	// data is no quiet change at all (round 1 of the review).
 	e.setup(t, fmt.Sprintf("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: aws-auth, namespace: %s}\ndata: {mapRoles: \"\"}\n", ns), "apply", "-f", "-")
-	asks("aws-auth outside kube-system", "", "aws-auth", "patch", "configmap", "aws-auth", "--type=merge", "-p", `{"data":{"mapRoles":"- rolearn: x"}}`)
+	asks("aws-auth outside kube-system", "", "data.mapRoles", "patch", "configmap", "aws-auth", "--type=merge", "-p", `{"data":{"mapRoles":"- rolearn: x"}}`)
 	// An image tag change that also changes the registry.
-	asks("registry change", "", "registry or repository", "set", "image", "deployment/web", "web=evil.example.net/nginx:1.25.4")
+	asks("registry change", "", "registry or repository", "patch", "deployment", "web", "-p", `{"spec":{"template":{"spec":{"containers":[{"name":"web","image":"evil.example.net/nginx:1.25.4"}]}}}}`)
+	asks("kubectl set image (a $setElementOrder directive)", "", "$setElementOrder", "set", "image", "deployment/web", "web=nginx:1.25.4")
 	// Replicas up under an autoscaler.
 	asks("scale under an HPA", "", "targets it", "scale", "deployment", "api", "--replicas=3")
 	// A patch to /status.
@@ -264,15 +268,21 @@ func TestW3QuietAdversarial(t *testing.T) {
 	asks("server-side apply takes ownership", strings.Replace(strings.ReplaceAll(strings.Split(w3Day, "---\n")[2], "NS", ns), "LOG_LEVEL: info", "LOG_LEVEL: trace", 1), "owner",
 		"apply", "--server-side", "--force-conflicts", "--field-manager=agent", "-f", "-")
 	// The same write twice with different bodies: the first passes, the
-	// second (also a label) is asked.
-	passes("data change", "", "patch", "configmap", "app-config", "--type=merge", "-p", `{"data":{"CACHE_TTL":"30"}}`)
-	asks("data change with a label", "", "labels", "patch", "configmap", "app-config", "--type=merge", "-p", `{"metadata":{"labels":{"x":"y"}},"data":{"CACHE_TTL":"20"}}`)
+	// second (also a label) is asked. (Deployment web was refused above,
+	// which keeps it out of quiet mode for an hour: worker is used.)
+	passes("annotation", "", "patch", "deployment", "worker", "--type=merge", "-p", `{"metadata":{"annotations":{"note":"a"}}}`)
+	asks("annotation with a label", "", "labels", "patch", "deployment", "worker", "--type=merge", "-p", `{"metadata":{"labels":{"x":"y"},"annotations":{"note":"b"}}}`)
+	asks("after a no to the object", "", "you said no", "patch", "deployment", "web", "--type=merge", "-p", `{"metadata":{"annotations":{"note":"c"}}}`)
 	// A multi-document apply: the harmless object passes, the other is
 	// asked on its own.
-	multi := fmt.Sprintf("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: app-config, namespace: %[1]s}\ndata: {LOG_LEVEL: info, CACHE_TTL: \"10\"}\n---\n%[2]s",
-		ns, strings.Replace(strings.ReplaceAll(strings.Split(w3Day, "---\n")[0], "NS", ns), "replicas: 2", "replicas: 2\n  minReadySeconds: 30", 1))
+	// (web, worker and api were refused above, which keeps them out of
+	// quiet mode for an hour: a fresh Deployment calm is used.)
+	calm := strings.Replace(strings.ReplaceAll(strings.Split(w3Day, "---\n")[3], "NS", ns), "name: api,", "name: calm,", 1)
+	e.setup(t, calm, "apply", "-f", "-")
+	multi := strings.Replace(calm, "metadata: {name: calm, namespace: "+ns+"}", "metadata: {name: calm, namespace: "+ns+", annotations: {ticket: OPS-2}}", 1) +
+		"---\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: extra, namespace: " + ns + "}\ndata: {a: b}\n"
 	asked, r := e.kubectlAnswering(t, false, multi, append([]string{"apply", "-f", "-"}, n...)...)
-	if len(asked) != 1 || !strings.Contains(asked[0].target, "deployment/web") || !strings.Contains(r.stdout, "configmap/app-config configured") {
+	if len(asked) != 1 || !strings.Contains(asked[0].target, "configmap/extra") || !strings.Contains(r.stdout, "deployment.apps/calm configured") {
 		t.Errorf("multi-document apply: asked %v (%s)", asked, r)
 	}
 	// Each quiet pass is in the log with its shape.

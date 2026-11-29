@@ -101,10 +101,6 @@ func (s *Server) quietly(w http.ResponseWriter, p *request) bool {
 		p.quietWhy = "you paused the agent"
 		return false
 	}
-	if s.quietRefused(p.req.Fingerprint(s.Up.Context)) || s.quietRefused(objectKey(p.req)) {
-		p.quietWhy = "you said no to a write to this object within the last hour"
-		return false
-	}
 	in := p.in
 	if in == nil {
 		in = &consequence.Input{Req: p.req, Sim: p.sim}
@@ -113,6 +109,12 @@ func (s *Server) quietly(w http.ResponseWriter, p *request) bool {
 	v := consequence.Quiet(in, p.findings)
 	if !v.Pass() {
 		p.quietWhy = v.Why
+		return false
+	}
+	// Checked after the shape, so the box gives the shape's reason when
+	// there is one.
+	if s.quietRefused(p.req.Fingerprint(s.Up.Context)) || s.quietRefused(objectKey(p.req)) {
+		p.quietWhy = "you said no to a write to this object within the last hour"
 		return false
 	}
 	s.forwardQuiet(w, p, v)

@@ -266,53 +266,72 @@ Not proven in wave 2: `preview` on kind or a cloud cluster; `preview` with Helm 
 
 Task 11: quiet mode ([quiet.md](quiet.md)) and the removal of `[r]`. On branch `feat/w3-quiet`, not merged, not
 released. Tests: unit (`internal/…`) and envtest (kube-apiserver v1.34.1, the real kubectl v1.34.1, Helm 4.3.1 on
-this machine; envtest runs no controllers). Nothing here ran on kind or with a real agent.
+this machine; envtest runs no controllers). Nothing here ran on kind or with a real agent. One review round has
+attacked it (below).
 
 | # | What | Test(s) | Proven on |
 |---|---|---|---|
-| W3-1 | every consequence rule has a triggering case that quiet mode asks: every input the rule tests evaluate (260, built-in configuration) is collected, each of the 37 rules fires in at least one and is asked in at least one, and no input with a finding above info or a "could not check" passes; a rule whose tests never make it fire fails the run (checked by adding a fake rule) | `consequence` `TestMain` | unit |
-| W3-2 | the four shapes pass with the server's own changes around them (resourceVersion, generation, managedFields times, a controller's status); kubectl's last-applied record may follow the shape and nothing else (a record that adds, drops or is written for the first time asks) | `consequence` `TestQuietShapes`, `TestQuietLastApplied` | unit |
-| W3-3 | 61 cases that must ask, among them: an allowed and a forbidden field in one patch (annotation and label, image and env, image and replicas, annotation and ConfigMap data); annotations a controller acts on (Argo CD, Helm, kubectl, Deployment revision, Reloader, Keel, Flux, Prometheus, Istio, an unknown tool's word); an annotation on a Service or a Pod template; `aws-auth`, `coredns` and `kube-root-ca.crt` outside kube-system, a ConfigMap in kube-system, `argocd`, `istio-system`; another registry, another repository, `latest`, no tag, a digest, a word tag, a Pod's image, Recreate; a StatefulSet scale up, a scale up under an HPA, with the HPAs unreadable, from 0, ×3, a scale down; server-side apply taking a field, a new Apply owner, an owner's apiVersion changing; `/status`; create, delete; ownerReferences and finalizers alongside; a webhook's sidecar, label or another uid in the dry run; a failed, refused or aggregated dry run; an object being deleted | `consequence` `TestQuietAsks`, `TestQuietFindingsAsk`, `TestServiceAnnotation`, `TestSameRepoPinned` | unit |
-| W3-4 | the proxy: a recognised write passes without a prompt, the same bytes are written, the log has `by: quiet` with its shape, the serve terminal prints `N write(s) passed quietly since …, M this session: …`, the agent gets a warning that says quiet mode; the same write with a label added is asked with `Quiet mode: asked, because …`; quiet mode off asks; a rule of the person's that asks still asks; nothing passes quietly while the agent is paused; a request the person said no to is asked again, not passed quietly, while another body passes | fake upstream `TestQuietPassesARecognisedWrite`, `TestQuietAsksWhatItDoesNotRecognise`, `TestQuietOffAsks`, `TestQuietLeavesRulesAndPauseAlone`, `TestQuietRemembersANo` | unit |
-| W3-5 | start: quiet mode only on a context named exactly; a wildcard, an empty name, no name, `--observe`, and `prod` in any case in a named context, the context, the kubeconfig cluster name or the server host are refused; a context not named starts with quiet mode OFF | `cli` `TestQuietCheck` (serve itself needs a terminal; the banner lines are not driven by a test) | unit |
-| W3-6 | 25 everyday actions on a real API server with the real kubectl (below): **20 prompts without quiet mode, 10 with it**. The plan's target, at most 8, is **not met**. 4 of the 10 are one `kubectl apply --server-side --force-conflicts` on an object made with client-side apply | envtest `TestW3QuietEverydayActions` | envtest |
-| W3-7 | the adversarial cases on a real API server: annotation with a finalizer, annotation with ownerReferences, an Argo CD annotation, `aws-auth` outside kube-system, a registry change, a scale up under an HPA, a `/status` patch, server-side apply taking ownership with `--force-conflicts`, all asked; the same write twice with different bodies (data alone passes, data and a label is asked); a multi-document apply (the ConfigMap passes, the Deployment is asked on its own); each quiet pass is in the log with its shape | envtest `TestW3QuietAdversarial` | envtest |
-| W3-8 | `[r]` and the batch review are gone: no prompt offers `[r]`, the key `r` answers nothing, several waiting writes are asked one by one, the next create after a yes is asked; the round-2, -3 and -4 probes that proved `[r]`'s exclusions now prove that what follows a yes is asked (a privileged pod, a Secret delete, externalIPs, an HPA, a PDB, `aws-auth` and `coredns` in kube-system, a Service `kubernetes`, and the new ConfigMaps and ClusterIP Services `[r]` used to cover) | `approve` `TestNoGrantKeys`, `TestOneByOneOnTheTerminal` (pseudo-terminal); fake upstream `TestNoRestOfTheCommand`; envtest `TestEachObjectOfOneApplyIsAsked`, `TestR2RestWindowCoversUnseenWrites`, `TestR3RestPlainKindsAreNotHarmless`, `TestR3RestCoversKubeSystemConfigMaps`, `TestR4RestSkipsServiceNamedKubernetes` | unit, envtest |
-| W3-9 | Helm 4.3.1, `helm create`'s chart, every prompt answered yes: install 5, upgrade (`--set replicaCount=2`) 2, uninstall 4, **11** in all (10 with `[r]` before); rollback 2. In quiet mode **10**: the upgrade's Deployment scale 1 → 2 passed quietly (Helm's server-side apply owner kept its fields); installs are creates and asked; rollback's scale down is asked | envtest `TestR2HelmPromptCounts`, `TestHelmInstall` (2 objects: 4 prompts, 3 with `[r]`) | envtest |
+| W3-1 | the fixture check: every input the consequence rule tests evaluate (292, built-in configuration, judged with a merge-patch body) is collected; no input with a finding above info or a "could not check" passes; each of the 37 rules fires in at least one input and is asked in at least one; a rule whose tests never make it fire fails (checked by adding a fake rule). What it does **not** prove: for 33 rules a verb, kind, path or shape check asks before the finding counts (the review showed that with both findings checks removed it reported only KB115, KB125 and KB141). Only for KB115, KB125, KB141 and KB153 is there an input that is a recognised change and asks because of the finding alone; for the others no recognised change can carry their finding | `consequence` `TestMain`, `TestQuietFindingGated` | unit |
+| W3-2 | the three shapes pass with the server's own changes around them (resourceVersion, generation, managedFields times, a controller's status), by a merge patch, a strategic merge patch without directives, an update with its resourceVersion; kubectl's last-applied record may follow the shape and nothing else (a record that adds, drops or is written for the first time asks); values are kept whole | `consequence` `TestQuietShapes`, `TestQuietLastApplied` | unit |
+| W3-3 | 89 cases that must ask, among them: an allowed and a forbidden field in one patch; annotations a controller acts on, an annotation on a Service, a Pod template, a ConfigMap (one k8s-sidecar reads) or a DaemonSet; ConfigMap data anywhere; another registry or repository, `latest`, no tag, a digest, `node:20`, `alpine:3`, `stable-2`, a StatefulSet's or DaemonSet's image; a JSON patch, a `$patch` or `$setElementOrder` directive, an update without the dry-run resourceVersion, an unknown patch type; scale ups under an HPA, with the HPAs unreadable, from 0, past the session's total, with Recreate, with a mounted claim, through `/scale` with the Deployment unreadable; an Apply owner that gains, loses or is gone; `/status`; ownerReferences, finalizers, another uid, a webhook's sidecar or label | `consequence` `TestQuietAsks`, `TestQuietFindingsAsk`, `TestServiceAnnotation`, `TestSameRepoPinned` | unit |
+| W3-4 | the proxy: a recognised write passes, the same bytes are written, the log has `by: quiet` with its shape and whole values, the serve terminal prints it on its own line once the API server accepted it, the agent is warned; a stored result that differs from the dry run is printed (`STORED SOMETHING ELSE`), logged (`quiet_mismatch`) and told to the agent; a strategic merge directive asks; ConfigMap data asks; quiet mode off asks; a rule that asks still asks; nothing passes while paused; a no to any write on an object keeps the object out of quiet mode; scale ups are bounded in all | fake upstream `TestQuietPassesARecognisedWrite`, `TestQuietStoredResultIsChecked`, `TestQuietAsksAPatchThatActsOnTheStoredObject`, `TestQuietConfigMapDataAsks`, `TestQuietOffAsks`, `TestQuietLeavesRulesAndPauseAlone`, `TestQuietRemembersANoForTheObject`, `TestQuietScaleUpIsBoundedInAll` | unit |
+| W3-5 | start: quiet mode only on a context named exactly; a wildcard, an empty name, no name, `--observe`, `prod` in any case in a named context, the context, the kubeconfig cluster name or the server host, and a policy file in `~/.config` are refused; a context not named starts with quiet mode OFF; `agent-rules` says the user decides which changes go through, without naming quiet mode | `cli` `TestQuietCheck`, `TestQuietRefusesWithAPolicyFile`, `TestAgentRules` (serve itself needs a terminal; the banner lines are not driven by a test) | unit |
+| W3-6 | 25 everyday actions on a real API server with the real kubectl (below): **20 prompts without quiet mode, 16 with it** (10 before review round 1). The plan's target, at most 8, is **not met** | envtest `TestW3QuietEverydayActions` | envtest |
+| W3-7 | the adversarial cases on a real API server, all asked: annotation with a finalizer, with ownerReferences, an Argo CD annotation, `aws-auth` data outside kube-system, a registry change, `kubectl set image` (a `$setElementOrder` directive), a scale under an HPA, a `/status` patch, server-side apply taking ownership; the same write twice with different bodies (an annotation passes, an annotation with a label is asked); a write to an object after a no; a multi-document apply (the Deployment's annotation passes, the ConfigMap create is asked on its own) | envtest `TestW3QuietAdversarial` | envtest |
+| W3-8 | `[r]` and the batch review are gone: no prompt offers `[r]`, the key `r` answers nothing, several waiting writes are asked one by one, the next create after a yes is asked; the round-2, -3 and -4 probes that proved `[r]`'s exclusions now prove that what follows a yes is asked | `approve` `TestNoGrantKeys`, `TestOneByOneOnTheTerminal` (pseudo-terminal); fake upstream `TestNoRestOfTheCommand`; envtest `TestEachObjectOfOneApplyIsAsked`, `TestR2RestWindowCoversUnseenWrites`, `TestR3RestPlainKindsAreNotHarmless`, `TestR3RestCoversKubeSystemConfigMaps`, `TestR4RestSkipsServiceNamedKubernetes` | unit, envtest |
+| W3-9 | Helm 4.3.1, `helm create`'s chart, every prompt answered yes: install 5, upgrade (`--set replicaCount=2`) 2, uninstall 4, **11** in all (10 with `[r]` before); rollback 2. In quiet mode **10**, before and after review round 1: the upgrade's Deployment scale 1 → 2 passed quietly (Helm's server-side apply owner kept its fields, no claim, RollingUpdate); installs are creates and asked; rollback's scale down is asked | envtest `TestR2HelmPromptCounts`, `TestHelmInstall` (2 objects: 4 prompts, 3 with `[r]`) | envtest |
+| W3-10 | each attack of review round 1, now asked or caught: the JSON patch `copy` raced by a change between dry run and write (asked; the image stays); a merge patch whose object was changed between dry run and write (passes, and the stored difference is told to the agent and logged); a ConfigMap script (asked; unchanged); scale 2 → 3 → 4 quiet, 4 → 5 asked, then an annotation of the same object asked after that no; the split 2 → 5 refused, 2 → 4 and 4 → 5 asked; a quiet patch moving a field from the person's apply owner (asked; the person's later apply removes the field); a DaemonSet's image and its `deprecated.daemonset.template.generation` (asked); a Pod template annotation (asked); `..` and `%2E%2E` in a `/scale` path (answered 404 by the API server, nothing quiet, kube-system untouched); a long annotation value whole in the log | envtest `TestW3ReviewJSONPatchCopyIsAsked`, `TestW3ReviewStoredResultIsCompared`, `TestW3ReviewConfigMapScriptIsAsked`, `TestW3ReviewScaleIsBoundedAndANoHolds`, `TestW3ReviewApplyOwnerKeepsItsFields`, `TestW3ReviewDaemonSetAndTemplateAnnotation`, `TestW3ReviewPathTricks`, `TestW3ReviewLogKeepsWholeValues` | envtest |
 
-**The 25 actions** are this repo's own list (the plan's "25 routine actions" and "23 incident causes" are not in
-the repository). They were written by the author of quiet mode, who knew what it lets through, so the count measures
-this list and is not independent evidence; reads are in it because an agent's work is mostly reads. Set up first with
-`kubectl apply` by the admin: Deployments `web` (nginx:1.25.3, 2 replicas), `api` (2, with an HPA) and `worker`
-(busybox:1.36.0), a Service, ConfigMap `app-config`. In order, with the prompts in quiet mode:
+**Why the target of 8 is not met.** The 25 actions are this repo's own list (the plan's "25 routine actions" and
+"23 incident causes" are not in the repository), written by the author of quiet mode, who knew what it lets through,
+so the count measures this list and is not independent evidence; reads are in it because an agent's work is mostly
+reads. It was 10 before review round 1, 16 after: ConfigMap data stopped being a shape (actions 5 and 12) and
+ConfigMap annotations ask (23); `kubectl set image`, `kubectl set env` and a client-side `kubectl apply` of a
+Deployment send a strategic merge patch with `$setElementOrder/containers`, which quiet mode asks because a directive
+acts on what is stored (8, 13, 19, 20); and one `kubectl apply --server-side --force-conflicts` on an object made
+with client-side apply is 4 prompts (kubectl moves the field owners over in several writes, one of them a JSON
+patch). The list was not changed to reach a number. Set up first with `kubectl apply` by the admin: Deployments
+`web` (nginx:1.25.3, 2 replicas), `api` (2, with an HPA) and `worker` (busybox:1.36.0), a Service, ConfigMap
+`app-config`. In order, with the prompts in quiet mode:
 
 | # | Action | Prompts in quiet mode | Why |
 |---|---|---|---|
 | 1–4 | `get deployments`, `describe deployment web`, `get events`, `get configmap app-config -o yaml` | 0 | reads |
-| 5 | `patch configmap app-config` data `LOG_LEVEL=debug` | 0 | ConfigMap data |
+| 5 | `patch configmap app-config` data `LOG_LEVEL=debug` | 1 | ConfigMap data is no shape |
 | 6 | `rollout restart deployment/web` | 1 | a Pod template annotation (it restarts every pod) |
 | 7 | `get pods -l app=web` | 0 | read |
-| 8 | `set image deployment/web web=nginx:1.25.4` | 0 | image tag |
+| 8 | `set image deployment/web web=nginx:1.25.4` | 1 | `$setElementOrder` directive |
 | 9 | `rollout history deployment/web` | 0 | read |
 | 10 | `annotate deployment web kubernetes.io/change-cause=…` | 0 | the one service key allowed |
-| 11 | `scale deployment web --replicas=3` | 0 | scale up |
-| 12 | `apply -f` app-config with `LOG_LEVEL=warn` | 0 | ConfigMap data, last-applied record follows |
-| 13 | `set env deployment/web FEATURE_X=on` | 1 | not one of the shapes |
+| 11 | `scale deployment web --replicas=3` | 0 | scale up (2 → 3) |
+| 12 | `apply -f` app-config with `LOG_LEVEL=warn` | 1 | ConfigMap data |
+| 13 | `set env deployment/web FEATURE_X=on` | 1 | `$setElementOrder`, and env is no shape |
 | 14 | `create configmap feature-flags` | 1 | a create |
 | 15 | `annotate deployment web owner=alice` | 0 | annotation |
 | 16 | `label deployment web tier=frontend` | 1 | labels are not a shape |
 | 17 | `get svc` | 0 | read |
 | 18 | `scale deployment api --replicas=5` | 1 | an HPA targets it |
-| 19 | `set image deployment/worker worker=busybox:1.36.1` | 0 | image tag |
-| 20 | `apply -f` the worker manifest with busybox:1.36.2 | 0 | image tag, last-applied record follows |
+| 19 | `set image deployment/worker worker=busybox:1.36.1` | 1 | `$setElementOrder` |
+| 20 | `apply -f` the worker manifest with busybox:1.36.2 | 1 | `$setElementOrder` (client-side apply) |
 | 21 | `delete configmap feature-flags` | 1 | a delete |
-| 22 | `patch deployment web` replicas 4 | 0 | scale up |
-| 23 | `annotate configmap app-config reviewed-by=alice` | 0 | annotation |
-| 24 | `apply --server-side --force-conflicts -f` app-config | 4 | kubectl moves the field owners from client-side apply over in several writes; each hands fields to a server-side apply owner |
+| 22 | `patch deployment web` replicas 4 | 0 | scale up (2 → 4 in all) |
+| 23 | `annotate configmap app-config reviewed-by=alice` | 1 | ConfigMap annotations ask |
+| 24 | `apply --server-side --force-conflicts -f` app-config | 4 | the field owners move in several writes (Apply owners, a JSON patch) |
 | 25 | `get hpa` | 0 | read |
 
+**Review round 1** (an independent reviewer, probes on envtest, 29.11.2026) proved four holes: a JSON patch `copy`
+from an annotation into the image, raced from a second connection between the dry run and the write, stored
+another registry's image under a log line that said a tag bump (high); ConfigMap data as code, a mounted script then
+run by a quiet scale up, with the payload cut from the log (high); scale ups unbounded in a loop and a no bypassed by
+splitting (medium); field ownership moved away from the person's apply owner (medium). All four are closed (W3-10;
+[quiet.md](quiet.md#review-round-1)); the accounting (a hidden "and N more", values cut at 80 characters, counting
+before the server's answer), the fixture check's wording, quiet mode silently dropping a policy file and the agent
+rules' "approves every change" were fixed too. Left as they are: a webhook or a writer between the dry run and the
+write is seen only afterwards; the annotation shape cannot see a controller that reads an unprefixed key; the scale
+bound resets when serve restarts.
+
 Not proven: anything a controller does after a quiet write (envtest runs none: no rollout, no pod); a real mutating
-webhook (the mutation is a unit case); a controller that acts on an annotation; that the four shapes are harmless
+webhook (the mutation is a unit case); a controller that acts on an annotation; that the three shapes are harmless
 for your applications ([quiet.md](quiet.md#what-quiet-mode-does-not-promise)).
 
 ## Round 1: the first run (part B) and its tests

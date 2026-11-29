@@ -16,7 +16,7 @@ defaults that ask or allow where the built-in asks or denies (impersonation and 
 name those classes), switched-off consequence rules, raised thresholds, allow rules, a missing critical-findings rule.
 While `serve` runs it reads the file every 3 seconds; a change is printed and logged, never loaded. `--policy builtin`
 always uses the built-in defaults. `--policy quiet` is the built-in defaults plus quiet mode on the contexts named
-with `--quiet-context`: four recognised kinds of change pass without a prompt there ([quiet.md](quiet.md)). A
+with `--quiet-context`: three recognised kinds of change pass without a prompt there; it refuses to start next to a policy file in `~/.config` ([quiet.md](quiet.md)). A
 commented example is [examples/belay.yaml](../examples/belay.yaml); it lets writes through on `kind-*` contexts.
 
 ## belay.yaml

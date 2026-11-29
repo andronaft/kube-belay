@@ -14,14 +14,17 @@ and `[r]` removed. Not released; `main` only.
   `-o json`, `--fail-on`. [docs/preview.md](docs/preview.md).
 - `serve --notify`: a desktop notification for every prompt (macOS `osascript`, Linux `notify-send`).
 - **Quiet mode**, `serve --policy quiet --quiet-context <context>`: on contexts named exactly (no wildcards; serve
-  refuses to start when the context, its kubeconfig cluster or its server host contains `prod`), a patch or update
-  passes without a prompt when its whole dry-run diff against the stored object is one of four changes: an annotation
-  outside service prefixes on a Deployment, StatefulSet, DaemonSet or ConfigMap; more replicas (at most ×2 and +10) on
-  a Deployment no autoscaler targets; one pinned image tag to another of the same repository; the data of a ConfigMap
-  no tool is known to read. No finding above info, nothing that could not be checked, no create, delete or subresource
-  but `/scale`, no new or growing server-side apply owner. Each is logged with its shape, counted in the serve
-  terminal, and the agent is told. On this repo's own list of 25 everyday actions: 10 prompts, 20 without it (the
-  plan's target was 8). [docs/quiet.md](docs/quiet.md).
+  refuses to start when the context, its kubeconfig cluster or its server host contains `prod`, or next to a policy
+  file in `~/.config`), a patch or update passes without a prompt when its own bytes fix what it stores (no JSON
+  patch, no strategic merge directive, an update with the resourceVersion that was dry-run) and its whole dry-run
+  diff against the stored object is one of three changes: an annotation outside service prefixes on a Deployment or
+  StatefulSet; more replicas on a Deployment no autoscaler targets (at most ×2 and +10 in all per session, not with
+  Recreate or a mounted claim); one version tag to another of the same repository on a Deployment. No finding above
+  info, nothing that could not be checked, no create, delete or subresource but `/scale`, no change to a server-side
+  apply owner, no no from the person to that object in the last hour. Each is printed on its own line with its
+  values and logged whole; the stored result is compared with the dry run afterwards. The plan's fourth shape,
+  ConfigMap data, was dropped after review round 1 (ConfigMap data is code). On this repo's own list of 25 everyday
+  actions: 16 prompts, 20 without it (the plan's target was 8). [docs/quiet.md](docs/quiet.md).
 - Ten consequence rules for writes that had "no known risk": KB122 StatefulSet scale-down (the pods that stop, the
   claims its controller deletes), KB123 image tag `latest` or none, KB124 resources removed or a memory limit lowered,
   KB125 `maxUnavailable: 100%`, KB126 a finalizer removed, KB127 a PodDisruptionBudget deleted, KB128 replicas set by
@@ -45,7 +48,8 @@ and `[r]` removed. Not released; `main` only.
 - With the new rules, some writes that had no finding now have one at high, so the Helm grant and quiet mode do not
   cover them, and a policy rule with `severityAtLeast: high` now matches them.
 - The session summary counts writes that passed quietly; the audit verdict of such a write is `"by": "quiet"` with a
-  `shape`. A HorizontalPodAutoscaler list of more than one page now counts as not read in full.
+  `shape` and its `values`; a stored result that differs from the dry run is a `quiet_mismatch` event.
+- `kube-belay agent-rules`: "your user decides which changes go through" instead of "approves every change". A HorizontalPodAutoscaler list of more than one page now counts as not read in full.
 
 ## v0.2.0 (2026-11-28)
 
