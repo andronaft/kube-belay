@@ -390,13 +390,16 @@ func TestHookMarkerSeesARun(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("KUBECONFIG", kc)
-	d := decideCmd(t, t.TempDir(), "kubectl delete ns shop")
+	// A long budget: under a loaded -race run, a short client timeout can
+	// stop the fake before it writes its marker.
+	in := `{"hook_event_name":"PreToolUse","tool_name":"Bash","cwd":"` + t.TempDir() + `","tool_input":{"command":"kubectl delete ns shop"}}`
+	d := hookDecideSafe(strings.NewReader(in), 60*time.Second)
 	if d.decision != "ask" || !d.ran || !strings.Contains(d.reason, "the command sent no write") {
 		t.Errorf("%q ran=%v %s", d.decision, d.ran, d.reason)
 	}
 	b, err := os.ReadFile(marker)
 	if err != nil || !strings.Contains(string(b), "kubectl delete ns shop --wait=false") {
-		t.Fatalf("the fake kubectl did not run with the command: %q %v", b, err)
+		t.Fatalf("the fake kubectl did not run with the command: %q %v\n%s", b, err, d.reason)
 	}
 }
 
