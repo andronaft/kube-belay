@@ -76,8 +76,10 @@ Read against [krew's developer guide](https://krew.sigs.k8s.io/docs/developer-gu
   this one is `kube-belay`.
 - **Version.** `v0.3.0`, with the `v`; a pre-release, which the caveats say.
 
-Not done: `kubectl krew` is not installed on the machine where this was written, so the manifest has not been through
-`kubectl krew install --manifest`, and krew-index's own checks have not seen it.
+Done on 30.11.2026 with krew v0.5.0: `kubectl krew install --manifest=deploy/krew/belay.yaml` on macOS arm64, then
+`kubectl belay --version` (0.3.0) and `kubectl belay doctor`; `KREW_OS=linux KREW_ARCH=amd64` installed the Linux
+amd64 binary (sha256 checked by krew) with LICENSE, NOTICE, README.md and CHANGELOG.md next to it. Submitted as
+[kubernetes-sigs/krew-index#6772](https://github.com/kubernetes-sigs/krew-index/pull/6772), waiting for review.
 
 **What the maintainer does** (plan, section 6 item 4):
 

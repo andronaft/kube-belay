@@ -84,7 +84,8 @@ not shipped (below).
   installed with `brew`). [docs/packages.md](docs/packages.md).
 - A 20-second GIF of `preview` at the top of the README, recorded on envtest by `scripts/record-preview-gif.sh`.
 - README: the rule table and "What it does not know yet" now match the rules on `main` (KB122–KB130, KB155).
-- The draft krew manifest `deploy/krew/belay.yaml` points at v0.3.0 with its sha256 sums. Still not submitted.
+- The draft krew manifest `deploy/krew/belay.yaml` points at v0.3.0 with its sha256 sums; installed with krew on macOS and submitted to krew-index
+  (kubernetes-sigs/krew-index#6772, in review).
 - [docs/sandbox.md](docs/sandbox.md): settings for Claude Code's sandbox on macOS so the agent's commands cannot read
   kubeconfigs or cloud credentials and reach the cluster only through kube-belay, with what it does not close (Linux,
   local clusters, hooks and MCP servers) and a check list. Nobody has run it yet.
