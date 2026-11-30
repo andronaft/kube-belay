@@ -10,6 +10,8 @@ installs nothing in the cluster. No model judges anything: the explanations come
 
 It is a seat belt for cooperative agents, **not a security boundary**: see [what it is not](#what-it-is-not).
 
+<p align="center"><img src="docs/img/preview.gif" alt="A terminal: kubectl get shows a deployment and a PersistentVolumeClaim in namespace shop; kube-belay preview -- kubectl delete namespace shop reports that nothing was changed, that the delete would take 10 more objects with it, KB101 critical, KB102 the volume's data is destroyed because its reclaim policy is Delete, KB104 stops 4 pods; then kubectl get ns shop shows the namespace is still Active" width="900"></p>
+
 From a real run ([docs/try.md](docs/try.md)): the agent asked to change a Service, and this is what you see:
 
 ```
@@ -76,9 +78,9 @@ impersonation are refused. Every other write is shown with what the rules below 
 
 | Group | Rules | For example |
 |---|---|---|
-| Deletes | KB101–KB109 | a namespace with its objects counted by kind; a PVC whose volume has reclaim policy Delete (the disk and its data go); pods stopped; a Service left with no pods |
-| Workloads and traffic | KB111–KB117 | a Service's selector or ports, with pods behind it before → after; replicas to 0 or down by 50 % or more; `strategy: Recreate`; a PDB that blocks drains |
-| Exposure and cluster config | KB119–KB121 | LoadBalancer, NodePort, externalIPs, Ingress, Gateway API; an HPA created or its limits lowered; `aws-auth`, `coredns` and friends in kube-system |
+| Deletes | KB101–KB109, KB127, KB155 | a namespace with its objects counted by kind; a PVC whose volume has reclaim policy Delete (the disk and its data go); pods stopped; a Service left with no pods; a PDB; a custom resource |
+| Workloads and traffic | KB111–KB117, KB122–KB125, KB128 | a Service's selector or ports, with pods behind it before → after; replicas to 0 or down by half; a StatefulSet scale-down and the claims it deletes; `:latest`; limits lowered; `maxUnavailable` that covers every replica; a scale an HPA will undo |
+| Exposure and cluster config | KB119–KB121, KB126, KB129, KB130 | LoadBalancer, NodePort, externalIPs, Ingress, Gateway API; an HPA's limits; `aws-auth`, `coredns` and friends; a finalizer removed; NetworkPolicy default-deny; the default StorageClass |
 | RBAC and pod security | KB131, KB141 | a binding to cluster-admin; a role gaining escalate, impersonate or pods/exec; privileged pods, hostPath, host namespaces |
 | Secrets | KB133, KB135 | keys named, values never shown; a write that erases a stored value |
 | The dry run itself, Helm | KB151–KB154 | refused by the API server; could not be simulated; API server warnings; a Helm release record and what it tells Helm to manage and run |
@@ -86,13 +88,10 @@ impersonation are refused. Every other write is shown with what the rules below 
 The full list with severities, and the `belay.yaml` policy that turns findings into allow, ask or deny:
 [docs/rules.md](docs/rules.md).
 
-**What it does not know yet.** A write with no matching rule shows "no known risk", and that includes every custom
-resource, deletes too: kube-belay does not know what your operators do with them. Known gaps today: `:latest` or
-untagged images, removed or lowered resource limits, `maxUnavailable: 100%`, finalizer removal (`pvc-protection` too),
-a PDB deleted or tightened, a StatefulSet scaled down by less than half, a scale that an HPA will undo, NetworkPolicy
-default-deny, a default StorageClass unset or deleted. Proven on kind: a StatefulSet scale-down with `whenScaled:
-Delete` destroys a volume under "no known risk", and a StatefulSet delete that lets a Terminating PVC (and its
-volume) go does not name it. A dry run shows what the API server would store, not what controllers do next.
+**What it does not know yet.** A write with no matching rule shows "no known risk": a change to a custom resource
+(only its delete is flagged), removed containers or ports, webhooks and admission policies, a deleted NetworkPolicy,
+node changes. A dry run shows what the API server would store, not what controllers, operators or Helm hooks do next.
+KB122–KB130 and KB155 are on `main`, not in v0.2.0.
 
 ## What it is not
 
