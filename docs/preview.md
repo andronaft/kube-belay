@@ -6,6 +6,11 @@ kube-belay preview -- kubectl apply -f deploy.yaml
 kube-belay preview -- helm upgrade web ./chart -n shop
 ```
 
+<p align="center"><img src="img/preview.gif" alt="A terminal: kube-belay preview -- kubectl delete namespace shop reports that nothing was changed, that the delete would take 10 more objects with it, KB101 critical, KB102 the volume's data is destroyed, KB104 stops 4 pods; then kubectl get ns shop shows the namespace is still Active" width="900"></p>
+
+(Recorded on a local envtest API server with `bash scripts/record-preview-gif.sh`; run it again when the report's
+wording changes.)
+
 `preview` runs the kubectl or helm command against your cluster and **changes nothing**. Reads go to the cluster. Every
 write the command sends stops at kube-belay: it is sent to the API server as a dry run (`dryRun=All`), explained by
 the same rules as in `serve` ([rules.md](rules.md)), and the command gets the dry run's answer. It needs no second

@@ -77,8 +77,10 @@ Wave 2: prompts that say something new, and one command to see what kube-belay s
 ### Wave 3: Homebrew, krew and a sandbox recipe
 
 - The release can publish a Homebrew cask to `andronaft/homebrew-tap` (`homebrew_casks` in `.goreleaser.yaml`). The
-  upload is skipped while the secret `HOMEBREW_TAP_TOKEN` is missing, so releases work as before; the tap and the
-  token do not exist yet. [docs/packages.md](docs/packages.md).
+  upload is skipped while the secret `HOMEBREW_TAP_TOKEN` is missing, so releases work as before. The tap and the
+  secret exist since 30.11.2026; no release has pushed a cask yet. [docs/packages.md](docs/packages.md).
+- A 20-second GIF of `preview` at the top of the README, recorded on envtest by `scripts/record-preview-gif.sh`.
+- README: the rule table and "What it does not know yet" now match the rules on `main` (KB122–KB130, KB155).
 - The draft krew manifest `deploy/krew/belay.yaml` points at v0.2.0 with its sha256 sums. Still not submitted.
 - [docs/sandbox.md](docs/sandbox.md): settings for Claude Code's sandbox on macOS so the agent's commands cannot read
   kubeconfigs or cloud credentials and reach the cluster only through kube-belay, with what it does not close (Linux,

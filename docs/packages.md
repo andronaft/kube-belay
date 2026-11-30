@@ -15,7 +15,8 @@ cask code: the skip is decided before the token is read, so an unset token is ne
 check` and a snapshot build were not run on the machine where this was written (goreleaser is not installed there);
 the `snapshot` job in `.github/workflows/release.yml` runs both on every pull request.
 
-**What the maintainer does, once:**
+**What the maintainer does, once** (steps 1 to 3 done on 30.11.2026: the tap exists with a README on `main`, and the
+secret is set; step 4 waits for the next tag):
 
 1. Create the public repository `andronaft/homebrew-tap` on GitHub, with a `main` branch (a README is enough). The
    name must start with `homebrew-` for `brew tap andronaft/tap` to find it.
