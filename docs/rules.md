@@ -102,7 +102,7 @@ KB105…), with which controller starts a new one. `[r]` is not offered for it. 
 PodDisruptionBudget does not allow right now is answered with a 403 naming the budget, without asking
 ([how-it-works.md](how-it-works.md#kubectl-drain)).
 
-The rules from KB122 to KB130 and KB155 are on `main` and not in v0.2.0. Where a rule needs the live cluster (the
+The rules from KB122 to KB130 and KB155 are new in v0.3.0. Where a rule needs the live cluster (the
 claims of a StatefulSet, the autoscalers, the pods a selector picks) kube-belay reads it with your credentials, reads
 only; when it cannot, a StatefulSet scale-down says that data loss is not ruled out (KB102), and the others say less,
 never "no risk" for data.

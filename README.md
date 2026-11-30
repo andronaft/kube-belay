@@ -34,7 +34,7 @@ PATCH  service/web in shop
 **The release binary** (macOS and Linux, amd64 and arm64; no Homebrew tap or krew plugin [yet](docs/packages.md)):
 
 ```bash
-V=0.2.0; A=kube-belay_${V}_darwin_arm64.tar.gz     # or linux, amd64
+V=0.3.0; A=kube-belay_${V}_darwin_arm64.tar.gz     # or linux, amd64
 curl -LO https://github.com/andronaft/kube-belay/releases/download/v$V/$A
 curl -LO https://github.com/andronaft/kube-belay/releases/download/v$V/checksums.txt
 shasum -a 256 --ignore-missing -c checksums.txt     # Linux: sha256sum --ignore-missing -c checksums.txt
@@ -55,8 +55,7 @@ make try     # starts a local API server with a demo namespace, runs serve here,
 The second terminal plays the agent. `make try` is a demo cluster that anything on this machine can read and write:
 never put real data in it. Details: [docs/getting-started.md](docs/getting-started.md).
 
-**One command on your own cluster, nothing changed** (on `main`, not in v0.2.0 yet): `kube-belay preview -- kubectl
-delete namespace shop` shows what the command would do, helm too ([docs/preview.md](docs/preview.md)).
+**One command on your own cluster, nothing changed:** `kube-belay preview -- kubectl delete namespace shop` shows what the command would do, helm too ([docs/preview.md](docs/preview.md)).
 
 **With an agent on your own cluster:**
 
@@ -91,7 +90,6 @@ The full list with severities, and the `belay.yaml` policy that turns findings i
 **What it does not know yet.** A write with no matching rule shows "no known risk": a change to a custom resource
 (only its delete is flagged), removed containers or ports, webhooks and admission policies, a deleted NetworkPolicy,
 node changes. A dry run shows what the API server would store, not what controllers, operators or Helm hooks do next.
-KB122–KB130 and KB155 are on `main`, not in v0.2.0.
 
 ## What it is not
 
@@ -133,7 +131,7 @@ KB122–KB130 and KB155 are on `main`, not in v0.2.0.
 
 ## Status and trust
 
-- **v0.2.0 is a pre-release**, for macOS and Linux. What is proven and how: [docs/tested.md](docs/tested.md).
+- **v0.3.0 is a pre-release**, for macOS and Linux. What is proven and how: [docs/tested.md](docs/tested.md).
 - **Tested** against a real kube-apiserver with the real kubectl (envtest), `kubectl drain` with a blocking PDB
   included, and on kind in CI with a real kubelet and controllers: a GC cascade matched the listed blast radius,
   Service traffic stopped as said, an HPA clamp, an exec-credential plugin (simulated, mechanically), token Secrets,
@@ -142,7 +140,7 @@ KB122–KB130 and KB155 are on `main`, not in v0.2.0.
   the real-agent runs used one model; Helm hooks; Windows. More: [docs/status.md](docs/status.md).
 - **Releases:** from v0.2.0 on they are built in GitHub Actions: `checksums.txt` is signed (cosign, keyless), each
   archive has build provenance and an SBOM, and a rebuild from the tag gives the same binaries. How to check a
-  download: [docs/verify.md](docs/verify.md) or `make verify-release TAG=v0.2.0`. v0.1.0 was built on the author's
+  download: [docs/verify.md](docs/verify.md) or `make verify-release TAG=v0.3.0`. v0.1.0 was built on the author's
   machine and is not signed.
 
 ## Related
