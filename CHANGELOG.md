@@ -1,8 +1,10 @@
 # Changelog
 
-## Unreleased
+## v0.3.0 (2026-11-30)
 
-Wave 2: prompts that say something new, and one command to see what kube-belay says. Not released; `main` only.
+Wave 2: prompts that say something new, ten more rules, and one command (`preview`) to see what kube-belay says.
+Wave 3: `preview` made stricter, Homebrew cask, a sandbox recipe. Quiet mode and a Claude Code hook were tried and are
+not shipped (below).
 
 ### New
 

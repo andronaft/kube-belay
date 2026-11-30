@@ -211,7 +211,7 @@ previous record. Wave 2 did it ([below](#wave-2)). A status-only rewrite of the 
 
 ## Wave 2
 
-On `main` after v0.2.0, not released. Tests: unit (`internal/…`), envtest (a real kube-apiserver v1.34.1, the real
+Released in v0.3.0. Tests: unit (`internal/…`), envtest (a real kube-apiserver v1.34.1, the real
 kubectl v1.34.1, Helm 4.3.1 on this machine; envtest runs no controllers), and the kind scenarios.
 
 **Run on kind in CI** (29.11.2026, [run 46264721440](https://github.com/andronaft/kube-belay/actions/runs/46264721440),
@@ -266,7 +266,7 @@ Not proven in wave 2: `preview` on kind or a cloud cluster; `preview` with Helm 
 
 ### `preview` hardening, and the hook that was not shipped (29.11.2026)
 
-On a branch after wave 2, not released. Tests: unit (`internal/…`) and envtest (a real kube-apiserver v1.34.1, the
+Released in v0.3.0. Tests: unit (`internal/…`) and envtest (a real kube-apiserver v1.34.1, the
 real kubectl v1.34.1, Helm 4.3.1 on this machine; Helm is compared with the flag table only when it is 4.3). What
 ships is the hardening of `kube-belay preview`. It came out of seven review rounds of a Claude Code hook over
 preview, which is not shipped ([design.md](design.md#tried-not-shipped-a-claude-code-hook-over-preview)); the
