@@ -16,14 +16,18 @@ check` and a snapshot build were not run on the machine where this was written (
 the `snapshot` job in `.github/workflows/release.yml` runs both on every pull request.
 
 **What the maintainer does, once** (steps 1 to 3 done on 30.11.2026: the tap exists with a README on `main`, and the
-secret is set; step 4 waits for the next tag):
+secret is set. v0.3.0 pushed the cask, and its four sha256 lines equal those of the release's `checksums.txt`; the
+`brew install` half of step 4 is not done yet):
 
 1. Create the public repository `andronaft/homebrew-tap` on GitHub, with a `main` branch (a README is enough). The
    name must start with `homebrew-` for `brew tap andronaft/tap` to find it.
 2. Create a fine-grained personal access token: GitHub → Settings → Developer settings → Fine-grained tokens →
    Generate new token. Resource owner `andronaft`; Repository access "Only select repositories" →
    `andronaft/homebrew-tap` only; Repository permissions → Contents: **Read and write** (Metadata: read-only is added
-   by GitHub and cannot be removed); nothing else. Expiry: the shortest you are willing to renew (90 days, say).
+   by GitHub and cannot be removed); nothing else. A token with Metadata alone makes the release fail with "403
+   Resource not accessible by personal access token" while pushing the cask; the release then stays a draft. Fix the
+   token's permissions (its value does not change) and re-run the failed job: `replace_existing_draft` replaces the
+   draft. Expiry: the shortest you are willing to renew (90 days, say).
 3. In `andronaft/kube-belay` → Settings → Secrets and variables → Actions, add a repository secret named
    `HOMEBREW_TAP_TOKEN` with that token. Nothing else needs it.
 4. The next tag pushes the cask. Then, on a Mac that never had kube-belay: `brew install --cask
@@ -54,7 +58,7 @@ cask is reverted.
 
 ## krew
 
-**Ready in the repository.** [deploy/krew/belay.yaml](../deploy/krew/belay.yaml) is a draft manifest for v0.2.0: four
+**Ready in the repository.** [deploy/krew/belay.yaml](../deploy/krew/belay.yaml) is a draft manifest for v0.3.0: four
 platforms (darwin and linux, amd64 and arm64), each with the archive URL and the sha256 from the release's
 `checksums.txt` (they also match the digests GitHub shows for the assets). The plugin is `kubectl belay`.
 
@@ -70,7 +74,7 @@ Read against [krew's developer guide](https://krew.sigs.k8s.io/docs/developer-gu
 - **The name.** `belay` is lowercase, one word, does not repeat "kube", and is not in krew-index today
   (`plugins/belay.yaml` does not exist there). The guide recommends that the repository name starts with `kubectl-`;
   this one is `kube-belay`.
-- **Version.** `v0.2.0`, with the `v`; a pre-release, which the caveats say.
+- **Version.** `v0.3.0`, with the `v`; a pre-release, which the caveats say.
 
 Not done: `kubectl krew` is not installed on the machine where this was written, so the manifest has not been through
 `kubectl krew install --manifest`, and krew-index's own checks have not seen it.
