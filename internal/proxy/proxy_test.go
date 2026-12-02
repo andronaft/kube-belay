@@ -976,11 +976,38 @@ func TestObserveMode(t *testing.T) {
 	if !strings.Contains(sum, "writes: 2; would have asked you: 1; would have denied: 1") {
 		t.Fatal(sum)
 	}
+	// The writes that carried a high or critical finding are named, with
+	// their findings; the plain patch is not.
+	if !strings.Contains(sum, "writes with a high or critical finding, which went through because nothing was held: 1\n    #2 delete configmap/cm in default\n        KB109 critical ") ||
+		strings.Contains(sum, "patch configmap") {
+		t.Fatal(sum)
+	}
 	p, err := policy.Parse([]byte(suggested), "suggested")
 	if err != nil {
 		t.Fatalf("suggested policy does not load: %v\n%s", err, suggested)
 	}
 	if !strings.Contains(suggested, `resources: ["configmaps"], verbs: [patch]`) || len(p.Rules) != 4 {
 		t.Fatalf("suggested:\n%s", suggested)
+	}
+}
+
+// The observe summary lists at most maxHurt writes with a high or critical
+// finding and counts the rest.
+func TestObserveSummaryCapsHurtWrites(t *testing.T) {
+	h := newHarness(t, "", 5*time.Second)
+	h.srv.SetObserve(true)
+	for i := 0; i < maxHurt+2; i++ {
+		h.fake.mu.Lock()
+		h.fake.put(cmPath, map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "cm", "namespace": "default"}, "data": map[string]any{"k": "old"}})
+		h.fake.mu.Unlock()
+		if r := h.do("DELETE", cmPath, "", nil); r.code != 200 {
+			t.Fatalf("delete %d: %d", i, r.code)
+		}
+	}
+	sum, _ := h.srv.ObserveSummary("kind-test")
+	if !strings.Contains(sum, fmt.Sprintf("nothing was held: %d\n", maxHurt+2)) ||
+		strings.Count(sum, " delete configmap/cm in default\n") != maxHurt ||
+		!strings.Contains(sum, "    and 2 more; every one is in the log (kube-belay log)\n") {
+		t.Fatal(sum)
 	}
 }

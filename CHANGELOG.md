@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### New
+
+- The observe-mode summary at exit, and `log --summary` for any session, list the first ten writes with a high or
+  critical finding: request number, action, object, its two most severe findings and (in `log --summary`) what became
+  of it. A day of `serve --observe` now ends with the writes that would have hurt, not only counts.
+
 ## v0.3.0 (2026-11-30)
 
 Wave 2: prompts that say something new, ten more rules, and one command (`preview`) to see what kube-belay says.

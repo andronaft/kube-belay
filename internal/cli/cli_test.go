@@ -268,7 +268,8 @@ func TestR2LogSummary(t *testing.T) {
 	w.Log(audit.Event{Event: "request", Req: "#2", Class: "read", Verdict: &audit.Verdict{Action: "allow", By: "policy"}})
 	w.Log(audit.Event{Event: "request", Req: "#3", Class: "write", Verdict: held})
 	w.Log(audit.Event{Event: "request", Req: "#3", Class: "write", Verdict: &audit.Verdict{Action: "allow", By: "person"}})
-	w.Log(audit.Event{Event: "request", Req: "#4", Class: "write", Verdict: held})
+	w.Log(audit.Event{Event: "request", Req: "#4", Class: "write", Verb: "delete", Target: "namespace/demo", Verdict: held,
+		Findings: []consequence.Finding{{ID: "KB104", Severity: consequence.High, Message: "stops 4 pods"}, {ID: "KB101", Severity: consequence.Critical, Message: "deletes 10 objects"}, {ID: "KB153", Severity: consequence.Info, Message: "a warning"}}})
 	w.Log(audit.Event{Event: "request", Req: "#4", Class: "write", Verdict: &audit.Verdict{Action: "deny", By: "person"}})
 	w.Log(audit.Event{Event: "request", Req: "#5", Class: "write", Verdict: held})
 	w.Log(audit.Event{Event: "request", Req: "#5", Class: "write", Verdict: &audit.Verdict{Action: "held", By: "kube-belay", Reason: "hold time ran out"}})
@@ -282,7 +283,8 @@ func TestR2LogSummary(t *testing.T) {
 			t.Fatalf("%s: %d %s", flag, code, errs)
 		}
 		for _, want := range []string{"Session s1: 6 request(s)", "passed without asking you: 1", "asked you: 3 (approved 1, rejected 1, unanswered when the agent was told to wait 1",
-			"earlier yes of yours ([r], a Helm release, a late yes): 1", "denied by a rule, nobody asked: 1", "changes NOT through kube-belay seen: 1", "namespace demo was deleted NOT through kube-belay"} {
+			"earlier yes of yours ([r], a Helm release, a late yes): 1", "denied by a rule, nobody asked: 1", "changes NOT through kube-belay seen: 1", "namespace demo was deleted NOT through kube-belay",
+			"writes with a high or critical finding: 1\n    #4 delete namespace/demo: you rejected it\n        KB101 critical deletes 10 objects\n        KB104 high stops 4 pods\n"} {
 			if !strings.Contains(out, want) {
 				t.Errorf("%s: summary misses %q:\n%s", flag, want, out)
 			}

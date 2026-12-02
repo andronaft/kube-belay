@@ -9,7 +9,8 @@ texts).
 ```bash
 kube-belay log --since 1h          # discovery requests hidden; --all shows them
 kube-belay log --writes --json
-kube-belay log --summary           # per session: passed, asked, approved, rejected, timed out, changes not through kube-belay
+kube-belay log --summary           # per session: passed, asked, approved, rejected, timed out, changes not through
+                                   # kube-belay, and the writes with a high or critical finding and what became of each
 kube-belay log verify
 ```
 

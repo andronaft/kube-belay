@@ -167,6 +167,18 @@ type Stats struct {
 	Other    map[string]int // non-write requests that would be asked or denied, by class and action
 	Findings map[string]int
 	asked    map[string]*observed
+	// hurt holds the first writes that carried a high or critical finding,
+	// in the order they came, for the summary; hurtN counts all of them.
+	hurt  []hurtWrite
+	hurtN int
+}
+
+// maxHurt is how many writes with high or critical findings the summary lists.
+const maxHurt = 10
+
+type hurtWrite struct {
+	id, action, target string
+	findings           []consequence.Finding // high and critical only
 }
 
 type observed struct {
@@ -210,6 +222,19 @@ func (s *Server) observed(w http.ResponseWriter, p *request) {
 		}
 		for _, f := range p.findings {
 			st.Findings[f.ID]++
+		}
+		if consequence.MaxSeverity(p.findings).Rank() >= consequence.High.Rank() {
+			st.hurtN++
+			if len(st.hurt) < maxHurt {
+				hw := hurtWrite{id: p.id, action: req.Action(), target: req.Target()}
+				for _, f := range p.findings {
+					if f.Severity.Rank() >= consequence.High.Rank() {
+						hw.findings = append(hw.findings, f)
+					}
+				}
+				sort.SliceStable(hw.findings, func(i, j int) bool { return hw.findings[i].Severity.Rank() > hw.findings[j].Severity.Rank() })
+				st.hurt = append(st.hurt, hw)
+			}
 		}
 	} else if act != policy.Allow {
 		st.Other[string(req.Class)+" "+string(act)]++
@@ -272,6 +297,22 @@ func (s *Server) ObserveSummary(context string) (summary, suggested string) {
 			top = append(top, fmt.Sprintf("%s ×%d", name, f.n))
 		}
 		fmt.Fprintf(&b, "  top findings: %s\n", strings.Join(top, ", "))
+	}
+	if st.hurtN > 0 {
+		fmt.Fprintf(&b, "  writes with a high or critical finding, which went through because nothing was held: %d\n", st.hurtN)
+		for _, h := range st.hurt {
+			fmt.Fprintf(&b, "    %s %s %s\n", h.id, h.action, consequence.SafeText(h.target, 100))
+			for i, f := range h.findings {
+				if i == 2 {
+					fmt.Fprintf(&b, "        and %d more\n", len(h.findings)-2)
+					break
+				}
+				fmt.Fprintf(&b, "        %s %s %s\n", f.ID, f.Severity, consequence.SafeText(f.Message, 160))
+			}
+		}
+		if st.hurtN > len(st.hurt) {
+			fmt.Fprintf(&b, "    and %d more; every one is in the log (kube-belay log)\n", st.hurtN-len(st.hurt))
+		}
 	}
 	var sb strings.Builder
 	sb.WriteString("# A starting belay.yaml, suggested by `kube-belay serve --observe` from what it saw.\n")
