@@ -55,8 +55,8 @@ kube-belay preview -- kubectl delete namespace shop     # what goes with it: pod
 kube-belay preview -- helm upgrade web ./chart -n shop  # every write Helm would send, each dry-run and explained
 ```
 
-Use it before a command you are not sure of, or in a deploy pipeline with `--fail-on high`
-([docs/preview.md](docs/preview.md)).
+Use it before a command you are not sure of, or as a check in a deploy pipeline with `--fail-on high` (a check, not a
+gate: [docs/preview.md](docs/preview.md#before-a-deploy-in-a-pipeline)).
 
 **With an agent on your own cluster:**
 

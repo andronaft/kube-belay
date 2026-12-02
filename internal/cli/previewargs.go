@@ -282,7 +282,7 @@ func parseClientCommand(argv []string) (*clientCommand, error) {
 				return nil, fmt.Errorf("%s --%s is not allowed in a preview: %s", client, name, why)
 			}
 			if !known {
-				return nil, fmt.Errorf("%s %s: %s is not a flag kube-belay knows for this command (it knows those of kubectl 1.34 and Helm 4.3); a flag it does not know could change what runs, so it is refused", client, path, quoted("--"+name, 60))
+				return nil, fmt.Errorf("%s %s: %s is not a flag kube-belay knows for this command (it knows those of kubectl 1.34, which kubectl 1.37 reads the same way, and Helm 4.3); a flag it does not know could change what runs, so it is refused", client, path, quoted("--"+name, 60))
 			}
 			at, n := base+j, 1
 			if takes && !hasValue {
@@ -598,17 +598,19 @@ func clientVersion(client, bin, dir string) (string, error) {
 }
 
 // sameFlagVersions are client versions other than the table's whose flags
-// were measured with scripts/gen_preview_flags.py and compared with the
-// table: no flag both have takes its value differently, and no command path
-// was added or removed. A flag only that version has is not in the table and
-// is refused; a table flag that version dropped is refused by the client
-// itself before it sends anything. So preview reads its commands the same
-// way and does not warn.
+// were measured and compared with the table: the help output of
+// scripts/gen_preview_flags.py (no command path added or removed, no flag
+// both list takes its value differently) and envtest
+// TestW3PreviewFlagTableMatchesClients and TestW3PathAgreementFuzz run with
+// that client (hidden flags included). A flag only that version has is not
+// in the table and is refused. So preview reads its commands the same way
+// and does not warn.
 // kubectl 1.37 (measured on v1.37.3, 2.12.2026) adds --proxy-url and
 // --as-user-extra everywhere (both on the forbidden list already),
 // --detach-keys to run and --show-secrets to diff (not in the table); all
-// four stay refused. It dropped run --filename, which kubectl 1.37 then
-// refuses itself.
+// four stay refused. Its help no longer lists run --filename: the flag is
+// hidden and deprecated ("-f ... is ignored"), still accepted with a value,
+// which TestW3PreviewFlagTableMatchesClients confirmed.
 var sameFlagVersions = map[string]map[string]bool{"kubectl": {"1.37": true}}
 
 // versionWarning is the WARNING preview prints when the client's flags may

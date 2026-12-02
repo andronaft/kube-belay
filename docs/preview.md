@@ -30,7 +30,7 @@ terminal, no agent and no setup: your kubeconfig, one command.
 
 Flags: `--kubeconfig`, `--context` (which cluster, as for `serve`); `-o json` (the same report for scripts);
 `--fail-on high` (exit status 3 when a finding is at least that severe, or a write was not judged: it could not be
-dry-run, or the dry run refused it); `--full`
+dry-run, or the dry run refused it; or the client failed before any write or was stopped); `--full`
 (every changed field and each request body); `--timeout` (60 s) and `--settle` (5 s), see below.
 
 ## Why the command is answered, not refused
@@ -96,7 +96,8 @@ is not shipped, showed each of these going wrong; see [design.md](design.md#trie
   and prints a WARNING line (`versionWarning` in `-o json`) when its major.minor is not the table's; regenerate the
   table for it (the script stops with an error on a help format it cannot read, such as kubectl 1.21's).
   kubectl 1.37 gets no warning: its table, measured on v1.37.3, has the same command paths, no shared flag with
-  another arity, drops only `run --filename` (kubectl then refuses it itself), and adds `--proxy-url`, `--as-user-extra` (both refused as pointing past kube-belay or impersonating),
+  another arity (envtest `TestW3PreviewFlagTableMatchesClients`, hidden flags included, and the path agreement fuzz
+  passed with it), hides `run --filename` (deprecated and ignored, still takes a value), and adds `--proxy-url`, `--as-user-extra` (both refused as pointing past kube-belay or impersonating),
   `run --detach-keys` and `diff --show-secrets` (not in the table, so refused) (`sameFlagVersions` in
   `internal/cli/previewargs.go`). kubectl 1.35 and 1.36 and Helm 3 have not been measured and get the warning.
 
@@ -144,9 +145,17 @@ the live cluster, so it says what this upgrade does to what is running now, whic
 ```
 
 `--fail-on high` exits with status 3, which fails the step, when a write has a high or critical finding or could not be
-judged; `--fail-on critical` is the softer start. The credentials need `get`, `list` and the dry-run writes the command
-sends; nothing is changed. Read the next section first: a chart with pre-install or pre-upgrade hooks stops at the
-hook, and writes that depend on an earlier write are counted as not judged, so such a chart fails the step every time.
+judged, when the client failed before any write, or when it was stopped (writes after that are not shown); `--fail-on
+critical` is the softer start. It is a check before the step, not a gate: the next step runs whatever the file says.
+
+- The credentials need the same RBAC verbs as the real command: a dry-run write is authorized as a write. A read-only
+  account is refused in the dry run and fails the step.
+- A release's first install (`helm upgrade --install` of a new release) always has KB154 (high) on Helm's release
+  record, so `--fail-on high` fails it; an upgrade of an existing release does not.
+- Leave `--wait` (and Helm flags that imply it) out of the previewed command: `preview` stops a client that waits, and a stopped
+  preview fails the step. A chart with pre-install or pre-upgrade hooks stops at the hook in the same way, and writes
+  that depend on an earlier write are counted as not judged (next section).
+
 Not run in a real pipeline yet: the exit status and the JSON were checked on a local API server
 ([tested.md](tested.md)).
 

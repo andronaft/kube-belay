@@ -295,6 +295,50 @@ func TestR2LogSummary(t *testing.T) {
 	}
 }
 
+// log --summary lists the writes with a high or critical finding: at most
+// maxSerious, the rest counted; at most three findings each, or two and a
+// count; observe mode's pass and a missing verdict said in words; findings
+// of a request that is not a write are not listed.
+func TestLogSummarySeriousWrites(t *testing.T) {
+	fs := func(n int) []consequence.Finding {
+		var out []consequence.Finding
+		for i := 0; i < n; i++ {
+			out = append(out, consequence.Finding{ID: fmt.Sprintf("KB10%d", i), Severity: consequence.High, Message: fmt.Sprintf("finding %d", i)})
+		}
+		return out
+	}
+	var evs []audit.Event
+	evs = append(evs, audit.Event{Session: "s", Event: "request", Req: "#1", Class: "write", Verb: "delete", Target: "a", Findings: fs(3),
+		Verdict: &audit.Verdict{Action: "allow", By: "observe"}})
+	evs = append(evs, audit.Event{Session: "s", Event: "request", Req: "#2", Class: "write", Verb: "delete", Target: "b", Findings: fs(4)})
+	evs = append(evs, audit.Event{Session: "s", Event: "request", Req: "#3", Class: "credential", Verb: "create", Target: "c", Findings: fs(1),
+		Verdict: &audit.Verdict{Action: "deny", By: "policy"}})
+	for i := 4; i < 4+maxSerious; i++ {
+		evs = append(evs, audit.Event{Session: "s", Event: "request", Req: fmt.Sprintf("#%d", i), Class: "write", Verb: "patch", Target: "d", Findings: fs(1),
+			Verdict: &audit.Verdict{Action: "allow", By: "policy"}})
+	}
+	sums := Summarize(evs)
+	if len(sums) != 1 {
+		t.Fatal(len(sums))
+	}
+	var b strings.Builder
+	sums[0].Print(&b)
+	out := b.String()
+	for _, want := range []string{
+		"writes with a high or critical finding: 12\n",
+		"    #1 delete a: passed: observe mode holds nothing\n        KB100 high finding 0\n        KB101 high finding 1\n        KB102 high finding 2\n",
+		"    #2 delete b: no decision in the log\n        KB100 high finding 0\n        KB101 high finding 1\n        and 2 more\n",
+		"    and 2 more (kube-belay log shows each)\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("summary misses %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, " create c") {
+		t.Errorf("a credential request is listed:\n%s", out)
+	}
+}
+
 // Wave 1: the observe-mode banner said "nothing that changes the cluster
 // passes without you" and "a held request waits 1m40s" under "OBSERVE
 // MODE: NOTHING IS PROTECTED". Neither is true there.

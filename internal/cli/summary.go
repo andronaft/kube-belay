@@ -115,7 +115,7 @@ func Summarize(events []audit.Event) []*Summary {
 			s.Asked++
 		}
 		v := r.last.Verdict
-		if consequence.MaxSeverity(r.findings).Rank() >= consequence.High.Rank() {
+		if r.class == "write" && consequence.MaxSeverity(r.findings).Rank() >= consequence.High.Rank() {
 			s.SeriousN++
 			if len(s.Serious) < maxSerious {
 				sw := SeriousWrite{Req: r.last.Req, Verb: r.verb, Target: r.target, Outcome: outcome(v)}
@@ -199,7 +199,7 @@ func (s *Summary) Print(w io.Writer) {
 		for _, sw := range s.Serious {
 			fmt.Fprintf(w, "    %s %s %s: %s\n", textsafe.Cut(sw.Req, 20), textsafe.Cut(sw.Verb, 30), textsafe.Cut(sw.Target, 100), sw.Outcome)
 			for i, f := range sw.Findings {
-				if i == 2 {
+				if i == 2 && len(sw.Findings) > 3 {
 					fmt.Fprintf(w, "        and %d more\n", len(sw.Findings)-2)
 					break
 				}

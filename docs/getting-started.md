@@ -109,9 +109,8 @@ kube-belay serve --context <your context> --observe
 **Observe mode protects nothing.** Every request goes through to the cluster. Every write is still dry-run, explained
 on the serve screen as `OBSERVE would ASK …` or `would DENY …` with its findings, and logged, and the agent gets a
 warning on each write (`kube-belay (observe mode, nothing is protected): this would ask …`). When you stop it, `serve`
-prints how many writes there were, how many would have asked you or been denied, the top findings, the first ten
-writes with a high or critical finding (each by request number, with its findings: these went through, so check
-them), and a suggested
+prints how many writes there were, how many would have asked you or been denied, the top findings and a suggested
 starting `belay.yaml`, also written to `~/.local/state/kube-belay/<context>/suggested-belay.yaml` for you to read
-before you use it. The banner does not say that writes wait for you and gives no hold time in observe mode: one line
+before you use it, then the session summary, whose list of writes with a high or critical finding shows what
+went through that would have asked you about something serious. The banner does not say that writes wait for you and gives no hold time in observe mode: one line
 says the rules only decide what the summary counts as "would have asked you".
