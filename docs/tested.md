@@ -287,13 +287,13 @@ round that found each thing is named.
 | W3-P11 | KB151 quotes the API server's words, defused (an agent-written name that spoke as kube-belay); words of the command in refusals quoted and defused, look-alike characters escaped | rounds 1 (F6), 4 (N8), 5 (R5-5) | envtest `TestW3PreviewWritesAndServerWords`; `cli` `TestQuotedLookAlikes` | envtest, unit |
 | W3-P12 | a file named `-h` is a file (`kubectl delete -f -h` previews the delete, KB101; the namespace stays) | round 1 (F2) | envtest `TestW3PreviewWritesAndServerWords` | envtest |
 | W3-P13 | `--user` is the subject on `create rolebinding`, `create clusterrolebinding`, `set subject` | round 7 (B1) | `cli` `TestPreviewCommandAllowed` | unit |
-| W3-H | a Claude Code hook over preview (`kube-belay hook claude-code`) was built and attacked in seven review rounds; each proved a hole; it is not shipped (code and tests on the branch `feat/w3-hook`; [design.md](design.md#tried-not-shipped-a-claude-code-hook-over-preview)) | rounds 1-7 | (on `feat/w3-hook`) | not shipped |
+| W3-H | a Claude Code hook over preview (`kube-belay hook claude-code`) was built and attacked in seven review rounds; each proved a hole; it is not shipped (code and tests at the tag `archive/w3-hook`; [design.md](design.md#tried-not-shipped-a-claude-code-hook-over-preview)) | rounds 1-7 | (on `feat/w3-hook`) | not shipped |
 
 ### Rule fixes, and quiet mode that was not shipped (29.11.2026)
 
 | # | What | Test(s) | Proven on |
 |---|---|---|---|
-| W3-Q1 | quiet mode was built, attacked in seven review rounds, and not shipped ([design.md](design.md#tried-not-shipped-quiet-mode)); its code and tests are on branch `feat/w3-quiet` | there | |
+| W3-Q1 | quiet mode was built, attacked in seven review rounds, and not shipped ([design.md](design.md#tried-not-shipped-quiet-mode)); its code and tests are at tag `archive/w3-quiet` | there | |
 | W3-Q2 | KB125 resolves a Deployment's `maxSurge` and `maxUnavailable` as the controller does (surge rounds up, unavailable down, both default 25%, both 0 makes unavailable 1) and fires when the resolved unavailable count is at least the replicas: replicas 1, `maxSurge: 0`, `maxUnavailable: 25%` fires; the default strategy with one replica does not | `consequence` `TestFenceposts` | unit |
 | W3-Q3 | a write that unpauses a Deployment says, at info (KB116), that it rolls out whatever was changed while it was paused | `consequence` `TestResumeSaysWhatItReleases` | unit |
 | W3-Q4 | the HorizontalPodAutoscaler list is "not read in full" when it has more than one page, and KB128 then says at info that it could not check | `blast` `TestAutoscalersMoreThanOnePage`; `consequence` `TestAutoscalersUnknown` | unit |
