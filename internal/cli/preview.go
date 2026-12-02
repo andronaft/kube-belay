@@ -141,13 +141,7 @@ func preview(parent context.Context, args []string, opts previewOpts, stdout, st
 		}
 	}
 	cver, verr := clientVersion(client, bin, "")
-	vwarn := ""
-	switch {
-	case verr != nil:
-		vwarn = fmt.Sprintf("kube-belay could not read the version of %s (%v): it knows the flags of %s %s only, and a flag of another version may be read wrong", bin, verr, client, generatedVersions[client])
-	case majorMinor(cver) != generatedVersions[client]:
-		vwarn = fmt.Sprintf("this %s is %s; kube-belay knows the flags of %s %s only, and a flag of another version may be read wrong: check the command yourself", client, cver, client, generatedVersions[client])
-	}
+	vwarn := versionWarning(client, bin, cver, verr)
 
 	// Every transport to the API server carries reads and dry runs only.
 	up, err := upstream.LoadWrapped(*kubeconfig, *kctx, PreviewWrap, proxy.DryRunOnly)

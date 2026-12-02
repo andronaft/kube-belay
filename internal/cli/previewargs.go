@@ -597,6 +597,42 @@ func clientVersion(client, bin, dir string) (string, error) {
 	return v, nil
 }
 
+// sameFlagVersions are client versions other than the table's whose flags
+// were measured with scripts/gen_preview_flags.py and compared with the
+// table: no flag both have takes its value differently, and no command path
+// was added or removed. A flag only that version has is not in the table and
+// is refused; a table flag that version dropped is refused by the client
+// itself before it sends anything. So preview reads its commands the same
+// way and does not warn.
+// kubectl 1.37 (measured on v1.37.3, 2.12.2026) adds --proxy-url and
+// --as-user-extra everywhere (both on the forbidden list already),
+// --detach-keys to run and --show-secrets to diff (not in the table); all
+// four stay refused. It dropped run --filename, which kubectl 1.37 then
+// refuses itself.
+var sameFlagVersions = map[string]map[string]bool{"kubectl": {"1.37": true}}
+
+// versionWarning is the WARNING preview prints when the client's flags may
+// not be the table's, or "".
+func versionWarning(client, bin, cver string, verr error) string {
+	known := generatedVersions[client]
+	if sameFlagVersions[client] != nil {
+		var also []string
+		for v := range sameFlagVersions[client] {
+			also = append(also, v)
+		}
+		sort.Strings(also)
+		known += " and " + strings.Join(also, ", ")
+	}
+	switch mm := majorMinor(cver); {
+	case verr != nil:
+		return fmt.Sprintf("kube-belay could not read the version of %s (%v): it knows the flags of %s %s only, and a flag of another version may be read wrong", bin, verr, client, known)
+	case mm == generatedVersions[client] || sameFlagVersions[client][mm]:
+		return ""
+	default:
+		return fmt.Sprintf("this %s is %s; kube-belay knows the flags of %s %s only, and a flag of another version may be read wrong: check the command yourself", client, cver, client, known)
+	}
+}
+
 var versionRE = regexp.MustCompile(`^v?(\d+)\.(\d+)\.`)
 
 // majorMinor is "1.34" for "v1.34.1", "" when it is not a version.
