@@ -93,9 +93,9 @@ not shipped (below).
 ### Not shipped
 
 - Not shipped: quiet mode (`--policy quiet`), see [docs/design.md](docs/design.md#tried-not-shipped-quiet-mode).
-  Seven review rounds; six proved a silent pass. `[r]` stays. The code is on branch `feat/w3-quiet`.
+  Seven review rounds; six proved a silent pass. `[r]` stays. The code is at tag `archive/w3-quiet`.
 - The Claude Code hook over `preview` (`kube-belay hook claude-code`): seven review rounds each proved a hole, the
-  last one after the fixes held everywhere else; it stays on the branch `feat/w3-hook`. What it was, what each round
+  last one after the fixes held everywhere else; it stays at the tag `archive/w3-hook`. What it was, what each round
   found and what would have to be true to ship it: [docs/design.md](docs/design.md#tried-not-shipped-a-claude-code-hook-over-preview).
 
 ## v0.2.0 (2026-11-28)

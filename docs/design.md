@@ -551,7 +551,7 @@ watch per object, or the audit log of the API server, would see more and is for 
 
 Wave 3 built a quiet mode (`serve --policy quiet`) that let a closed list of ordinary changes through without a
 prompt, and seven independent review rounds attacked it. It is not in this release. The code, its tests and its own
-documentation are on branch `feat/w3-quiet`.
+documentation are at tag `archive/w3-quiet`.
 
 **What it was, at the end.** Off unless the person named a kubeconfig context and the namespaces exactly (no
 wildcards; `prod` in any name, or a `prod` context pointing at the same server, refused at start; never next to a
@@ -680,7 +680,7 @@ kube-belay), and the hook can learn that from Claude Code itself instead of re-r
 on (without it any approved Bash command can write `~/.kube`); and the previewed run and the real run share every
 input or the hook refuses. Until then, `preview` is for a person at a terminal and `serve` is the gate.
 
-The code and its tests, with round 7's fix, are on the branch `feat/w3-hook`. What shipped from the work is the
+The code and its tests, with round 7's fix, are at the tag `archive/w3-hook`. What shipped from the work is the
 hardening of `preview` itself ([preview.md](preview.md#what-the-command-may-be), [tested.md](tested.md#wave-3)).
 
 ### Out of scope

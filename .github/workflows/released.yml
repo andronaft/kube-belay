@@ -1,0 +1,151 @@
+name: released
+
+# What a person downloads, run as they would run it: the newest published
+# release's archive on kind, and the Homebrew cask on a macOS runner. ci.yml
+# builds from source; nothing else runs the released files.
+#
+# Runs after a release is published (the "release" workflow finished on a
+# tag), every Monday, by hand, and on a pull request that changes this file.
+on:
+  workflow_run:
+    workflows: [release]
+    types: [completed]
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/released.yml
+
+permissions:
+  contents: read
+
+# Actions are pinned by commit (the tag in the comment); kubectl by checksum.
+
+jobs:
+  linux-kind:
+    name: released linux binary on kind (version, doctor, preview)
+    # after "release": only when it ran for a pushed tag and succeeded
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+      - name: install kind and kubectl
+        run: |
+          go install sigs.k8s.io/kind@v0.30.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          curl -fsSLo kubectl "https://dl.k8s.io/release/v1.34.1/bin/linux/amd64/kubectl"
+          # sha256 of kubectl v1.34.1 linux/amd64, from dl.k8s.io on 28.11.2026
+          echo "7721f265e18709862655affba5343e85e1980639395d5754473dafaadcaa69e3  kubectl" | sha256sum --check
+          chmod +x kubectl && sudo mv kubectl /usr/local/bin/
+      - name: download the newest release's linux/amd64 archive and check its sha256
+        run: |
+          tag=$(gh release list -R "$GITHUB_REPOSITORY" --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName')
+          test -n "$tag"
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+          mkdir "$RUNNER_TEMP/rel" && cd "$RUNNER_TEMP/rel"
+          gh release download "$tag" -R "$GITHUB_REPOSITORY" -p "kube-belay_${tag#v}_linux_amd64.tar.gz" -p checksums.txt
+          sha256sum --ignore-missing -c checksums.txt
+          tar -xzf "kube-belay_${tag#v}_linux_amd64.tar.gz" kube-belay
+          echo "BELAY=$RUNNER_TEMP/rel/kube-belay" >> "$GITHUB_ENV"
+      - name: --version names the release
+        run: |
+          "$BELAY" --version
+          "$BELAY" --version | grep -F "${TAG#v}"
+      - name: kind cluster with the demo namespace
+        run: |
+          kind create cluster --name released --config test/e2e/kind.yaml --wait 120s
+          kubectl apply -f demo/shop.yaml
+          kubectl -n shop rollout status deployment/web --timeout=180s
+          kubectl -n shop get pods,pvc,svc
+      - name: doctor
+        run: |
+          "$BELAY" doctor
+      - name: preview of a namespace delete, a Service patch and an apply; the cluster is the same afterwards
+        run: |
+          set -o pipefail
+          # objects that do not change on their own (pods restart: postgres crashes on the demo's typo).
+          # A claim's resourceVersion moves while it is being bound, so a claim is compared by uid, phase,
+          # volume and deletionTimestamp.
+          kubectl -n shop wait persistentvolumeclaim --all --for=jsonpath='{.status.phase}'=Bound --timeout=180s
+          state() { kubectl get namespace/shop -o jsonpath='{.metadata.uid} {.metadata.resourceVersion} {.status.phase}{"\n"}'
+                    kubectl -n shop get service,configmap,secret \
+                      -o jsonpath='{range .items[*]}{.kind}/{.metadata.name} {.metadata.uid} {.metadata.resourceVersion}{"\n"}{end}'
+                    kubectl -n shop get persistentvolumeclaim \
+                      -o jsonpath='{range .items[*]}{.kind}/{.metadata.name} {.metadata.uid} {.status.phase} {.spec.volumeName} [{.metadata.deletionTimestamp}]{"\n"}{end}'; }
+          state > before.txt
+
+          echo "== preview -- kubectl delete namespace shop"
+          "$BELAY" preview -- kubectl delete namespace shop | tee del.txt
+          grep -q 'KB101' del.txt
+          grep -q 'KB102' del.txt
+          grep -q 'previewed, none sent' del.txt
+
+          echo "== the same with --fail-on high: exit status 3"
+          rc=0; "$BELAY" preview --fail-on high -- kubectl delete namespace shop > /dev/null || rc=$?
+          test "$rc" = 3 || { echo "exit status $rc, want 3"; exit 1; }
+
+          echo "== preview -- kubectl patch service web (selector to pods that do not exist)"
+          "$BELAY" preview -- kubectl patch service web -n shop -p '{"spec":{"selector":{"app":"web-v2"}}}' | tee patch.txt
+          grep -q 'KB113' patch.txt
+          grep -q 'previewed, none sent' patch.txt
+
+          echo "== preview -- kubectl apply -f demo/shop.yaml"
+          "$BELAY" preview -- kubectl apply -f demo/shop.yaml | tee apply.txt
+
+          state > after.txt
+          diff before.txt after.txt
+          test "$(kubectl get namespace shop -o jsonpath='{.metadata.deletionTimestamp}')" = ""
+          echo "the namespace, its Services, claims, ConfigMaps and Secrets are unchanged"
+      - name: delete the kind cluster
+        if: always()
+        run: kind delete cluster --name released
+
+  brew-macos:
+    name: Homebrew cask on macOS (install, version, sha256)
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success')
+    runs-on: macos-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_ANALYTICS: "1"
+    steps:
+      - name: newest release and its checksums.txt
+        run: |
+          tag=$(gh release list -R "$GITHUB_REPOSITORY" --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName')
+          test -n "$tag"
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+          gh release download "$tag" -R "$GITHUB_REPOSITORY" -p checksums.txt
+      - name: brew install --cask andronaft/tap/kube-belay
+        run: brew install --cask andronaft/tap/kube-belay
+      - name: the cask is this release, and each of its sha256 lines is in checksums.txt
+        run: |
+          brew info --cask andronaft/tap/kube-belay
+          cask="$(brew --repository andronaft/tap)/Casks/kube-belay.rb"
+          grep -F "version \"${TAG#v}\"" "$cask"
+          n=0
+          for s in $(grep -Eo 'sha256 "[0-9a-f]{64}"' "$cask" | grep -Eo '[0-9a-f]{64}'); do
+            grep -q "^$s  kube-belay_${TAG#v}_" checksums.txt || { echo "sha256 $s of the cask is not in checksums.txt"; exit 1; }
+            n=$((n+1))
+          done
+          test "$n" = 4 || { echo "$n sha256 lines in the cask, want 4"; exit 1; }
+          echo "4 sha256 lines of the cask are in checksums.txt of $TAG"
+      - name: the installed binary runs and names the release
+        # A runner is not a person's Mac: this does not show what Gatekeeper
+        # says about a download made with a browser (docs/packages.md).
+        run: |
+          bin="$(command -v kube-belay)"
+          echo "installed at $bin"
+          xattr -l "$(readlink -f "$bin" 2>/dev/null || echo "$bin")" || true
+          kube-belay --version
+          kube-belay --version | grep -F "${TAG#v}"
+          kube-belay doctor
