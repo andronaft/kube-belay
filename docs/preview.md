@@ -95,6 +95,10 @@ is not shipped, showed each of these going wrong; see [design.md](design.md#trie
   Helm, a newer flag is refused, and one whose arity changed would be read wrong: `preview` reads the client's version
   and prints a WARNING line (`versionWarning` in `-o json`) when its major.minor is not the table's; regenerate the
   table for it (the script stops with an error on a help format it cannot read, such as kubectl 1.21's).
+  kubectl 1.37 gets no warning: its table, measured on v1.37.3, has the same command paths, no shared flag with
+  another arity, drops only `run --filename` (kubectl then refuses it itself), and adds `--proxy-url`, `--as-user-extra` (both refused as pointing past kube-belay or impersonating),
+  `run --detach-keys` and `diff --show-secrets` (not in the table, so refused) (`sameFlagVersions` in
+  `internal/cli/previewargs.go`). kubectl 1.35 and 1.36 and Helm 3 have not been measured and get the warning.
 
 The client gets a temporary kubeconfig that points at kube-belay. So that it cannot reach the cluster any other way,
 `preview` refuses flags that name another kubeconfig, server, credential or identity (`--kubeconfig`, `--server`/`-s`,
@@ -127,6 +131,24 @@ when the client ends.
 
 `kubectl delete` gets `--wait=false`: nothing is deleted, so kubectl would wait for the object to go for ever. The
 delete request is the same.
+
+## Before a deploy, in a pipeline
+
+The command in a pipeline is yours, written in the pipeline file, so `preview` can stand in front of it there. It reads
+the live cluster, so it says what this upgrade does to what is running now, which a manifest check cannot:
+
+```yaml
+# a job step with kubectl or helm, kube-belay and a kubeconfig for the cluster on PATH / in KUBECONFIG
+- run: kube-belay preview --fail-on high -o json -- helm upgrade web ./chart -n shop > preview.json
+- run: helm upgrade web ./chart -n shop    # runs only when the preview step passed
+```
+
+`--fail-on high` exits with status 3, which fails the step, when a write has a high or critical finding or could not be
+judged; `--fail-on critical` is the softer start. The credentials need `get`, `list` and the dry-run writes the command
+sends; nothing is changed. Read the next section first: a chart with pre-install or pre-upgrade hooks stops at the
+hook, and writes that depend on an earlier write are counted as not judged, so such a chart fails the step every time.
+Not run in a real pipeline yet: the exit status and the JSON were checked on a local API server
+([tested.md](tested.md)).
 
 ## What a preview does not show
 

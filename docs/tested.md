@@ -311,6 +311,13 @@ round that found each thing is named.
 
 The person runs the [check list](sandbox.md#the-check-list-you-run-by-hand) and writes each step's result here.
 
+### `preview` with kubectl 1.37, and the observe summary (02.12.2026)
+
+| What | Checked | Not checked |
+|---|---|---|
+| `preview` with kubectl 1.37.3 (Homebrew) and Helm 4.3.1, on a local envtest API server (v1.34.1) with `demo/shop.yaml` | `kubectl delete namespace shop` (KB101, 5 objects), `scale deploy/web --replicas=0` (KB114), a Service selector patch (KB113), `apply -f` of the demo with replicas 2 → 1 (KB114; the unchanged objects "nothing"), `helm install` of `helm create`'s chart (KB154 on the record, the three objects, the record's last update refused 404 as documented); the namespace and the replicas were the same afterwards. `-o json --fail-on high` of a PVC delete exited 3. `scripts/gen_preview_flags.py` on kubectl 1.37.3 against the 1.34 table: no command path added or gone, no flag's arity changed; new flags `--proxy-url`, `--as-user-extra` (on the forbidden list), `run --detach-keys`, `diff --show-secrets` (not in the table, refused); `run` lost `--filename`. Envtest `TestW3PathAgreementFuzz` with kubectl 1.37.3 as the client: 1500 accepted argument lists, 0 mismatches. So 1.37 no longer gets the version WARNING (`cli` `TestPreviewVersionWarning`; the four flags in `TestPreviewCommandRefused`) | kubectl 1.35, 1.36 and older than 1.34; Helm 3; a pipeline (the recipe in [preview.md](preview.md#before-a-deploy-in-a-pipeline) was not run in one) |
+| The observe summary and `log --summary` list the writes with a high or critical finding | fake upstream `TestObserveMode`, `TestObserveSummaryCapsHurtWrites`; `cli` `TestR2LogSummary` | the summary printed by a real `serve --observe` on Ctrl-C |
+
 ## Round 1: the first run (part B) and its tests
 
 | What | Test(s) | What is checked |

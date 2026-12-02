@@ -48,17 +48,15 @@ The macOS binary is not notarized: if you downloaded it with a browser, `xattr -
 lets it run. How to check that a binary matches the source: [docs/verify.md](docs/verify.md). From source:
 `go install github.com/andronaft/kube-belay/cmd/kube-belay@latest` (Go 1.26 or newer).
 
-**A demo with no cluster** (needs Go 1.26+ and downloads envtest's API server and kubectl once, about 100 MB):
+**Start with one command on your own cluster; nothing is changed.** No agent, no second terminal:
 
 ```bash
-git clone https://github.com/andronaft/kube-belay && cd kube-belay
-make try     # starts a local API server with a demo namespace, runs serve here, prints what to paste in a 2nd terminal
+kube-belay preview -- kubectl delete namespace shop     # what goes with it: pods stopped, a volume's data destroyed
+kube-belay preview -- helm upgrade web ./chart -n shop  # every write Helm would send, each dry-run and explained
 ```
 
-The second terminal plays the agent. `make try` is a demo cluster that anything on this machine can read and write:
-never put real data in it. Details: [docs/getting-started.md](docs/getting-started.md).
-
-**One command on your own cluster, nothing changed:** `kube-belay preview -- kubectl delete namespace shop` shows what the command would do, helm too ([docs/preview.md](docs/preview.md)).
+Use it before a command you are not sure of, or in a deploy pipeline with `--fail-on high`
+([docs/preview.md](docs/preview.md)).
 
 **With an agent on your own cluster:**
 
@@ -70,7 +68,17 @@ claude                                                                    # or a
 ```
 
 Want to watch a day of work before you gate it? `serve --observe` lets everything through and only reports what would
-have asked you ([observe mode](docs/getting-started.md#observe-mode-watch-a-real-day-of-work-first)).
+have asked you, and at the end names the writes with high or critical findings ([observe mode](docs/getting-started.md#observe-mode-watch-a-real-day-of-work-first)).
+
+**A demo with no cluster** (needs Go 1.26+ and downloads envtest's API server and kubectl once, about 100 MB):
+
+```bash
+git clone https://github.com/andronaft/kube-belay && cd kube-belay
+make try     # starts a local API server with a demo namespace, runs serve here, prints what to paste in a 2nd terminal
+```
+
+The second terminal plays the agent. `make try` is a demo cluster that anything on this machine can read and write:
+never put real data in it. Details: [docs/getting-started.md](docs/getting-started.md).
 
 ## What it explains today
 
