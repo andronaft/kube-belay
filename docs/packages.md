@@ -1,8 +1,8 @@
 # Homebrew and krew: what is ready, and what the maintainer does by hand
 
-Neither exists for users yet. Today kube-belay is installed from the release archives or with `go install`
-([README](../README.md#try-it-in-two-minutes)). This page is the maintainer's to-do list for the two packages, and
-what each one does and does not prove about the binary it installs.
+The Homebrew cask exists since v0.3.0: `brew install --cask andronaft/tap/kube-belay`. The krew plugin is submitted to
+krew-index and waits for review. This page is the maintainer's to-do list for the two packages, and what each one
+does and does not prove about the binary it installs.
 
 ## Homebrew
 
@@ -17,7 +17,12 @@ the `snapshot` job in `.github/workflows/release.yml` runs both on every pull re
 
 **What the maintainer does, once** (steps 1 to 3 done on 30.11.2026: the tap exists with a README on `main`, and the
 secret is set. v0.3.0 pushed the cask, and its four sha256 lines equal those of the release's `checksums.txt`; the
-`brew install` half of step 4 is not done yet):
+`brew install` half of step 4 runs in CI since 02.12.2026: the `brew-macos` job of `.github/workflows/released.yml`
+installs the cask on a GitHub macOS runner (arm64) after every release and every Monday, checks that the cask names
+the release and that its four sha256 lines are in `checksums.txt`, and runs the binary. In
+[run 46889730708](https://github.com/andronaft/kube-belay/actions/runs/46889730708) the installed binary carried
+`com.apple.quarantine` (set by Homebrew Cask) and `kube-belay --version` and `doctor` ran from the shell. Not done: the
+same on a person's Mac):
 
 1. Create the public repository `andronaft/homebrew-tap` on GitHub, with a `main` branch (a README is enough). The
    name must start with `homebrew-` for `brew tap andronaft/tap` to find it.

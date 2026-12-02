@@ -8,7 +8,7 @@ The README has the short version. The evidence behind every line is [tested.md](
 the tag gives the same binaries ([verify.md](verify.md)). v0.1.0 was built on the author's machine and is not
 signed. Or build it from source (`go install github.com/andronaft/kube-belay/cmd/kube-belay@latest` with Go 1.26 or
 newer, or `make build`). From v0.3.0 the release writes a Homebrew cask to `andronaft/homebrew-tap` (its sha256 lines match
-`checksums.txt`); it has not been installed on a clean Mac yet. The krew manifest in `deploy/krew/` is submitted to krew-index and waits for review
+`checksums.txt`); CI installs it with `brew install --cask` on a macOS runner and runs the binary; a person's Mac has not been tried. The krew manifest in `deploy/krew/` is submitted to krew-index and waits for review
 ([packages.md](packages.md)). See [CHANGELOG.md](../CHANGELOG.md). Four adversarial review rounds and real-agent runs have been done; what each
 found is in [tested.md](tested.md) and [history.md](history.md).
 

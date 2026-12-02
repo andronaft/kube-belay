@@ -31,7 +31,10 @@ PATCH  service/web in shop
 
 ## Try it in two minutes
 
-**The release binary** (macOS and Linux, amd64 and arm64; no Homebrew tap or krew plugin [yet](docs/packages.md)):
+**Homebrew** (macOS and Linux): `brew install --cask andronaft/tap/kube-belay`. What the cask proves and what it does
+not: [docs/packages.md](docs/packages.md). The krew plugin waits for review.
+
+**The release binary** (macOS and Linux, amd64 and arm64):
 
 ```bash
 V=0.3.0; A=kube-belay_${V}_darwin_arm64.tar.gz     # or linux, amd64

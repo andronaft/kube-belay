@@ -71,10 +71,15 @@ jobs:
       - name: preview of a namespace delete, a Service patch and an apply; the cluster is the same afterwards
         run: |
           set -o pipefail
-          # objects that do not change on their own (pods restart: postgres crashes on the demo's typo)
+          # objects that do not change on their own (pods restart: postgres crashes on the demo's typo).
+          # A claim's resourceVersion moves while it is being bound, so a claim is compared by uid, phase,
+          # volume and deletionTimestamp.
+          kubectl -n shop wait persistentvolumeclaim --all --for=jsonpath='{.status.phase}'=Bound --timeout=180s
           state() { kubectl get namespace/shop -o jsonpath='{.metadata.uid} {.metadata.resourceVersion} {.status.phase}{"\n"}'
-                    kubectl -n shop get service,persistentvolumeclaim,configmap,secret \
-                      -o jsonpath='{range .items[*]}{.kind}/{.metadata.name} {.metadata.uid} {.metadata.resourceVersion}{"\n"}{end}'; }
+                    kubectl -n shop get service,configmap,secret \
+                      -o jsonpath='{range .items[*]}{.kind}/{.metadata.name} {.metadata.uid} {.metadata.resourceVersion}{"\n"}{end}'
+                    kubectl -n shop get persistentvolumeclaim \
+                      -o jsonpath='{range .items[*]}{.kind}/{.metadata.name} {.metadata.uid} {.status.phase} {.spec.volumeName} [{.metadata.deletionTimestamp}]{"\n"}{end}'; }
           state > before.txt
 
           echo "== preview -- kubectl delete namespace shop"

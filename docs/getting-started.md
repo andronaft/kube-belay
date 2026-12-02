@@ -9,11 +9,11 @@ mode.
   [commands](../README.md#try-it-in-two-minutes); how to check it against the signed checksums: [verify.md](verify.md).
 - **From source:** `go install github.com/andronaft/kube-belay/cmd/kube-belay@latest` (Go 1.26 or newer), or
   `make build` in a checkout.
-- **Homebrew: not yet.** The release can publish a cask to the tap `andronaft/homebrew-tap` once that repository and
-  its token exist; until then there is nothing to `brew install`. Once a release has published it, the command will be
-  `brew install --cask andronaft/tap/kube-belay`. [packages.md](packages.md) has the steps and what has been checked.
-- **krew: not yet.** A draft manifest for `kubectl belay` is in `deploy/krew/`; it has not been submitted to
-  krew-index ([packages.md](packages.md#krew)).
+- **Homebrew:** `brew install --cask andronaft/tap/kube-belay` (the tap `andronaft/homebrew-tap`; each release writes
+  the cask). CI installs it on a macOS runner after every release; what that proves and what it does not:
+  [packages.md](packages.md).
+- **krew: not yet.** The manifest for `kubectl belay` is in `deploy/krew/` and is submitted to krew-index, where it
+  waits for review ([packages.md](packages.md#krew)).
 
 ## `make try`
 
