@@ -202,6 +202,16 @@ func TestW2PreviewKubectl(t *testing.T) {
 	if code != 3 || !strings.Contains(out, "1 of them were REFUSED by the API server in the dry run, so their consequences were NOT judged") {
 		t.Errorf("a refused dependent write: exit %d\n%s", code, out)
 	}
+	// A client that fails before any write did not show what it would do,
+	// and one that is stopped did not show the rest: --fail-on fails both.
+	_, _, code, _ = e.preview(t, "", "-o", "json", "--fail-on", "critical", "--", "kubectl", "delete", "configmap", "does-not-exist", "-n", ns)
+	if code != 3 {
+		t.Errorf("a client that failed before any write: exit %d, want 3", code)
+	}
+	_, _, code, _ = e.preview(t, "", "--fail-on", "critical", "--", "kubectl", "get", "pods", "-n", ns)
+	if code != 0 {
+		t.Errorf("a read that succeeded: exit %d, want 0", code)
+	}
 	// A read-only command: no write, and that is said. An access review is
 	// sent as a dry run too.
 	out, _, _, reqs = e.preview(t, "", "--", "kubectl", "get", "pods", "-n", ns)

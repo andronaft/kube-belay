@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### New
+
+- The session summary (printed when `serve` stops, in observe mode too, and by `log --summary`) lists the first ten
+  writes with a high or critical finding: request number, action, object, its most severe findings and what became of
+  it. A day of `serve --observe` now ends with the writes that would have hurt, not only counts.
+
+### Changed
+
+- `preview --fail-on` also exits 3 when the client failed before it sent any write, or was stopped (`--settle`,
+  `--timeout`): preview did not see the whole command, so it is not a pass.
+- `preview` no longer warns about kubectl 1.37: its flags, measured on v1.37.3, take their values as in the 1.34
+  table; its four new flags stay refused; `run --filename`, now hidden and ignored, still takes a value. kubectl 1.35, 1.36 and Helm 3 still get the warning (not measured).
+
 ## v0.3.0 (2026-11-30)
 
 Wave 2: prompts that say something new, ten more rules, and one command (`preview`) to see what kube-belay says.

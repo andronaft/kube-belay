@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/andronaft/kube-belay/internal/audit"
+	"github.com/andronaft/kube-belay/internal/consequence"
 	"github.com/andronaft/kube-belay/internal/textsafe"
 )
 
@@ -27,14 +28,30 @@ type Summary struct {
 	Stopped    int // refused because serve was stopped
 	OutOfBand  []string
 	PolicyEdit int
+	// Serious are the first writes with a high or critical finding and what
+	// became of them; SeriousN counts all of them.
+	Serious  []SeriousWrite
+	SeriousN int
 }
+
+// SeriousWrite is a write with a high or critical finding.
+type SeriousWrite struct {
+	Req, Verb, Target, Outcome string
+	Findings                   []consequence.Finding // high and critical only, most severe first
+}
+
+// maxSerious is how many serious writes a summary lists.
+const maxSerious = 10
 
 // Summarize builds one Summary per session, in the order sessions start.
 func Summarize(events []audit.Event) []*Summary {
 	type req struct {
-		asked bool
-		class string
-		last  audit.Event
+		asked    bool
+		class    string
+		last     audit.Event
+		verb     string
+		target   string
+		findings []consequence.Finding
 	}
 	bySession := map[string]*Summary{}
 	var order []string
@@ -76,6 +93,15 @@ func Summarize(events []audit.Event) []*Summary {
 		if e.Verdict != nil && e.Verdict.Action == "held" {
 			r.asked = true
 		}
+		if len(e.Findings) > 0 {
+			r.findings = e.Findings
+		}
+		if e.Verb != "" {
+			r.verb = e.Verb
+		}
+		if e.Target != "" {
+			r.target = e.Target
+		}
 		r.last = e
 	}
 	for _, k := range reqOrder {
@@ -89,6 +115,19 @@ func Summarize(events []audit.Event) []*Summary {
 			s.Asked++
 		}
 		v := r.last.Verdict
+		if r.class == "write" && consequence.MaxSeverity(r.findings).Rank() >= consequence.High.Rank() {
+			s.SeriousN++
+			if len(s.Serious) < maxSerious {
+				sw := SeriousWrite{Req: r.last.Req, Verb: r.verb, Target: r.target, Outcome: outcome(v)}
+				for _, f := range r.findings {
+					if f.Severity.Rank() >= consequence.High.Rank() {
+						sw.Findings = append(sw.Findings, f)
+					}
+				}
+				sort.SliceStable(sw.Findings, func(i, j int) bool { return sw.Findings[i].Severity.Rank() > sw.Findings[j].Severity.Rank() })
+				s.Serious = append(s.Serious, sw)
+			}
+		}
 		if v == nil {
 			continue
 		}
@@ -120,6 +159,33 @@ func Summarize(events []audit.Event) []*Summary {
 	return out
 }
 
+// outcome says in words what became of a request, from its last verdict.
+func outcome(v *audit.Verdict) string {
+	switch {
+	case v == nil:
+		return "no decision in the log"
+	case v.Action == "allow" && v.By == "person":
+		return "you approved it"
+	case v.Action == "allow" && v.By == "grant":
+		return "passed on an earlier yes of yours"
+	case v.Action == "allow" && v.By == "observe":
+		return "passed: observe mode holds nothing"
+	case v.Action == "allow":
+		return "passed without asking you"
+	case v.Action == "deny" && v.By == "person":
+		return "you rejected it"
+	case v.Action == "deny":
+		return "denied"
+	case v.Action == "held":
+		return "unanswered; not sent"
+	case v.Action == "abandoned":
+		return "the agent gave up; not sent"
+	case v.Action == "rejected-by-server":
+		return "refused by the API server's dry run"
+	}
+	return textsafe.Cut(v.Action, 40)
+}
+
 // Print writes the summary for a person.
 func (s *Summary) Print(w io.Writer) {
 	fmt.Fprintf(w, "Session %s: %d request(s)\n", textsafe.Cut(s.Session, 60), s.Requests)
@@ -128,6 +194,22 @@ func (s *Summary) Print(w io.Writer) {
 		s.Asked, s.Approved, s.Rejected, s.TimedOut, s.GaveUp, s.Stopped)
 	fmt.Fprintf(w, "  passed on an earlier yes of yours ([r], a Helm release, a late yes): %d\n", s.Covered)
 	fmt.Fprintf(w, "  denied by a rule, nobody asked: %d; refused by the API server's dry run: %d\n", s.Denied, s.Refused)
+	if s.SeriousN > 0 {
+		fmt.Fprintf(w, "  writes with a high or critical finding: %d\n", s.SeriousN)
+		for _, sw := range s.Serious {
+			fmt.Fprintf(w, "    %s %s %s: %s\n", textsafe.Cut(sw.Req, 20), textsafe.Cut(sw.Verb, 30), textsafe.Cut(sw.Target, 100), sw.Outcome)
+			for i, f := range sw.Findings {
+				if i == 2 && len(sw.Findings) > 3 {
+					fmt.Fprintf(w, "        and %d more\n", len(sw.Findings)-2)
+					break
+				}
+				fmt.Fprintf(w, "        %s %s %s\n", textsafe.Cut(f.ID, 10), f.Severity, textsafe.Cut(f.Message, 160))
+			}
+		}
+		if s.SeriousN > len(s.Serious) {
+			fmt.Fprintf(w, "    and %d more (kube-belay log shows each)\n", s.SeriousN-len(s.Serious))
+		}
+	}
 	if s.PolicyEdit > 0 {
 		fmt.Fprintf(w, "  THE POLICY FILE CHANGED %d time(s) while serve ran (not loaded)\n", s.PolicyEdit)
 	}

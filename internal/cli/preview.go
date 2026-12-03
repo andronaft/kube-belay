@@ -109,7 +109,7 @@ func preview(parent context.Context, args []string, opts previewOpts, stdout, st
 	timeout := fs.Duration("timeout", 60*time.Second, "stop the command after this long")
 	settle := fs.Duration("settle", 5*time.Second, "stop the command when it is still running this long after its last write (it waits for something a preview never does)")
 	output := fs.String("o", "text", "output: text or json")
-	failOn := fs.String("fail-on", "", "exit with status 3 when a finding is at least this severe (info, warn, high, critical), or a write could not be dry-run or was refused in the dry run (it was not judged)")
+	failOn := fs.String("fail-on", "", "exit with status 3 when a finding is at least this severe (info, warn, high, critical), or a write could not be dry-run or was refused in the dry run (it was not judged), or the client failed before any write or was stopped")
 	full := fs.Bool("full", false, "show every changed field and each request body")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -141,13 +141,7 @@ func preview(parent context.Context, args []string, opts previewOpts, stdout, st
 		}
 	}
 	cver, verr := clientVersion(client, bin, "")
-	vwarn := ""
-	switch {
-	case verr != nil:
-		vwarn = fmt.Sprintf("kube-belay could not read the version of %s (%v): it knows the flags of %s %s only, and a flag of another version may be read wrong", bin, verr, client, generatedVersions[client])
-	case majorMinor(cver) != generatedVersions[client]:
-		vwarn = fmt.Sprintf("this %s is %s; kube-belay knows the flags of %s %s only, and a flag of another version may be read wrong: check the command yourself", client, cver, client, generatedVersions[client])
-	}
+	vwarn := versionWarning(client, bin, cver, verr)
 
 	// Every transport to the API server carries reads and dry runs only.
 	up, err := upstream.LoadWrapped(*kubeconfig, *kctx, PreviewWrap, proxy.DryRunOnly)
@@ -314,8 +308,11 @@ wait:
 	}
 	// A write that was not judged is not a pass: one that could not be
 	// dry-run, and one the dry run refused (it may be refused only because
-	// the write before it did not really happen).
-	if failRank > 0 && (worst.Rank() >= failRank || rep.Unknown > 0 || rep.Refused > 0 || len(rep.RefusedRequests) > 0) {
+	// the write before it did not really happen). Nor is a command preview
+	// did not see to its end: a client that failed before any write, or
+	// one that was stopped (writes after that are not shown).
+	unseen := (len(asks) == 0 && rep.ExitCode != 0) || rep.Stopped != ""
+	if failRank > 0 && (worst.Rank() >= failRank || rep.Unknown > 0 || rep.Refused > 0 || len(rep.RefusedRequests) > 0 || unseen) {
 		return 3
 	}
 	return 0

@@ -89,7 +89,8 @@ Code, Cursor and Codex-style agents, and optional deny rules (a fence, not a wal
 test run refused to go around kube-belay when its user asked it to; without it, it went around.
 
 When you press Ctrl-C, `serve` prints a summary of the session (passed, asked, approved, rejected, timed out, changes
-seen that did not go through kube-belay). An approved `kubectl scale` is not counted there. `make try` builds `bin/kube-belay`; to type `kube-belay …` elsewhere,
+seen that did not go through kube-belay, and the first ten writes with a high or critical finding with what became of
+each). An approved `kubectl scale` is not counted there. `make try` builds `bin/kube-belay`; to type `kube-belay …` elsewhere,
 `export PATH="$PWD/bin:$PATH"` in the checkout or `go install ./cmd/kube-belay`.
 
 Which policy file `serve` uses, and how it tells you when one is weaker than the built-in defaults, is in
@@ -108,7 +109,8 @@ kube-belay serve --context <your context> --observe
 **Observe mode protects nothing.** Every request goes through to the cluster. Every write is still dry-run, explained
 on the serve screen as `OBSERVE would ASK …` or `would DENY …` with its findings, and logged, and the agent gets a
 warning on each write (`kube-belay (observe mode, nothing is protected): this would ask …`). When you stop it, `serve`
-prints how many writes there were, how many would have asked you or been denied, the top findings, and a suggested
+prints how many writes there were, how many would have asked you or been denied, the top findings and a suggested
 starting `belay.yaml`, also written to `~/.local/state/kube-belay/<context>/suggested-belay.yaml` for you to read
-before you use it. The banner does not say that writes wait for you and gives no hold time in observe mode: one line
+before you use it, then the session summary, whose list of writes with a high or critical finding shows what
+went through that would have asked you about something serious. The banner does not say that writes wait for you and gives no hold time in observe mode: one line
 says the rules only decide what the summary counts as "would have asked you".

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"strings"
 	"testing"
 )
@@ -133,6 +134,10 @@ func TestPreviewCommandRefused(t *testing.T) {
 		"kubectl delete ns x --frobnicate":                        "“--frobnicate” is not a flag kube-belay knows",
 		"kubectl delete ns x -Z":                                  "“-Z” is not a flag kube-belay knows",
 		"helm upgrade web ./chart --plugin x":                     "“--plugin” is not a flag kube-belay knows",
+		// Flags kubectl 1.37 added (sameFlagVersions) stay refused.
+		"kubectl delete ns x --proxy-url=http://127.0.0.1:1": "--proxy-url is not allowed in a preview",
+		"kubectl apply -f x --as-user-extra a=b":             "--as-user-extra is not allowed in a preview",
+		"kubectl run x --image=y --detach-keys=ctrl-p":       "“--detach-keys” is not a flag kube-belay knows",
 		// F3: an unknown child of create is a plugin (kubectl-create-zzz).
 		"kubectl create zzz":     "does not run kubectl create “zzz”",
 		"kubectl create cfg x":   "does not run kubectl create “cfg”",
@@ -236,5 +241,33 @@ func TestPreviewEnv(t *testing.T) {
 		if got := majorMinor(v); got != mm {
 			t.Errorf("majorMinor(%q) = %q", v, got)
 		}
+	}
+}
+
+// preview warns about a client whose flags it does not know, and not about
+// the table's version or one measured to take the same flags.
+func TestPreviewVersionWarning(t *testing.T) {
+	for _, c := range []struct {
+		client, ver string
+		warn        bool
+	}{
+		{"kubectl", "v" + generatedVersions["kubectl"] + ".9", false},
+		{"kubectl", "v1.37.3", false},
+		{"kubectl", "v1.36.0", true},
+		{"kubectl", "v1.38.0", true},
+		{"kubectl", "", true},
+		{"helm", "v" + generatedVersions["helm"] + ".1+gabc", false},
+		{"helm", "v3.19.0", true},
+	} {
+		w := versionWarning(c.client, "/bin/x", c.ver, nil)
+		if (w != "") != c.warn {
+			t.Errorf("%s %q: warning %q", c.client, c.ver, w)
+		}
+		if c.warn && c.client == "kubectl" && !strings.Contains(w, "1.37") {
+			t.Errorf("the warning does not name 1.37: %q", w)
+		}
+	}
+	if w := versionWarning("kubectl", "/bin/x", "", errors.New("boom")); !strings.Contains(w, "could not read the version") {
+		t.Error(w)
 	}
 }

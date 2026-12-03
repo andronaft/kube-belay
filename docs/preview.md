@@ -30,7 +30,7 @@ terminal, no agent and no setup: your kubeconfig, one command.
 
 Flags: `--kubeconfig`, `--context` (which cluster, as for `serve`); `-o json` (the same report for scripts);
 `--fail-on high` (exit status 3 when a finding is at least that severe, or a write was not judged: it could not be
-dry-run, or the dry run refused it); `--full`
+dry-run, or the dry run refused it; or the client failed before any write or was stopped); `--full`
 (every changed field and each request body); `--timeout` (60 s) and `--settle` (5 s), see below.
 
 ## Why the command is answered, not refused
@@ -95,6 +95,11 @@ is not shipped, showed each of these going wrong; see [design.md](design.md#trie
   Helm, a newer flag is refused, and one whose arity changed would be read wrong: `preview` reads the client's version
   and prints a WARNING line (`versionWarning` in `-o json`) when its major.minor is not the table's; regenerate the
   table for it (the script stops with an error on a help format it cannot read, such as kubectl 1.21's).
+  kubectl 1.37 gets no warning: its table, measured on v1.37.3, has the same command paths, no shared flag with
+  another arity (envtest `TestW3PreviewFlagTableMatchesClients`, hidden flags included, and the path agreement fuzz
+  passed with it), hides `run --filename` (deprecated and ignored, still takes a value), and adds `--proxy-url`, `--as-user-extra` (both refused as pointing past kube-belay or impersonating),
+  `run --detach-keys` and `diff --show-secrets` (not in the table, so refused) (`sameFlagVersions` in
+  `internal/cli/previewargs.go`). kubectl 1.35 and 1.36 and Helm 3 have not been measured and get the warning.
 
 The client gets a temporary kubeconfig that points at kube-belay. So that it cannot reach the cluster any other way,
 `preview` refuses flags that name another kubeconfig, server, credential or identity (`--kubeconfig`, `--server`/`-s`,
@@ -127,6 +132,32 @@ when the client ends.
 
 `kubectl delete` gets `--wait=false`: nothing is deleted, so kubectl would wait for the object to go for ever. The
 delete request is the same.
+
+## Before a deploy, in a pipeline
+
+The command in a pipeline is yours, written in the pipeline file, so `preview` can stand in front of it there. It reads
+the live cluster, so it says what this upgrade does to what is running now, which a manifest check cannot:
+
+```yaml
+# a job step with kubectl or helm, kube-belay and a kubeconfig for the cluster on PATH / in KUBECONFIG
+- run: kube-belay preview --fail-on high -o json -- helm upgrade web ./chart -n shop > preview.json
+- run: helm upgrade web ./chart -n shop    # runs only when the preview step passed
+```
+
+`--fail-on high` exits with status 3, which fails the step, when a write has a high or critical finding or could not be
+judged, when the client failed before any write, or when it was stopped (writes after that are not shown); `--fail-on
+critical` is the softer start. It is a check before the step, not a gate: the next step runs whatever the file says.
+
+- The credentials need the same RBAC verbs as the real command: a dry-run write is authorized as a write. A read-only
+  account is refused in the dry run and fails the step.
+- A release's first install (`helm upgrade --install` of a new release) always has KB154 (high) on Helm's release
+  record, so `--fail-on high` fails it; an upgrade of an existing release does not.
+- Leave `--wait` (and Helm flags that imply it) out of the previewed command: `preview` stops a client that waits, and a stopped
+  preview fails the step. A chart with pre-install or pre-upgrade hooks stops at the hook in the same way, and writes
+  that depend on an earlier write are counted as not judged (next section).
+
+Not run in a real pipeline yet: the exit status and the JSON were checked on a local API server
+([tested.md](tested.md)).
 
 ## What a preview does not show
 
