@@ -1,7 +1,7 @@
 # Homebrew and krew: what is ready, and what the maintainer does by hand
 
-The Homebrew cask exists since v0.3.0: `brew install --cask andronaft/tap/kube-belay`. The krew plugin is submitted to
-krew-index and waits for review. This page is the maintainer's to-do list for the two packages, and what each one
+The Homebrew cask exists since v0.3.0: `brew install --cask andronaft/tap/kube-belay`. The krew plugin is in krew-index since
+03.12.2026: `kubectl krew install belay`. This page is the maintainer's to-do list for the two packages, and what each one
 does and does not prove about the binary it installs.
 
 ## Homebrew
@@ -63,7 +63,7 @@ cask is reverted.
 
 ## krew
 
-**Ready in the repository.** [deploy/krew/belay.yaml](../deploy/krew/belay.yaml) is a draft manifest for v0.3.0: four
+**Ready in the repository.** [deploy/krew/belay.yaml](../deploy/krew/belay.yaml) is the manifest for v0.3.0: four
 platforms (darwin and linux, amd64 and arm64), each with the archive URL and the sha256 from the release's
 `checksums.txt` (they also match the digests GitHub shows for the assets). The plugin is `kubectl belay`.
 
@@ -76,17 +76,20 @@ Read against [krew's developer guide](https://krew.sigs.k8s.io/docs/developer-gu
   That is a suggestion, not a rule.
 - **Files.** No `files:` list, so krew extracts everything, `LICENSE` included (the submission checklist asks for the
   licence file in the archive and extracted).
-- **The name.** `belay` is lowercase, one word, does not repeat "kube", and is not in krew-index today
-  (`plugins/belay.yaml` does not exist there). The guide recommends that the repository name starts with `kubectl-`;
+- **The name.** `belay` is lowercase, one word, does not repeat "kube", and was not in krew-index before this
+  plugin (`plugins/belay.yaml` did not exist there). The guide recommends that the repository name starts with `kubectl-`;
   this one is `kube-belay`.
 - **Version.** `v0.3.0`, with the `v`; a pre-release, which the caveats say.
 
 Done on 30.11.2026 with krew v0.5.0: `kubectl krew install --manifest=deploy/krew/belay.yaml` on macOS arm64, then
 `kubectl belay --version` (0.3.0) and `kubectl belay doctor`; `KREW_OS=linux KREW_ARCH=amd64` installed the Linux
 amd64 binary (sha256 checked by krew) with LICENSE, NOTICE, README.md and CHANGELOG.md next to it. Submitted as
-[kubernetes-sigs/krew-index#6772](https://github.com/kubernetes-sigs/krew-index/pull/6772), waiting for review.
+[kubernetes-sigs/krew-index#6772](https://github.com/kubernetes-sigs/krew-index/pull/6772) and merged on 03.12.2026.
+`plugins/belay.yaml` in krew-index equals `deploy/krew/belay.yaml` without its header comment (compared on
+04.12.2026). Not done yet: `kubectl krew update` and `kubectl krew install belay` from the index on a machine that
+never had the plugin.
 
-**What the maintainer does** (plan, section 6 item 4):
+**What the maintainer does** (plan, section 6 item 4; steps 1 and 2 are done):
 
 1. Install krew ([its quickstart](https://krew.sigs.k8s.io/docs/user-guide/setup/install/)) if you want to test
    locally, then on a Mac: `kubectl krew install --manifest=deploy/krew/belay.yaml`, `kubectl belay --version`,
@@ -95,7 +98,7 @@ amd64 binary (sha256 checked by krew) with LICENSE, NOTICE, README.md and CHANGE
    Linux binary will not run on macOS).
 2. Fork `kubernetes-sigs/krew-index`, add the manifest as `plugins/belay.yaml`, and open the pull request yourself.
    Their bot validates it; a person reviews new plugins (the plan expects 2 to 7 weeks).
-3. After it is merged, later versions can be bumped by krew's release bot
+3. Now that it is merged, later versions can be bumped by krew's release bot
    ([automating updates](https://krew.sigs.k8s.io/docs/developer-guide/release/automating-updates/)), which needs no
    secret. That is not set up.
 

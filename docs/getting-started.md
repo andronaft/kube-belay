@@ -12,8 +12,8 @@ mode.
 - **Homebrew:** `brew install --cask andronaft/tap/kube-belay` (the tap `andronaft/homebrew-tap`; each release writes
   the cask). CI installs it on a macOS runner after every release; what that proves and what it does not:
   [packages.md](packages.md).
-- **krew: not yet.** The manifest for `kubectl belay` is in `deploy/krew/` and is submitted to krew-index, where it
-  waits for review ([packages.md](packages.md#krew)).
+- **krew:** `kubectl krew install belay`, then run it as `kubectl belay …` (in krew-index since 03.12.2026). What
+  krew checks and what it does not: [packages.md](packages.md#krew).
 
 ## `make try`
 

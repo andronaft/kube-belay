@@ -1,4 +1,4 @@
-# krew plugin manifest for kube-belay, submitted to krew-index (PR 6772, in review).
+# krew plugin manifest for kube-belay, in krew-index since 03.12.2026 (PR 6772).
 # It points at the v0.3.0 release archives; each sha256 is the line for that
 # archive in the release's checksums.txt (signed with cosign, see
 # docs/verify.md). Installed with `kubectl krew install --manifest` on

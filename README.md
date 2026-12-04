@@ -32,7 +32,9 @@ PATCH  service/web in shop
 ## Try it in two minutes
 
 **Homebrew** (macOS and Linux): `brew install --cask andronaft/tap/kube-belay`. What the cask proves and what it does
-not: [docs/packages.md](docs/packages.md). The krew plugin waits for review.
+not: [docs/packages.md](docs/packages.md).
+
+**krew:** `kubectl krew install belay`, then `kubectl belay preview -- …` (in krew-index since 03.12.2026).
 
 **The release binary** (macOS and Linux, amd64 and arm64):
 
