@@ -10,6 +10,8 @@
 
 ### Changed
 
+- The krew plugin `belay` is in krew-index (kubernetes-sigs/krew-index#6772, merged 03.12.2026): `kubectl krew install
+  belay`. The README and the docs say so; an install from the index has not been tried yet.
 - `preview --fail-on` also exits 3 when the client failed before it sent any write, or was stopped (`--settle`,
   `--timeout`): preview did not see the whole command, so it is not a pass.
 - `preview` no longer warns about kubectl 1.37: its flags, measured on v1.37.3, take their values as in the 1.34
