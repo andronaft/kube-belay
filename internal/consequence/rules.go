@@ -162,8 +162,8 @@ type Input struct {
 	// AutoscalersUnknown is set when the autoscalers were looked for and
 	// could not be listed in full (an error, more than one page).
 	AutoscalersUnknown bool
-	// Selected is the pods a NetworkPolicy being written, or a
-	// PodDisruptionBudget being deleted, selects.
+	// Selected is the pods a selector was counted against: a NetworkPolicy
+	// being written or deleted, or a PodDisruptionBudget being deleted.
 	Selected *blast.Selected
 	// HelmPrev is the stored release record of the revision before the one
 	// a record create writes (nil when there is none or it is not a
@@ -207,7 +207,8 @@ func worst(ids []string, min Severity) Severity {
 
 // PossibleFor is every rule that could fire for a write of this kind. When
 // kube-belay cannot simulate a write, these are the consequences it cannot
-// rule out.
+// rule out. Rules that only exist once a dry run has answered are left out
+// on purpose; TestPossibleForNamesWhatItLeavesOut names each one.
 func PossibleFor(r *classify.Request) []string {
 	var ids []string
 	gr := r.GroupResource()
@@ -258,10 +259,16 @@ func PossibleFor(r *classify.Request) []string {
 			ids = append(ids, "KB119")
 		}
 		if workloads[r.Resource] || r.Subresource == "scale" {
-			ids = append(ids, "KB114", "KB115", "KB116", "KB124", "KB125")
+			// KB128: an autoscaler may set this replica count again.
+			ids = append(ids, "KB114", "KB115", "KB116", "KB124", "KB125", "KB128")
 		}
 		if r.Subresource == "" && (workloads[r.Resource] || r.Resource == "pods" || r.Resource == "jobs" || r.Resource == "cronjobs") {
-			ids = append(ids, "KB118")
+			// The body can remove a container, float an image tag, or reach the node.
+			ids = append(ids, "KB118", "KB123", "KB141")
+		}
+		if r.Subresource == "" && (r.Resource == "replicationcontrollers" || r.Resource == "podtemplates") {
+			// PodSpecOf reads these. images() does not, so a floating tag is not one of them.
+			ids = append(ids, "KB141")
 		}
 		switch gr {
 		case "apps/statefulsets":

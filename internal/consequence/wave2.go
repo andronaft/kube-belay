@@ -423,17 +423,7 @@ func (c *checker) networkPolicy(before, after map[string]any) {
 	if before != nil && strings.Join(denies(before), ",") == strings.Join(d, ",") && !changed(before, after, "spec", "podSelector") {
 		return // it denied the same for the same pods before
 	}
-	who := "the pods its selector matches"
-	if s := c.in.Selected; s != nil {
-		switch {
-		case s.Known && s.All:
-			who = fmt.Sprintf("every pod of namespace %s (%d now)", safeText(s.Namespace, 63), s.Pods)
-		case s.Known:
-			who = fmt.Sprintf("the %d pod(s) its selector matches now", s.Pods)
-		case s.All:
-			who = "every pod of namespace " + safeText(s.Namespace, 63)
-		}
-	}
+	who := c.selectedPods("the pods its selector matches")
 	dns := ""
 	if contains(d, "outgoing") {
 		dns = "; outgoing includes DNS, so they cannot look up names either"
