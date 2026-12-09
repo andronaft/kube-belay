@@ -243,7 +243,9 @@ KB141 in round 2, KB117, KB119, KB120, KB121 and KB135 in round 3), each with te
 | KB153 | server-warning | the API server warned on the dry run | warn |
 | KB154 | helm-record | a Helm release record is written with content its stored revision does not have, cannot be read, or disagrees with its name and labels; objects and hooks listed | high |
 
-Planned (design rules not in v0.1): KB118 removes-container-or-port, KB132 guardrail-change, KB134 node-change. The
+Planned (design rules not in v0.1): KB118 removes-container-or-port, KB132 guardrail-change, KB134 node-change.
+They shipped later, narrower than this line: a removed container or named port, a guardrail removed or weakened, a
+node deleted, cordoned or tainted. What they still do not cover is in [rules.md](rules.md). The
 Secret diff shows a changed value as its length (`(redacted, 11 bytes) → (empty)`), never the value.
 
 Allowed writes carry their findings back as `Warning: 299 - "kube-belay: KB116 …"` headers, which kubectl prints;
@@ -703,7 +705,7 @@ multi-user or remote approvals; non-Kubernetes traffic; any model deciding or ex
 | Blast fast path for common owner chains, 10 s cache | Discovery-driven owner graph for every namespaced delete, 30 s discovery cache | One correct path is simpler; fast enough on envtest; revisit with numbers from big clusters |
 | Helm: per-write asks plus an `a` key "approve the rest of this operation" | Per-write asks; a client's record reads and status-only record writes pass after a yes to the release's record read (genuine records only); each record create is asked with its decoded object and hook list (KB154); `[r]` covers new plain objects | The grant is the smallest step that removed most prompts (round 2), narrowed in rounds 3 and 4 |
 | A read-only status socket in v0.1 | None | Nothing the agent can call exists in v0.1 |
-| Rules LS117, LS118, LS132, LS134, LS141 in v0.2 | KB117 and KB141 shipped (rounds 3 and 2); KB118, KB132, KB134 planned | — |
+| Rules LS117, LS118, LS132, LS134, LS141 in v0.2 | KB117 and KB141 shipped (rounds 3 and 2). KB118, KB132 and KB134 shipped later, narrower than the note ([rules.md](rules.md)) | — |
 | `belay.yaml` "first match wins" with action `hold` (product note) | Strictest wins; actions `allow`/`ask`/`deny` | Lead's decision: order-independent rules cannot be weakened by an `allow` placed first |
 
 ## 11. Assumption register

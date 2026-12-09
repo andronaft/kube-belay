@@ -473,7 +473,7 @@ var builtinGroups = map[string]bool{
 func BuiltinGroup(group string) bool { return builtinGroups[group] }
 
 // deleteKinds are the delete rules that look at what is deleted, not at
-// what goes with it.
+// what goes with it (KB127, KB130, KB132, KB134, KB155).
 func (c *checker) deleteKinds() {
 	r := c.in.Req
 	if r.IsEviction() || r.Subresource != "" {
@@ -508,6 +508,18 @@ func (c *checker) deleteKinds() {
 		if len(names) > 0 {
 			c.add("KB130", "deletes the default StorageClass %s: unless another class is the default, %s", nameList(names, 3), noDefaultClass)
 		}
+	case "networking.k8s.io/networkpolicies":
+		c.networkPolicyDeleted(objs)
+	case "admissionregistration.k8s.io/validatingwebhookconfigurations":
+		c.webhookConfigDeleted(objs, "ValidatingWebhookConfiguration")
+	case "admissionregistration.k8s.io/mutatingwebhookconfigurations":
+		c.webhookConfigDeleted(objs, "MutatingWebhookConfiguration")
+	case "admissionregistration.k8s.io/validatingadmissionpolicies":
+		c.admissionDeleted(objs, "ValidatingAdmissionPolicy", "the API server no longer evaluates its rules")
+	case "admissionregistration.k8s.io/validatingadmissionpolicybindings":
+		c.admissionDeleted(objs, "ValidatingAdmissionPolicyBinding", "the policy it names is no longer applied")
+	case "nodes":
+		c.nodeDeleted(objs)
 	case "policy/poddisruptionbudgets":
 		var names []string
 		for _, o := range objs {

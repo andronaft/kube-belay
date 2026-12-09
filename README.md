@@ -90,9 +90,9 @@ impersonation are refused. Every other write is shown with what the rules below 
 
 | Group | Rules | For example |
 |---|---|---|
-| Deletes | KB101–KB109, KB127, KB155 | a namespace with its objects counted by kind; a PVC whose volume has reclaim policy Delete (the disk and its data go); pods stopped; a Service left with no pods; a PDB; a custom resource |
-| Workloads and traffic | KB111–KB117, KB122–KB125, KB128 | a Service's selector or ports, with pods behind it before → after; replicas to 0 or down by half; a StatefulSet scale-down and the claims it deletes; `:latest`; limits lowered; `maxUnavailable` that covers every replica; a scale an HPA will undo |
-| Exposure and cluster config | KB119–KB121, KB126, KB129, KB130 | LoadBalancer, NodePort, externalIPs, Ingress, Gateway API; an HPA's limits; `aws-auth`, `coredns` and friends; a finalizer removed; NetworkPolicy default-deny; the default StorageClass |
+| Deletes | KB101–KB109, KB127, KB132, KB134, KB155 | a namespace with its objects counted by kind; a PVC whose volume has reclaim policy Delete (the disk and its data go); pods stopped; a Service left with no pods; a PDB; a NetworkPolicy; a node; a custom resource |
+| Workloads and traffic | KB111–KB118, KB122–KB125, KB128 | a Service's selector or ports, with pods behind it before → after; replicas to 0 or down by half; a container or a named port removed; a StatefulSet scale-down and the claims it deletes; `:latest`; limits lowered; `maxUnavailable` that covers every replica; a scale an HPA will undo |
+| Exposure and cluster config | KB119–KB121, KB126, KB129, KB130, KB132, KB134 | LoadBalancer, NodePort, externalIPs, Ingress, Gateway API; an HPA's limits; `aws-auth`, `coredns` and friends; a finalizer removed; NetworkPolicy default-deny or deleted; a webhook removed or set to failurePolicy Ignore; pod-security enforce relaxed; a node cordoned or tainted; the default StorageClass |
 | RBAC and pod security | KB131, KB141 | a binding to cluster-admin; a role gaining escalate, impersonate or pods/exec; privileged pods, hostPath, host namespaces |
 | Secrets | KB133, KB135 | keys named, values never shown; a write that erases a stored value |
 | The dry run itself, Helm | KB151–KB154 | refused by the API server; could not be simulated; API server warnings; a Helm release record and what it tells Helm to manage and run |
@@ -101,8 +101,9 @@ The full list with severities, and the `belay.yaml` policy that turns findings i
 [docs/rules.md](docs/rules.md).
 
 **What it does not know yet.** A write with no matching rule shows "no known risk": a change to a custom resource
-(only its delete is flagged), removed containers or ports, webhooks and admission policies, a deleted NetworkPolicy,
-node changes. A dry run shows what the API server would store, not what controllers, operators or Helm hooks do next.
+(only its delete is flagged), a NetworkPolicy that is edited rather than deleted or made deny-all, a webhook's
+certificate or rules, an admission policy whose rules are edited, uncordoning a node. A dry run shows what the API
+server would store, not what controllers, operators or Helm hooks do next.
 
 ## What it is not
 

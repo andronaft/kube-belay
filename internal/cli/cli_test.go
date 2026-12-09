@@ -69,7 +69,7 @@ func TestPolicyCheck(t *testing.T) {
 	if code, out, _ := run("policy", "check", "--print-default"); code != 0 || !strings.Contains(out, "sensitiveRead: ask") {
 		t.Fatal(out)
 	}
-	if code, out, _ := run("policy", "check", "--rules"); code != 0 || !strings.Contains(out, "KB102") || !strings.Contains(out, "Planned") {
+	if code, out, _ := run("policy", "check", "--rules"); code != 0 || !strings.Contains(out, "KB102") || !strings.Contains(out, "KB118") || strings.Contains(out, "Planned, not in this version") {
 		t.Fatal(out)
 	}
 }

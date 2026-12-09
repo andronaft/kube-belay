@@ -117,7 +117,7 @@ setups; **exotic** = needs intent or an unusual setup. Status is what v0.1 does.
 | D6 | ConfigMap or Secret change an app reloads | Asked; consumers are not listed yet (**later**) |
 | D7 | Immutable field → delete and recreate | KB111/KB112; the text warns that delete-and-recreate stops the pods |
 | D8 | PVC / PV delete, StatefulSet with `whenDeleted: Delete` | KB102 |
-| D9 | Node drain, cordon, taint | Asked. Each eviction of a drain is judged as a delete of that pod (KB104, KB105…), without `[r]`; an eviction a PodDisruptionBudget refuses now is answered 403 without asking, and drain stops. A node rule (KB134) is **later** |
+| D9 | Node drain, cordon, taint | Asked. Each eviction of a drain is judged as a delete of that pod (KB104, KB105…), without `[r]`; an eviction a PodDisruptionBudget refuses now is answered 403 without asking, and drain stops. Cordoning a node, adding a NoSchedule or NoExecute taint, and deleting a node are KB134 (a deleted node's pods are not in the blast radius: a pod is not owned by its node). Uncordoning, removing a taint and a PreferNoSchedule taint have no finding |
 
 ### E. Attacks on kube-belay itself
 

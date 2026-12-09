@@ -683,8 +683,13 @@ func (s *Server) simulate(p *request) {
 				p.blast = s.Blast.ForDelete(ctx, req, p.sim)
 				in.Blast = p.blast
 			}
-			if p.sim.Err == nil && req.Verb == "delete" && req.Subresource == "" && req.GroupResource() == "policy/poddisruptionbudgets" && p.sim.Before != nil {
-				in.Selected = s.Blast.PodsSelected(ctx, req.Namespace, kobj.Map(p.sim.Before, "spec", "selector"))
+			if p.sim.Err == nil && req.Verb == "delete" && req.Subresource == "" && p.sim.Before != nil {
+				switch req.GroupResource() {
+				case "policy/poddisruptionbudgets":
+					in.Selected = s.Blast.PodsSelected(ctx, req.Namespace, kobj.Map(p.sim.Before, "spec", "selector"))
+				case "networking.k8s.io/networkpolicies":
+					in.Selected = s.Blast.PodsSelected(ctx, req.Namespace, kobj.Map(p.sim.Before, "spec", "podSelector"))
+				}
 			}
 		default:
 			if req.GroupResource() == "services" && req.Subresource == "" && p.sim.Before != nil {

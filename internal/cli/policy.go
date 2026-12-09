@@ -30,9 +30,11 @@ func Policy(args []string, stdout, stderr io.Writer) int {
 		for _, r := range consequence.Rules {
 			fmt.Fprintf(stdout, "%s  %-20s %-8s %s\n", r.ID, r.Name, r.Severity, r.Description)
 		}
-		fmt.Fprintln(stdout, "\nPlanned, not in this version:")
-		for _, r := range consequence.Planned {
-			fmt.Fprintf(stdout, "%s  %-20s %-8s %s\n", r.ID, r.Name, r.Severity, r.Description)
+		if len(consequence.Planned) > 0 {
+			fmt.Fprintln(stdout, "\nPlanned, not in this version:")
+			for _, r := range consequence.Planned {
+				fmt.Fprintf(stdout, "%s  %-20s %-8s %s\n", r.ID, r.Name, r.Severity, r.Description)
+			}
 		}
 		return 0
 	}
