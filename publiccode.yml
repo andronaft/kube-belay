@@ -1,0 +1,70 @@
+publiccodeYmlVersion: "0.4"
+
+name: kube-belay
+url: "https://github.com/andronaft/kube-belay"
+landingURL: "https://zhukovskyi.space/tools/kube-belay/"
+releaseDate: "2026-11-29"
+softwareVersion: "0.3.0"
+
+developmentStatus: stable
+
+platforms:
+  - desktop
+
+categories:
+  - development
+
+intendedAudience:
+  scope:
+    - infrastructure
+
+localisation:
+  localisationReady: false
+  availableLanguages:
+    - en
+
+description:
+  en:
+    genericName: Dry-run proxy for Kubernetes writes
+    shortDescription: >-
+      Before an AI agent changes your Kubernetes cluster, kube-belay
+      dry-runs the exact request on the API server, explains in plain words
+      what it would break, and waits for your key.
+    longDescription: >-
+      kube-belay is a local proxy between kubectl (or an AI agent) and the
+      Kubernetes API server. Reads pass through; every write is dry-run
+      first, explained in plain words (pods behind a Service, a PVC's data,
+      RBAC, Secrets) and held in your own terminal until you approve it.
+      Secret values stay away from the agent unless you say yes. It talks
+      only to your API server, sends no telemetry and installs nothing in
+      the cluster: the explanations come from rules in code, not from a
+      model. A seat belt for cooperative agents, not a security boundary.
+    features:
+      - Dry-runs every write on the real API server before applying it
+      - Plain-words impact report (affected pods, PVC data, RBAC, Secrets)
+      - Human-in-the-loop approval in your own terminal
+      - Keeps Secret values away from AI agents by default
+      - No telemetry, nothing installed in the cluster
+    apiDocumentation: "https://github.com/andronaft/kube-belay/tree/main/docs"
+
+maintenance:
+  type: internal
+  contacts:
+    - name: Andrii Zhukovskyi
+      email: contact@zhukovskyi.space
+
+license:
+  SPDX: Apache-2.0
+
+dependsOn:
+  open:
+    - name: Kubernetes
+      optional: false
+
+inputTags:
+  - kubernetes
+  - kubectl
+  - ai-agents
+  - mcp
+  - devops
+  - cli
