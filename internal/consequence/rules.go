@@ -80,6 +80,7 @@ var Rules = []RuleInfo{
 	{"KB115", "recreate-rollout", High, "The pod template changes on a Deployment with strategy Recreate: all pods stop before new ones start."},
 	{"KB116", "rolling-restart", Info, "The pod template changes: a rolling restart of the workload's pods (image changes are named); or a paused Deployment is resumed, which rolls out whatever was changed while it was paused."},
 	{"KB117", "pdb-block", High, "A PodDisruptionBudget allows no voluntary disruption (maxUnavailable 0 or 0%, minAvailable 100%, however spelled) or selects every pod of its namespace: node drains and cluster upgrades stop at those pods."},
+	{"KB118", "removes-container-or-port", High, "A container or an init container is removed from a Pod or from the pod template of a Deployment, ReplicaSet, StatefulSet, DaemonSet, Job or CronJob: that process stops (on the next rollout, or in the jobs a CronJob creates from now on). Warn when only a named container port is removed: a Service that targets that name no longer has it. Adding a container or a port, reordering, an image change, and a port with no name do not fire."},
 	{"KB119", "exposure", High, "A Service is made reachable from outside its pods' usual path: type LoadBalancer, NodePort or ExternalName, externalIPs (with them every pod's traffic to those addresses goes to the Service, CVE-2020-8554), or a change of type, externalIPs, load balancer source ranges or external name; a Service named kubernetes (outside default) or kube-dns (outside kube-system) is created, which pods of its namespace take for the API server or DNS; an Ingress is created, or its hosts, TLS or backends change; an EndpointSlice or Endpoints is written that sets where an existing or future Service's traffic goes (high when it names addresses that are not pods, or is not the controller's); a Gateway API Gateway or route (HTTPRoute, GRPCRoute, TCPRoute, TLSRoute, UDPRoute) is written."},
 	{"KB120", "autoscaler-limits", High, "A HorizontalPodAutoscaler is created (from then on it sets the target's replicas, down too), or its minimum or maximum goes down, or its target or its metrics (what it scales on, and at which value) change."},
 	{"KB121", "cluster-config", High, "A ConfigMap the cluster itself reads is created, changed or deleted: aws-auth (critical: on EKS it maps IAM identities to groups such as system:masters), coredns, kube-proxy, kubeadm-config, kubelet-config, extension-apiserver-authentication in kube-system, cluster-info in kube-public."},
@@ -93,8 +94,10 @@ var Rules = []RuleInfo{
 	{"KB129", "network-deny-all", High, "A NetworkPolicy is created or changed so that it allows no incoming or no outgoing traffic for the pods it selects (counted; every pod of the namespace when its selector is empty)."},
 	{"KB130", "default-storageclass", High, "The default StorageClass is deleted or loses its default annotation: claims that name no class stay Pending."},
 	{"KB131", "rbac-escalation", Critical, "A binding grants a powerful role (cluster-admin, admin, edit, or any role whose rules are dangerous) or binds a broad group (system:authenticated, system:serviceaccounts, system:unauthenticated); or a Role or ClusterRole gains dangerous rules (*, escalate, bind, impersonate, pods/exec or attach (create or get), pods/ephemeralcontainers, serviceaccounts/token, nodes/proxy, CSR approval, webhook configurations, nonResourceURLs *) or an aggregate-to-admin/edit/view label. Reading Secrets, creating pods or workloads (they run as any service account of the namespace) and changing nodes are reported as high."},
+	{"KB132", "guardrail-change", High, "A guardrail is removed or weakened. High: a NetworkPolicy is deleted (the pods it selected are counted); a webhook is removed from a ValidatingWebhookConfiguration or MutatingWebhookConfiguration; a ValidatingAdmissionPolicy or its binding is deleted; a namespace's pod-security.kubernetes.io/enforce label is removed or relaxed (restricted to baseline or privileged, baseline to privileged). Critical: one of those webhook configurations is deleted, or a webhook's failurePolicy changes from Fail (the default when the field is absent) to Ignore. Editing a NetworkPolicy, rotating a webhook caBundle, adding a webhook, tightening pod-security, and audit or warn labels do not fire."},
 	{"KB141", "privileged-pod", High, "A Pod, or the pod template of a workload, reaches past its container: privileged, hostPID, hostNetwork or hostIPC, a hostPath volume, or a dangerous added capability (SYS_ADMIN, NET_ADMIN, SYS_PTRACE, ALL …). On an update it fires when such a template changes."},
 	{"KB133", "secret-change", Warn, "A Secret is created, changed or deleted; keys are named, values are never shown."},
+	{"KB134", "node-change", High, "A node is deleted, cordoned (spec.unschedulable set) or gains a NoExecute taint. A NoSchedule taint added on its own is a warning. Pods on a deleted node are not counted, because a pod is not owned by its node; controllers evict them afterwards. Uncordoning, removing a taint, a PreferNoSchedule taint, a label and a status update do not fire."},
 	{"KB135", "secret-erase", High, "A write to a Secret empties, shortens or removes a stored value, or empties or removes an annotation (lengths named, values never shown). The values in a Secret list kube-belay passed to the agent were emptied, so writing such a Secret back erases the real ones."},
 	{"KB154", "helm-record", High, "A Helm release record (a Secret of type helm.sh/release.v1) is written with content its stored revision does not have, or one kube-belay cannot read: the record tells Helm, the person's own Helm included, which objects the release manages (upgrade deletes the ones the new chart lacks, rollback re-applies them, uninstall deletes them) and which hooks to run. The finding lists the objects (kind, namespace, name) and hooks (event, kind, name). A new revision is compared with the stored revision before it: the same objects and identical hooks are info, objects no longer listed a warning; an added object, an added or changed hook, a pod spec that newly reaches its node or a changed RBAC object is high. A rewrite that changes only the status (pending to deployed, superseded, uninstalling) has none."},
 	{"KB155", "unknown-kind-delete", High, "A custom resource (any API group Kubernetes does not serve itself) is deleted: kube-belay does not know what its controller does then, and it may delete things outside the cluster."},
@@ -103,12 +106,9 @@ var Rules = []RuleInfo{
 	{"KB153", "server-warning", Warn, "The API server returned a warning on the dry run (Pod Security, deprecated API, a policy in warn mode)."},
 }
 
-// Planned rules from the design that v0.1 does not ship.
-var Planned = []RuleInfo{
-	{"KB118", "removes-container-or-port", Warn, "A container, or a named port a Service targets, is removed."},
-	{"KB132", "guardrail-change", Critical, "Webhook configurations, admission policies, Pod Security labels or NetworkPolicies are changed or removed."},
-	{"KB134", "node-change", High, "A node is deleted, cordoned or tainted."},
-}
+// Planned is empty. KB118, KB132 and KB134 shipped, narrower than the
+// design note: what they still do not cover is in docs/rules.md.
+var Planned []RuleInfo
 
 // Lookup returns a rule by id.
 func Lookup(id string) (RuleInfo, bool) {
@@ -233,6 +233,12 @@ func PossibleFor(r *classify.Request) []string {
 			ids = append(ids, "KB130")
 		case "policy/poddisruptionbudgets":
 			ids = append(ids, "KB127")
+		case "networking.k8s.io/networkpolicies",
+			"admissionregistration.k8s.io/validatingwebhookconfigurations",
+			"admissionregistration.k8s.io/mutatingwebhookconfigurations",
+			"admissionregistration.k8s.io/validatingadmissionpolicies",
+			"admissionregistration.k8s.io/validatingadmissionpolicybindings":
+			ids = append(ids, "KB132")
 		}
 	default:
 		if r.Group == "rbac.authorization.k8s.io" {
@@ -254,6 +260,9 @@ func PossibleFor(r *classify.Request) []string {
 		if workloads[r.Resource] || r.Subresource == "scale" {
 			ids = append(ids, "KB114", "KB115", "KB116", "KB124", "KB125")
 		}
+		if r.Subresource == "" && (workloads[r.Resource] || r.Resource == "pods" || r.Resource == "jobs" || r.Resource == "cronjobs") {
+			ids = append(ids, "KB118")
+		}
 		switch gr {
 		case "apps/statefulsets":
 			// A scale-down with whenScaled Delete destroys claims.
@@ -265,7 +274,14 @@ func PossibleFor(r *classify.Request) []string {
 			ids = append(ids, "KB129")
 		case "storage.k8s.io/storageclasses":
 			ids = append(ids, "KB130")
+		case "admissionregistration.k8s.io/validatingwebhookconfigurations",
+			"admissionregistration.k8s.io/mutatingwebhookconfigurations",
+			"namespaces":
+			ids = append(ids, "KB132")
 		}
+	}
+	if gr == "nodes" && r.Subresource != "status" {
+		ids = append(ids, "KB134")
 	}
 	if gr == "configmaps" && clusterConfigMaps[r.Namespace+"/"+r.Name] != "" {
 		ids = append(ids, "KB121")
@@ -462,6 +478,9 @@ func (c *checker) updates() {
 		c.images(before, after)
 		c.resources(before, after)
 		c.rolloutAllAtOnce(before, after)
+		c.removedContainers(before, after)
+		c.guardrailWrite(before, after)
+		c.nodeChanged(before, after)
 	}
 	if c.in.Req.Subresource == "scale" {
 		c.scale(before, after, kobj.Str(before, "kind"))

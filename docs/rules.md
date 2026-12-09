@@ -75,6 +75,7 @@ weakens nothing (a weaker one must be named), else its built-in defaults (`kube-
 | KB115 | the pod template changes with `strategy: Recreate` | high |
 | KB116 | the pod template changes: rolling restart (image changes named; `kubectl rollout restart` named as such); a paused Deployment is resumed (it rolls out whatever was changed while it was paused) | info |
 | KB117 | a PodDisruptionBudget allows no voluntary disruption (`0`, `"0%"`, `"100%"`, however spelled: `"00%"`, `"0100%"`) or selects every pod of its namespace (drains stop); an integer `minAvailable` equal to the replicas is not judged | high |
+| KB118 | a container or an init container is removed from a Pod or a workload's pod template (the process stops on the next rollout; a CronJob's future jobs no longer run it). Warn when only a named container port is removed | high; warn for the port |
 | KB119 | a Service of type LoadBalancer, NodePort or ExternalName, with externalIPs, or a change of these; a new Service named `kubernetes` (outside default) or `kube-dns` (outside kube-system); an Ingress created or its hosts, TLS or backends changed; an EndpointSlice labelled for a Service or an Endpoints written (where that Service's traffic goes); a Gateway API Gateway or route written | high (an EndpointSlice or Endpoints the controller wrote, with Pod references only: warn) |
 | KB120 | an HPA is created, or its minimum or maximum goes down, or its target or its metrics (what it scales on and the target value) change | high |
 | KB121 | `aws-auth`, `coredns`, `kube-proxy`, `kubeadm-config`, `kubelet-config` or `extension-apiserver-authentication` in kube-system, or `cluster-info` in kube-public, is created, changed or deleted | high (`aws-auth`: critical) |
@@ -88,8 +89,10 @@ weakens nothing (a weaker one must be named), else its built-in defaults (`kube-
 | KB129 | a NetworkPolicy allows no incoming or no outgoing traffic for the pods it selects (counted; every pod of the namespace when its selector is empty) | high |
 | KB130 | the default StorageClass is deleted or loses its default annotation | high |
 | KB131 | a binding grants cluster-admin, admin, edit or a role with dangerous rules, or binds a broad group; a role gains `*`, escalate, bind, impersonate, pods/exec or attach (create or get), pods/ephemeralcontainers, token minting, nodes/proxy, CSR approval, webhook changes or an aggregation label | critical (reading Secrets, creating pods or workloads, changing nodes: high) |
+| KB132 | a guardrail is removed or weakened: a NetworkPolicy deleted (pods it selected, counted); a webhook removed from a validating or mutating webhook configuration; a ValidatingAdmissionPolicy or its binding deleted; `pod-security.kubernetes.io/enforce` removed or relaxed. Critical when the webhook configuration itself is deleted, or a webhook's `failurePolicy` goes from Fail (the default) to Ignore | high; critical for a deleted webhook configuration and for Fail → Ignore |
 | KB141 | a Pod or a workload's pod template is privileged, uses hostPID/hostNetwork/hostIPC or a hostPath volume, or adds a dangerous capability; on an update, when such a template changes | high |
 | KB133 | a Secret is created, changed or deleted (keys named, values never shown) | warn |
+| KB134 | a node is deleted, cordoned, or gains a NoExecute taint. A NoSchedule taint on its own is a warning. Pods on a deleted node are not counted: a pod is not owned by its node | high; warn for NoSchedule alone |
 | KB135 | a write empties, shortens or removes a stored Secret value, or empties or removes an annotation (lengths named) | high |
 | KB151 | the API server refuses the write in the dry run; nothing is sent | info |
 | KB152 | the write could not be simulated (a webhook without dry-run support, a timeout, an aggregated API) | critical when the write could be (any delete, RBAC), else high |
@@ -102,12 +105,15 @@ KB105…), with which controller starts a new one. `[r]` is not offered for it. 
 PodDisruptionBudget does not allow right now is answered with a 403 naming the budget, without asking
 ([how-it-works.md](how-it-works.md#kubectl-drain)).
 
-The rules from KB122 to KB130 and KB155 are new in v0.3.0. Where a rule needs the live cluster (the
-claims of a StatefulSet, the autoscalers, the pods a selector picks) kube-belay reads it with your credentials, reads
+The rules from KB122 to KB130 and KB155 are new in v0.3.0. KB118, KB132 and KB134 are in this tree and not in a
+release yet. Where a rule needs the live cluster (the
+claims of a StatefulSet, the autoscalers, the pods a selector picks, including a NetworkPolicy being deleted) kube-belay reads it with your credentials, reads
 only; when it cannot, a StatefulSet scale-down says that data loss is not ruled out (KB102), and the others say less,
 never "no risk" for data.
 
-Planned, not in this version: KB118 removed containers or ports, KB132 changes to
-webhooks, admission policies and NetworkPolicies (a deleted NetworkPolicy has no finding), KB134 node changes. Not modelled at all: what operators, Helm hooks, webhooks with side effects or your
+Not a finding, on purpose: adding a container or a port, an image change, a port with no name, a NetworkPolicy that is
+edited rather than deleted (and is not deny-all, which is KB129), a webhook's certificate or rules, an admission
+policy whose rules are edited, pod-security audit or warn labels, tightening `enforce`, uncordoning a node, removing
+a taint, a PreferNoSchedule taint. Not modelled at all: what operators, Helm hooks, webhooks with side effects or your
 application do after a change. The blast radius of a delete is worked out from the live cluster in phases with a
 2-second budget each; when one runs out, the numbers say "at least" and KB109 says so.

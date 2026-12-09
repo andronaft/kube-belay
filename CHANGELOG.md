@@ -4,6 +4,12 @@
 
 ### New
 
+- Three consequence rules for writes that said "no known risk": **KB118** a container, init container or named
+  container port removed; **KB132** a guardrail removed or weakened (a NetworkPolicy deleted, a validating or mutating
+  webhook removed or set to `failurePolicy: Ignore`, an admission policy or its binding deleted, pod-security
+  `enforce` relaxed); **KB134** a node deleted, cordoned, or given a NoSchedule or NoExecute taint. Everyday edits
+  stay quiet: adding a container, an image bump, a webhook certificate rotation, tightening pod-security, uncordoning.
+  Deleting a webhook configuration, and Fail → Ignore, are critical (the word `yes`). [docs/rules.md](docs/rules.md).
 - The session summary (printed when `serve` stops, in observe mode too, and by `log --summary`) lists the first ten
   writes with a high or critical finding: request number, action, object, its most severe findings and what became of
   it. A day of `serve --observe` now ends with the writes that would have hurt, not only counts.
