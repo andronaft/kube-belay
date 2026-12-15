@@ -14,7 +14,7 @@ permissions:
 
 # Keep in step with release.yml.
 env:
-  GO_VERSION: "1.27.4"
+  GO_VERSION: "1.27.5"
   GOTOOLCHAIN: local
   GOVULNCHECK_VERSION: v1.9.0
 

@@ -16,7 +16,7 @@ permissions: {}
 # it; docs/verify.md rebuilds with it). GOTOOLCHAIN=local: go.mod cannot
 # switch it. Keep GO_VERSION in step with vuln.yml.
 env:
-  GO_VERSION: "1.27.4"
+  GO_VERSION: "1.27.5"
   GOTOOLCHAIN: local
   GORELEASER_VERSION: v2.20.2
   GOVULNCHECK_VERSION: v1.9.0
