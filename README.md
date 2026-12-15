@@ -10,6 +10,9 @@ installs nothing in the cluster. No model judges anything: the explanations come
 
 It is a seat belt for cooperative agents, **not a security boundary**: see [what it is not](#what-it-is-not).
 
+Project page: [zhukovskyi.space/tools/kube-belay](https://zhukovskyi.space/tools/kube-belay/). The story behind it:
+[What would my AI agent's kubectl write break?](https://zhukovskyi.space/blog/ai-agent-kubectl-what-would-break/)
+
 <p align="center"><img src="docs/img/preview.gif" alt="A terminal: kubectl get shows a deployment and a PersistentVolumeClaim in namespace shop; kube-belay preview -- kubectl delete namespace shop reports that nothing was changed, that the delete would take 10 more objects with it, KB101 critical, KB102 the volume's data is destroyed because its reclaim policy is Delete, KB104 stops 4 pods; then kubectl get ns shop shows the namespace is still Active" width="900"></p>
 
 From a real run ([docs/try.md](docs/try.md)): the agent asked to change a Service, and this is what you see:
@@ -162,6 +165,8 @@ server would store, not what controllers, operators or Helm hooks do next.
 By the same author: [k8s-guardian](https://github.com/andronaft/k8s-guardian) explains manifests in CI;
 kube-belay explains the exact write an agent sends to a live cluster. Other tools: [docs/related-work.md](docs/related-work.md).
 First questions (why not read-only, a sandbox, `kubectl diff`): [docs/faq.md](docs/faq.md). All documentation: [docs/](docs/README.md).
+
+Made by [Andrii Zhukovskyi](https://zhukovskyi.space/). More tools: [zhukovskyi.space/tools](https://zhukovskyi.space/tools/).
 
 *A belayer is the climbing partner who holds the rope and catches you when you fall.*
 

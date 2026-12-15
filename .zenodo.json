@@ -1,0 +1,36 @@
+{
+  "title": "kube-belay: see what an AI agent's kubectl or helm write would break",
+  "description": "<p>A local proxy between an AI agent and a Kubernetes cluster: every kubectl or helm write is dry-run on the API server, explained in plain words and held until the user approves it.</p><p>Project page: <a href=\"https://zhukovskyi.space/tools/kube-belay/\">https://zhukovskyi.space/tools/kube-belay/</a></p>",
+  "upload_type": "software",
+  "creators": [
+    {
+      "name": "Zhukovskyi, Andrii"
+    }
+  ],
+  "license": "Apache-2.0",
+  "keywords": [
+    "kubernetes",
+    "kubectl",
+    "helm",
+    "ai-agents",
+    "guardrails",
+    "human-in-the-loop",
+    "dry-run",
+    "mcp",
+    "sre",
+    "platform-engineering"
+  ],
+  "related_identifiers": [
+    {
+      "identifier": "https://zhukovskyi.space/tools/kube-belay/",
+      "relation": "isDocumentedBy",
+      "resource_type": "publication-other",
+      "scheme": "url"
+    },
+    {
+      "identifier": "https://github.com/andronaft/kube-belay",
+      "relation": "isSupplementTo",
+      "scheme": "url"
+    }
+  ]
+}
