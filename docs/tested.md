@@ -320,7 +320,7 @@ The person runs the [check list](sandbox.md#the-check-list-you-run-by-hand) and 
 
 ## Removed processes and guardrails
 
-Not in a release yet. Three rules for writes that said "no known risk": a container or a named port removed (KB118),
+Released in v0.4.0. Three rules for writes that said "no known risk": a container or a named port removed (KB118),
 a guardrail removed or weakened (KB132), a node deleted, cordoned or tainted (KB134). Narrower than the design note
 on purpose: an image bump, a webhook caBundle, tightening pod-security, uncordoning and a PreferNoSchedule taint
 stay quiet. Tests: unit (`internal/consequence`) and envtest (a real kube-apiserver, the real kubectl; no
@@ -332,6 +332,17 @@ by hand). Not run on kind, and not with a real agent.
 | W4-1 | KB118: `kubectl patch` removes container `sidecar` (high: it stops on the next rollout) and named port `http` (warn); `kubectl set image` to a fixed tag has no KB118. An init container, a CronJob, a Pod, a renamed port, an added container, a reorder and a port with no name are unit only | `consequence` `TestContainerRemoved`, `TestNamedPortRemoved`, `TestContainerEditsStayQuiet`; envtest `TestW4RemovedAndGuardrails` | unit, envtest |
 | W4-2 | KB132: deleting NetworkPolicy `db` names the 3 pods its selector matches and says another policy might still cover them (high, not critical). `enforce` restricted → privileged is named. A webhook configuration deleted and `failurePolicy` Fail → Ignore are critical; removing one webhook is high; a caBundle change, a new webhook, tightening `enforce` and an audit label are quiet. Unit only for the webhook and the admission policy | `consequence` `TestNetworkPolicyDeleted`, `TestWebhookGuardrail`, `TestPodSecurityRelaxed`; envtest `TestW4RemovedAndGuardrails` | unit; envtest for the NetworkPolicy and the label |
 | W4-3 | KB134: `kubectl cordon` (high), `taint` NoSchedule (warn), NoExecute (high, pods that do not tolerate it are evicted), PreferNoSchedule and `uncordon` quiet, `delete node` says the pods are not in the blast radius because a pod is not owned by its node | `consequence` `TestNodeChanged`; envtest `TestW4RemovedAndGuardrails` | unit, envtest |
+
+## What a pod is handed
+
+Released in v0.4.0. KB142 (a container can newly read a Secret) and KB143 (the pods run as a service account with
+dangerous rights). Tests: unit and envtest (a real kube-apiserver v1.34.1 and kubectl). Not run on kind, with Helm
+charts of real operators, on a cluster with thousands of bindings, or with a real agent.
+
+| # | What | Test(s) | Proven on |
+|---|---|---|---|
+| W5-1 | KB142: a pod with `envFrom` a Secret, a key added to a Deployment by patch; the value is not in the prompt. Only new keys are named; a new sidecar that reads a Secret the workload already used, volumes, projected volumes, init containers, CronJob and ReplicationController are unit only. An image change, fewer keys and an `imagePullSecret` are quiet | `consequence` `TestPodReadsSecret`, `TestPodAccessReview`; envtest `TestW5PodAccess` | unit, envtest |
+| W5-2 | KB143: a pod, and `kubectl set serviceaccount`, with an account bound to `edit` in its namespace. Quiet: an account with no binding, one with `automountServiceAccountToken: false`, `kubectl run` as `default` with the API server's own bindings, `kubectl set image`. Bindings through a user name, through groups and in another namespace, a role that is gone, a list cut after its first page, and refused reads (info, or "at least") are unit only | `consequence` `TestServiceAccountPower`; `blast` `TestAccountPower`, `TestAccountPowerPartialLists`; envtest `TestW5PodAccess` | unit, envtest |
 
 ## Round 1: the first run (part B) and its tests
 

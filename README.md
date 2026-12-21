@@ -42,7 +42,7 @@ not: [docs/packages.md](docs/packages.md).
 **The release binary** (macOS and Linux, amd64 and arm64):
 
 ```bash
-V=0.3.0; A=kube-belay_${V}_darwin_arm64.tar.gz     # or linux, amd64
+V=0.4.0; A=kube-belay_${V}_darwin_arm64.tar.gz     # or linux, amd64
 curl -LO https://github.com/andronaft/kube-belay/releases/download/v$V/$A
 curl -LO https://github.com/andronaft/kube-belay/releases/download/v$V/checksums.txt
 shasum -a 256 --ignore-missing -c checksums.txt     # Linux: sha256sum --ignore-missing -c checksums.txt
@@ -96,8 +96,8 @@ impersonation are refused. Every other write is shown with what the rules below 
 | Deletes | KB101–KB109, KB127, KB132, KB134, KB155 | a namespace with its objects counted by kind; a PVC whose volume has reclaim policy Delete (the disk and its data go); pods stopped; a Service left with no pods; a PDB; a NetworkPolicy; a node; a custom resource |
 | Workloads and traffic | KB111–KB118, KB122–KB125, KB128 | a Service's selector or ports, with pods behind it before → after; replicas to 0 or down by half; a container or a named port removed; a StatefulSet scale-down and the claims it deletes; `:latest`; limits lowered; `maxUnavailable` that covers every replica; a scale an HPA will undo |
 | Exposure and cluster config | KB119–KB121, KB126, KB129, KB130, KB132, KB134 | LoadBalancer, NodePort, externalIPs, Ingress, Gateway API; an HPA's limits; `aws-auth`, `coredns` and friends; a finalizer removed; NetworkPolicy default-deny or deleted; a webhook removed or set to failurePolicy Ignore; pod-security enforce relaxed; a node cordoned or tainted; the default StorageClass |
-| RBAC and pod security | KB131, KB141 | a binding to cluster-admin; a role gaining escalate, impersonate or pods/exec; privileged pods, hostPath, host namespaces |
-| Secrets | KB133, KB135 | keys named, values never shown; a write that erases a stored value |
+| RBAC and pod security | KB131, KB141, KB143 | a binding to cluster-admin; a role gaining escalate, impersonate or pods/exec; privileged pods, hostPath, host namespaces; pods that run as a service account with such rights |
+| Secrets | KB133, KB135, KB142 | keys named, values never shown; a write that erases a stored value; a container that can newly read a Secret |
 | The dry run itself, Helm | KB151–KB154 | refused by the API server; could not be simulated; API server warnings; a Helm release record and what it tells Helm to manage and run |
 
 The full list with severities, and the `belay.yaml` policy that turns findings into allow, ask or deny:
@@ -148,7 +148,7 @@ server would store, not what controllers, operators or Helm hooks do next.
 
 ## Status and trust
 
-- **v0.3.0 is a pre-release**, for macOS and Linux. What is proven and how: [docs/tested.md](docs/tested.md).
+- **v0.4.0 is a pre-release**, for macOS and Linux. What is proven and how: [docs/tested.md](docs/tested.md).
 - **Tested** against a real kube-apiserver with the real kubectl (envtest), `kubectl drain` with a blocking PDB
   included, and on kind in CI with a real kubelet and controllers: a GC cascade matched the listed blast radius,
   Service traffic stopped as said, an HPA clamp, an exec-credential plugin (simulated, mechanically), token Secrets,
@@ -157,7 +157,7 @@ server would store, not what controllers, operators or Helm hooks do next.
   the real-agent runs used one model; Helm hooks; Windows. More: [docs/status.md](docs/status.md).
 - **Releases:** from v0.2.0 on they are built in GitHub Actions: `checksums.txt` is signed (cosign, keyless), each
   archive has build provenance and an SBOM, and a rebuild from the tag gives the same binaries. How to check a
-  download: [docs/verify.md](docs/verify.md) or `make verify-release TAG=v0.3.0`. v0.1.0 was built on the author's
+  download: [docs/verify.md](docs/verify.md) or `make verify-release TAG=v0.4.0`. v0.1.0 was built on the author's
   machine and is not signed.
 
 ## Related

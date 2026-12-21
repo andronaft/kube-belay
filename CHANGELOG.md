@@ -1,9 +1,17 @@
 # Changelog
 
-## Unreleased
+## v0.4.0 (2026-12-21)
+
+What a pod is handed: the Secrets it can read and the power of its service account. Removed containers and guardrails
+no longer say "no known risk". The release binaries are built with Go 1.27.5 and `golang.org/x/net` v0.64.0.
 
 ### New
 
+- Two consequence rules for a way around the guard on Secrets and RBAC. **KB142** (warn) names the Secrets, with keys
+  and never values, that a container can newly read: a pod that prints one puts it in its log, and reading a log does
+  not ask. **KB143** (high) says what the service account of new pods may do (`cluster-admin`, `edit`, reading
+  Secrets, exec …), from the RoleBindings and ClusterRoleBindings of the live cluster, those through groups and in
+  other namespaces included. An image change, a scale, a restart, and an account without dangerous roles stay quiet.
 - Three consequence rules for writes that said "no known risk": **KB118** a container, init container or named
   container port removed; **KB132** a guardrail removed or weakened (a NetworkPolicy deleted, a validating or mutating
   webhook removed or set to `failurePolicy: Ignore`, an admission policy or its binding deleted, pod-security
@@ -14,8 +22,15 @@
   writes with a high or critical finding: request number, action, object, its most severe findings and what became of
   it. A day of `serve --observe` now ends with the writes that would have hurt, not only counts.
 
+### Security
+
+- `golang.org/x/net` v0.64.0 and Go 1.27.5: `govulncheck` failed on the older versions.
+
 ### Changed
 
+- KB131 and KB143 name a role that can list every resource (it reads Secrets too; it had no finding when it lacked
+  `get`), name the Secrets of a role limited by `resourceNames`, and no longer call a role dangerous that may only
+  impersonate `userextras`.
 - The krew plugin `belay` is in krew-index (kubernetes-sigs/krew-index#6772, merged 03.12.2026): `kubectl krew install
   belay`. The README and the docs say so; an install from the index has not been tried yet.
 - `preview --fail-on` also exits 3 when the client failed before it sent any write, or was stopped (`--settle`,
