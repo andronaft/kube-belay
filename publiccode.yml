@@ -3,8 +3,8 @@ publiccodeYmlVersion: "0.4"
 name: kube-belay
 url: "https://github.com/andronaft/kube-belay"
 landingURL: "https://zhukovskyi.space/tools/kube-belay/"
-releaseDate: "2026-11-29"
-softwareVersion: "0.3.0"
+releaseDate: "2026-12-21"
+softwareVersion: "0.4.0"
 
 developmentStatus: stable
 

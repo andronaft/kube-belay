@@ -91,6 +91,8 @@ weakens nothing (a weaker one must be named), else its built-in defaults (`kube-
 | KB131 | a binding grants cluster-admin, admin, edit or a role with dangerous rules, or binds a broad group; a role gains `*`, escalate, bind, impersonate, pods/exec or attach (create or get), pods/ephemeralcontainers, token minting, nodes/proxy, CSR approval, webhook changes or an aggregation label | critical (reading Secrets, creating pods or workloads, changing nodes: high) |
 | KB132 | a guardrail is removed or weakened: a NetworkPolicy deleted (pods it selected, counted); a webhook removed from a validating or mutating webhook configuration; a ValidatingAdmissionPolicy or its binding deleted; `pod-security.kubernetes.io/enforce` removed or relaxed. Critical when the webhook configuration itself is deleted, or a webhook's `failurePolicy` goes from Fail (the default) to Ignore | high; critical for a deleted webhook configuration and for Fail → Ignore |
 | KB141 | a Pod or a workload's pod template is privileged, uses hostPID/hostNetwork/hostIPC or a hostPath volume, or adds a dangerous capability; on an update, when such a template changes | high |
+| KB142 | a container of a Pod or a workload's pod template can read a Secret, or a key of one, that it could not read before (`env`, `envFrom`, a secret or projected volume it mounts), on create too: what it prints can be read in the pod's log, and a log is a read, which does not ask by default. Keys are named, values never shown | warn |
+| KB143 | the pods of a created workload, or of one whose service account changes, run as an account that holds `cluster-admin`, `admin`, `edit` or a role KB131 calls dangerous: bound by name, as a user or through a group, in the whole cluster or any namespace | high; info when the bindings or a role could not be read |
 | KB133 | a Secret is created, changed or deleted (keys named, values never shown) | warn |
 | KB134 | a node is deleted, cordoned, or gains a NoExecute taint. A NoSchedule taint on its own is a warning. Pods on a deleted node are not counted: a pod is not owned by its node | high; warn for NoSchedule alone |
 | KB135 | a write empties, shortens or removes a stored Secret value, or empties or removes an annotation (lengths named) | high |
@@ -105,15 +107,18 @@ KB105…), with which controller starts a new one. `[r]` is not offered for it. 
 PodDisruptionBudget does not allow right now is answered with a 403 naming the budget, without asking
 ([how-it-works.md](how-it-works.md#kubectl-drain)).
 
-The rules from KB122 to KB130 and KB155 are new in v0.3.0. KB118, KB132 and KB134 are in this tree and not in a
-release yet. Where a rule needs the live cluster (the
+The rules from KB122 to KB130 and KB155 came with v0.3.0; KB118, KB132, KB134, KB142 and KB143
+are new in v0.4.0. Where a rule needs the live cluster (the
 claims of a StatefulSet, the autoscalers, the pods a selector picks, including a NetworkPolicy being deleted) kube-belay reads it with your credentials, reads
 only; when it cannot, a StatefulSet scale-down says that data loss is not ruled out (KB102), and the others say less,
 never "no risk" for data.
 
-Not a finding, on purpose: adding a container or a port, an image change, a port with no name, a NetworkPolicy that is
+Not a finding, on purpose: an `imagePullSecret`, an image change on a workload that already had its Secrets and its
+service account, adding a container or a port, a port with no name, a NetworkPolicy that is
 edited rather than deleted (and is not deny-all, which is KB129), a webhook's certificate or rules, an admission
 policy whose rules are edited, pod-security audit or warn labels, tightening `enforce`, uncordoning a node, removing
-a taint, a PreferNoSchedule taint. Not modelled at all: what operators, Helm hooks, webhooks with side effects or your
+a taint, a PreferNoSchedule taint. KB142 and KB143 do not see: a sidecar that reads another
+container's environment through `shareProcessNamespace`, a changed command in a container that already had the Secret,
+a CSI secrets volume, a projected token for another audience that a cluster still accepts, an authorizer other than RBAC. Not modelled at all: what operators, Helm hooks, webhooks with side effects or your
 application do after a change. The blast radius of a delete is worked out from the live cluster in phases with a
 2-second budget each; when one runs out, the numbers say "at least" and KB109 says so.

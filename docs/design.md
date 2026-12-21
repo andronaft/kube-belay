@@ -543,7 +543,7 @@ watch per object, or the audit log of the API server, would see more and is for 
   status socket; `policy explain`; `init claude`.
 - Helm release-aware review (one review of a whole release); a list of a whole `kubectl apply` before its first write
   (kubectl sends one write at a time and waits, so v0.1 offers `[r]` instead).
-- Rules KB118, KB132, KB134; ServiceAccount power summaries for workloads; managedFields owners for
+- Rules KB118, KB132, KB134; ServiceAccount power summaries for workloads (all shipped in v0.4.0); managedFields owners for
   `force` server-side apply; consumers of a changed ConfigMap.
 - resourceVersion / uid preconditions on the forwarded request (v0.1 re-reads right before forwarding instead).
 - A release: `.goreleaser.yaml` and a draft krew manifest are prepared (round 3), nothing is published; no Homebrew

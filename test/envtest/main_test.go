@@ -334,13 +334,12 @@ func (e *Env) namespace(t *testing.T, name string) string {
 	return name
 }
 
-var adminKCOnce sync.Once
-var adminKC string
-
 // adminKubeconfig writes the envtest admin credentials for setup steps that
-// must not go through kube-belay.
+// must not go through kube-belay. Each Env has its own file: a test's own Env
+// removes its folder, and the others still need theirs.
 func (e *Env) adminKubeconfig(t *testing.T) string {
-	adminKCOnce.Do(func() {
+	adminKC := filepath.Join(filepath.Dir(e.agentKC), "admin.kubeconfig")
+	if _, err := os.Stat(adminKC); err != nil {
 		cfg := e.admin
 		kc := fmt.Sprintf(`apiVersion: v1
 kind: Config
@@ -349,9 +348,10 @@ users: [{name: e, user: {client-certificate-data: %q, client-key-data: %q}}]
 contexts: [{name: e, context: {cluster: e, user: e}}]
 current-context: e
 `, cfg.Host, b64(cfg.CAData), b64(cfg.CertData), b64(cfg.KeyData))
-		adminKC = filepath.Join(filepath.Dir(e.agentKC), "admin.kubeconfig")
-		os.WriteFile(adminKC, []byte(kc), 0o600)
-	})
+		if err := os.WriteFile(adminKC, []byte(kc), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	return adminKC
 }
 
