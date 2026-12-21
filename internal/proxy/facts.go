@@ -20,7 +20,7 @@ var scaled = map[string]bool{"deployments": true, "statefulsets": true, "replica
 // liveFacts reads what the wave 2 rules need from the cluster for a create,
 // update or patch whose dry run was accepted (reads only, with the blast
 // budget): what a StatefulSet scale-down stops and deletes, the autoscaler
-// that owns the replicas, the pods a NetworkPolicy selects, and the delete
+// that owns the replicas, what the pods' service account may do, the pods a NetworkPolicy selects, and the delete
 // that removing the last finalizer finishes.
 func (s *Server) liveFacts(ctx context.Context, p *request, in *consequence.Input) {
 	req, before, after := p.req, p.sim.Before, p.sim.After
@@ -59,6 +59,15 @@ func (s *Server) liveFacts(ctx context.Context, p *request, in *consequence.Inpu
 			if err == nil && code == http.StatusOK && approve.GenuineHelmRecord(prev, rel, ns) {
 				in.HelmPrev = prev
 			}
+		}
+	}
+	if sa := consequence.NewAccount(before, after); sa != "" {
+		ns := kobj.Namespace(after)
+		if ns == "" {
+			ns = req.Namespace
+		}
+		if consequence.AsksForToken(after) || !s.Blast.GivesNoToken(ctx, ns, sa) {
+			in.Account = s.Blast.AccountPower(ctx, ns, sa)
 		}
 	}
 	if req.GroupResource() == "networking.k8s.io/networkpolicies" {

@@ -96,6 +96,8 @@ var Rules = []RuleInfo{
 	{"KB131", "rbac-escalation", Critical, "A binding grants a powerful role (cluster-admin, admin, edit, or any role whose rules are dangerous) or binds a broad group (system:authenticated, system:serviceaccounts, system:unauthenticated); or a Role or ClusterRole gains dangerous rules (*, escalate, bind, impersonate, pods/exec or attach (create or get), pods/ephemeralcontainers, serviceaccounts/token, nodes/proxy, CSR approval, webhook configurations, nonResourceURLs *) or an aggregate-to-admin/edit/view label. Reading Secrets, creating pods or workloads (they run as any service account of the namespace) and changing nodes are reported as high."},
 	{"KB132", "guardrail-change", High, "A guardrail is removed or weakened. High: a NetworkPolicy is deleted (the pods it selected are counted); a webhook is removed from a ValidatingWebhookConfiguration or MutatingWebhookConfiguration; a ValidatingAdmissionPolicy or its binding is deleted; a namespace's pod-security.kubernetes.io/enforce label is removed or relaxed (restricted to baseline or privileged, baseline to privileged). Critical: one of those webhook configurations is deleted, or a webhook's failurePolicy changes from Fail (the default when the field is absent) to Ignore. Editing a NetworkPolicy, rotating a webhook caBundle, adding a webhook, tightening pod-security, and audit or warn labels do not fire."},
 	{"KB141", "privileged-pod", High, "A Pod, or the pod template of a workload, reaches past its container: privileged, hostPID, hostNetwork or hostIPC, a hostPath volume, or a dangerous added capability (SYS_ADMIN, NET_ADMIN, SYS_PTRACE, ALL …). On an update it fires when such a template changes."},
+	{"KB142", "pod-reads-secret", Warn, "A container of a Pod or of a workload's pod template can read a Secret, or a key of one, that it could not read before (env, envFrom, a secret or projected volume it mounts): on create, or when an update adds the reference or the container. What the container prints of it can be read in the pod's log, which is a read and does not ask by default. Names and keys are shown, never values. An imagePullSecret does not fire."},
+	{"KB143", "service-account-power", High, "The pods of a new Pod or workload, or of one whose service account changes, run as a service account that holds dangerous permissions (cluster-admin, admin, edit, or a role KB131 calls dangerous), bound by name or through a group, in any namespace: code in those pods can use them without passing through kube-belay. Info when kube-belay could not read the bindings or a role. Pods that get no token (automountServiceAccountToken false on the pod or its account) do not fire."},
 	{"KB133", "secret-change", Warn, "A Secret is created, changed or deleted; keys are named, values are never shown."},
 	{"KB134", "node-change", High, "A node is deleted, cordoned (spec.unschedulable set) or gains a NoExecute taint. A NoSchedule taint added on its own is a warning. Pods on a deleted node are not counted, because a pod is not owned by its node; controllers evict them afterwards. Uncordoning, removing a taint, a PreferNoSchedule taint, a label and a status update do not fire."},
 	{"KB135", "secret-erase", High, "A write to a Secret empties, shortens or removes a stored value, or empties or removes an annotation (lengths named, values never shown). The values in a Secret list kube-belay passed to the agent were emptied, so writing such a Secret back erases the real ones."},
@@ -162,6 +164,9 @@ type Input struct {
 	// AutoscalersUnknown is set when the autoscalers were looked for and
 	// could not be listed in full (an error, more than one page).
 	AutoscalersUnknown bool
+	// Account is what RBAC lets the service account do that the pods of a
+	// created or changed workload newly run as.
+	Account *blast.AccountPower
 	// Selected is the pods a NetworkPolicy being written, or a
 	// PodDisruptionBudget being deleted, selects.
 	Selected *blast.Selected
@@ -203,6 +208,13 @@ func worst(ids []string, min Severity) Severity {
 		}
 	}
 	return s
+}
+
+// podKinds are the resources that carry a pod spec (PodSpecOf).
+var podKinds = map[string]bool{
+	"pods": true, "replicationcontrollers": true, "podtemplates": true,
+	"apps/deployments": true, "apps/replicasets": true, "apps/statefulsets": true, "apps/daemonsets": true,
+	"batch/jobs": true, "batch/cronjobs": true,
 }
 
 // PossibleFor is every rule that could fire for a write of this kind. When
@@ -262,6 +274,9 @@ func PossibleFor(r *classify.Request) []string {
 		}
 		if r.Subresource == "" && (workloads[r.Resource] || r.Resource == "pods" || r.Resource == "jobs" || r.Resource == "cronjobs") {
 			ids = append(ids, "KB118")
+		}
+		if r.Subresource == "" && podKinds[gr] {
+			ids = append(ids, "KB142", "KB143")
 		}
 		switch gr {
 		case "apps/statefulsets":
@@ -474,6 +489,8 @@ func (c *checker) updates() {
 	kind := kobj.Kind(after)
 	if c.in.Req.Subresource == "" {
 		c.privileged(before, after)
+		c.podSecrets(before, after)
+		c.podAccount(before, after)
 		c.finalizers(before, after)
 		c.images(before, after)
 		c.resources(before, after)
@@ -957,6 +974,11 @@ func dangers(role map[string]any) []danger {
 			out = append(out, danger{"every verb on " + strings.Join(res, ","), High})
 		}
 		for _, v := range []string{"escalate", "bind", "impersonate"} {
+			// Impersonating only an "extra" field (userextras/scopes…) does
+			// nothing without a user, group, account or uid to go with it.
+			if v == "impersonate" && len(res) > 0 && !on("users", "groups", "serviceaccounts", "uids") {
+				continue
+			}
 			if contains(verbs, v) {
 				out = append(out, danger{"verb " + v, Critical})
 			}
@@ -988,7 +1010,17 @@ func dangers(role map[string]any) []danger {
 			out = append(out, danger{"changing admission webhooks and policies", Critical})
 		}
 		if verb("get", "list", "watch") && on("secrets") && !contains(res, "*") {
-			out = append(out, danger{"reading Secrets", High})
+			what := "reading Secrets"
+			if names := stringsOf(kobj.Slice(rule, "resourceNames")); len(names) > 0 {
+				for i := range names {
+					names[i] = plainName(names[i])
+				}
+				what = "reading Secret " + nameList(names, 3)
+			}
+			out = append(out, danger{what, High})
+		}
+		if groups := stringsOf(kobj.Slice(rule, "apiGroups")); verb("get", "list", "watch") && contains(res, "*") && (contains(groups, "") || contains(groups, "*")) {
+			out = append(out, danger{"reading every resource, Secrets included", High})
 		}
 		if contains(urls, "*") {
 			out = append(out, danger{"every non-resource URL", High})
