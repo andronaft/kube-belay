@@ -682,6 +682,7 @@ func (s *Server) simulate(p *request) {
 			if p.sim.Err == nil {
 				p.blast = s.Blast.ForDelete(ctx, req, p.sim)
 				in.Blast = p.blast
+				in.Uses = s.podsUsing(ctx, req, p.sim)
 			}
 			if p.sim.Err == nil && req.Verb == "delete" && req.Subresource == "" && p.sim.Before != nil {
 				switch req.GroupResource() {

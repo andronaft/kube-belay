@@ -3,11 +3,12 @@ package proxy
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 
 	"github.com/andronaft/kube-belay/internal/approve"
-
+	"github.com/andronaft/kube-belay/internal/blast"
 	"github.com/andronaft/kube-belay/internal/classify"
 	"github.com/andronaft/kube-belay/internal/consequence"
 	"github.com/andronaft/kube-belay/internal/kobj"
@@ -34,7 +35,7 @@ func (s *Server) liveFacts(ctx context.Context, p *request, in *consequence.Inpu
 			if req.GroupResource() == "apps/statefulsets" && to < from {
 				var sts map[string]any
 				if req.Subresource == "" {
-					sts = before
+					sts = scaledAs(before, after)
 				}
 				in.Scale = s.Blast.ForStatefulSetScale(ctx, req.Namespace, req.Name, sts, from, to)
 			}
@@ -70,6 +71,12 @@ func (s *Server) liveFacts(ctx context.Context, p *request, in *consequence.Inpu
 			in.Account = s.Blast.AccountPower(ctx, ns, sa)
 		}
 	}
+	if req.GroupResource() == "apps/daemonsets" && before != nil {
+		sel := []string{"spec", "template", "spec", "nodeSelector"}
+		if old, cur := kobj.StringMap(before, sel...), kobj.StringMap(after, sel...); len(cur) > 0 && !maps.Equal(old, cur) {
+			in.NodesLeft = s.Blast.NodesLeaving(ctx, old, cur)
+		}
+	}
 	if req.GroupResource() == "networking.k8s.io/networkpolicies" {
 		ns := kobj.Namespace(after)
 		if ns == "" {
@@ -88,4 +95,50 @@ func (s *Server) liveFacts(ctx context.Context, p *request, in *consequence.Inpu
 		}
 		in.Blast = p.blast
 	}
+}
+
+// scaledAs is the StatefulSet before a write with the claim retention policy
+// the write gives it: the controller scales down with the new one.
+func scaledAs(before, after map[string]any) map[string]any {
+	const field = "persistentVolumeClaimRetentionPolicy"
+	sts, spec := maps.Clone(before), maps.Clone(kobj.Map(before, "spec"))
+	if spec == nil {
+		return before
+	}
+	delete(spec, field)
+	if p := kobj.Get(after, "spec", field); p != nil {
+		spec[field] = p
+	}
+	sts["spec"] = spec
+	return sts
+}
+
+// podsUsing counts the pods that need what a delete of ConfigMaps, Secrets
+// or service accounts removes (nil for any other delete).
+func (s *Server) podsUsing(ctx context.Context, req *classify.Request, sim *simulate.Simulation) *blast.Uses {
+	switch req.GroupResource() {
+	case "configmaps", "secrets", "serviceaccounts":
+	default:
+		return nil
+	}
+	if req.Namespace == "" || req.Subresource != "" {
+		return nil
+	}
+	var names []string
+	add := func(o any) {
+		if kobj.Str(o, "type") != consequence.HelmRecordType { // no pod reads one
+			names = append(names, kobj.Name(o))
+		}
+	}
+	if req.Verb == "deletecollection" {
+		for _, it := range kobj.Slice(sim.After, "items") {
+			add(it)
+		}
+	} else if sim.Before != nil {
+		add(sim.Before)
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	return s.Blast.PodsUsing(ctx, req.Namespace, req.Resource, names)
 }

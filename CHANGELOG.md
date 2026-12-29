@@ -1,5 +1,34 @@
 # Changelog
 
+## v0.5.0 (2026-12-29)
+
+Seven more writes that said "no known risk" now say what they do: protection, access and ways in that go away.
+
+### New
+
+- **KB136** (high) a PersistentVolume's reclaim policy, or a StatefulSet's claim retention policy, changes to
+  `Delete`; critical when the volume is Released, because it is then reclaimed at once.
+- **KB137** (high) an Ingress, or a Gateway API Gateway or route, is deleted: the hosts that lose their way in are
+  named.
+- **KB138** (high) a ConfigMap, Secret or ServiceAccount is deleted that pods use now, counted from the live cluster.
+- **KB139** a Job with active pods is suspended (high); a CronJob is suspended (warn).
+- **KB140** (high) a DaemonSet's `nodeSelector` or required node affinity gets narrower: the nodes it leaves are counted.
+- **KB144** (high) a CustomResourceDefinition stops serving a version.
+- **KB145** (warn) a Role or a binding is deleted, or a binding loses subjects: who loses access is named.
+  [docs/rules.md](docs/rules.md).
+
+### Fixed
+
+- One write that set a StatefulSet's `whenScaled: Delete` and lowered its replicas was judged by the old policy: it said
+  the claims stay, and they are deleted. It now has KB122 and, for a volume with reclaim policy Delete, KB102. The
+  reverse write no longer reports a loss.
+
+### Changed
+
+- When a dry run fails on a workload or pod, the consequences kube-belay could not rule out now include a floating
+  image (KB123), an autoscaler that resets the replicas (KB128) and access to the node (KB141). A policy that denies
+  one of these now also denies such a write when it cannot be simulated.
+
 ## v0.4.0 (2026-12-21)
 
 What a pod is handed: the Secrets it can read and the power of its service account. Removed containers and guardrails

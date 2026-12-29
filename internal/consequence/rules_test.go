@@ -353,14 +353,154 @@ func TestSecretChangeNeverShowsValues(t *testing.T) {
 func TestEveryRuleIsTested(t *testing.T) {
 	// Each shipped rule appears in at least one must(...) above; this list is
 	// checked by hand against the tests and keeps the catalogue honest.
-	tested := "KB101 KB102 KB103 KB104 KB105 KB106 KB107 KB108 KB109 KB111 KB112 KB113 KB114 KB115 KB116 KB117 KB118 KB119 KB120 KB121 KB122 KB123 KB124 KB125 KB126 KB127 KB128 KB129 KB130 KB131 KB132 KB133 KB134 KB135 KB141 KB142 KB143 KB151 KB152 KB153 KB154 KB155"
+	tested := "KB101 KB102 KB103 KB104 KB105 KB106 KB107 KB108 KB109 KB111 KB112 KB113 KB114 KB115 KB116 KB117 KB118 KB119 KB120 KB121 KB122 KB123 KB124 KB125 KB126 KB127 KB128 KB129 KB130 KB131 KB132 KB133 KB134 KB135 KB136 KB137 KB138 KB139 KB140 KB141 KB142 KB143 KB144 KB145 KB151 KB152 KB153 KB154 KB155"
 	for _, r := range Rules {
 		if !strings.Contains(tested, r.ID) {
 			t.Errorf("rule %s has no test", r.ID)
 		}
 	}
-	if len(Rules) != 42 {
-		t.Errorf("this version ships 42 rules, have %d", len(Rules))
+	if len(Rules) != 49 {
+		t.Errorf("this version ships 49 rules, have %d", len(Rules))
+	}
+}
+
+// A failed dry run treats every id PossibleFor returns as found. A new
+// catalogue rule has to show up in that list for the writes it can fire
+// on, or be named here with the reason it stays out.
+func TestPossibleForNamesWhatItLeavesOut(t *testing.T) {
+	seen := map[string]bool{}
+	samples := []string{
+		"DELETE /api/v1/namespaces/shop",
+		"DELETE /api/v1/namespaces/shop/configmaps/c",
+		"DELETE /api/v1/namespaces/shop/pods?labelSelector=app%3Dweb",
+		"DELETE /apis/apiextensions.k8s.io/v1/customresourcedefinitions/widgets.example.com",
+		"DELETE /apis/networking.k8s.io/v1/namespaces/shop/networkpolicies/lock",
+		"DELETE /apis/policy/v1/namespaces/shop/poddisruptionbudgets/web",
+		"DELETE /apis/storage.k8s.io/v1/storageclasses/fast",
+		"DELETE /apis/admissionregistration.k8s.io/v1/validatingwebhookconfigurations/guard",
+		"DELETE /apis/admissionregistration.k8s.io/v1/mutatingwebhookconfigurations/guard",
+		"DELETE /apis/admissionregistration.k8s.io/v1/validatingadmissionpolicies/guard",
+		"DELETE /apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/guard",
+		"DELETE /apis/db.example.com/v1/namespaces/shop/databases/orders",
+		"DELETE /api/v1/nodes/n1",
+		"DELETE /apis/networking.k8s.io/v1/namespaces/shop/ingresses/web",
+		"DELETE /apis/rbac.authorization.k8s.io/v1/namespaces/shop/rolebindings/ci",
+		"PATCH /apis/apiextensions.k8s.io/v1/customresourcedefinitions/widgets.example.com",
+		"POST /api/v1/namespaces/shop/pods/web-1/eviction",
+		"PATCH /apis/apps/v1/namespaces/shop/deployments/web",
+		"PATCH /apis/apps/v1/namespaces/shop/deployments/web/scale",
+		"PATCH /apis/apps/v1/namespaces/shop/replicasets/web",
+		"PATCH /apis/apps/v1/namespaces/shop/statefulsets/db",
+		"PATCH /apis/apps/v1/namespaces/shop/daemonsets/web",
+		"PATCH /apis/batch/v1/namespaces/shop/jobs/web",
+		"PATCH /apis/batch/v1/namespaces/shop/cronjobs/web",
+		"PATCH /api/v1/namespaces/shop/pods/web",
+		"PATCH /api/v1/namespaces/shop/replicationcontrollers/web",
+		"PATCH /api/v1/namespaces/shop/podtemplates/web",
+		"PATCH /api/v1/namespaces/shop/services/web",
+		"PATCH /apis/networking.k8s.io/v1/namespaces/shop/ingresses/web",
+		"PATCH /api/v1/namespaces/shop/endpoints/web",
+		"PATCH /apis/discovery.k8s.io/v1/namespaces/shop/endpointslices/web",
+		"PATCH /apis/gateway.networking.k8s.io/v1/namespaces/shop/httproutes/web",
+		"PATCH /apis/autoscaling/v2/namespaces/shop/horizontalpodautoscalers/web",
+		"PATCH /apis/policy/v1/namespaces/shop/poddisruptionbudgets/web",
+		"PATCH /apis/networking.k8s.io/v1/namespaces/shop/networkpolicies/lock",
+		"PATCH /apis/storage.k8s.io/v1/storageclasses/fast",
+		"PATCH /api/v1/namespaces/shop/persistentvolumeclaims/data",
+		"PATCH /api/v1/persistentvolumes/pv-1",
+		"PATCH /api/v1/namespaces/shop",
+		"PATCH /api/v1/nodes/n1",
+		"PATCH /api/v1/nodes/n1/status",
+		"PATCH /api/v1/namespaces/kube-system/configmaps/aws-auth",
+		"PATCH /api/v1/namespaces/shop/secrets/db",
+		"POST /api/v1/namespaces/shop/secrets",
+		"POST /apis/rbac.authorization.k8s.io/v1/clusterrolebindings",
+		"PATCH /apis/db.example.com/v1/namespaces/shop/databases/orders",
+	}
+	for _, s := range samples {
+		method, url, _ := strings.Cut(s, " ")
+		for _, id := range PossibleFor(rq(method, url, "")) {
+			if _, ok := Lookup(id); !ok {
+				t.Errorf("%s: PossibleFor returns %s, which is not a rule", s, id)
+			}
+			seen[id] = true
+		}
+	}
+
+	has := func(method, url string, ids ...string) {
+		t.Helper()
+		got := strings.Join(PossibleFor(rq(method, url, "")), ",")
+		for _, id := range ids {
+			if !strings.Contains(got, id) {
+				t.Errorf("%s %s: %s lacks %s", method, url, got, id)
+			}
+		}
+	}
+	lacks := func(method, url string, ids ...string) {
+		t.Helper()
+		got := "," + strings.Join(PossibleFor(rq(method, url, "")), ",") + ","
+		for _, id := range ids {
+			if strings.Contains(got, ","+id+",") {
+				t.Errorf("%s %s: %s has %s", method, url, got, id)
+			}
+		}
+	}
+	for _, url := range []string{
+		"/apis/apps/v1/namespaces/shop/deployments/web",
+		"/apis/apps/v1/namespaces/shop/replicasets/web",
+		"/apis/apps/v1/namespaces/shop/statefulsets/db",
+		"/apis/apps/v1/namespaces/shop/daemonsets/web",
+		"/apis/batch/v1/namespaces/shop/jobs/web",
+		"/apis/batch/v1/namespaces/shop/cronjobs/web",
+		"/api/v1/namespaces/shop/pods/web",
+	} {
+		has("PATCH", url, "KB118", "KB123", "KB141")
+	}
+	has("PATCH", "/apis/apps/v1/namespaces/shop/deployments/web", "KB128")
+	has("PATCH", "/apis/apps/v1/namespaces/shop/deployments/web/scale", "KB114", "KB128")
+	lacks("PATCH", "/apis/apps/v1/namespaces/shop/deployments/web/scale", "KB118", "KB123", "KB141")
+	has("PATCH", "/api/v1/namespaces/shop/replicationcontrollers/web", "KB141")
+	lacks("PATCH", "/api/v1/namespaces/shop/replicationcontrollers/web", "KB123", "KB118")
+	has("PATCH", "/api/v1/namespaces/shop/podtemplates/web", "KB141")
+	lacks("PATCH", "/api/v1/namespaces/shop/podtemplates/web", "KB123")
+	has("POST", "/api/v1/namespaces/shop/pods/web-1/eviction", "KB104")
+	lacks("POST", "/api/v1/namespaces/shop/pods/web-1/eviction", "KB141", "KB123")
+	has("PATCH", "/api/v1/nodes/n1", "KB134")
+	has("PATCH", "/apis/apps/v1/namespaces/shop/statefulsets/db", "KB136")
+	lacks("PATCH", "/apis/apps/v1/namespaces/shop/statefulsets/db/scale", "KB136")
+	lacks("POST", "/apis/batch/v1/namespaces/shop/cronjobs", "KB139")
+	lacks("PATCH", "/apis/apps/v1/namespaces/shop/daemonsets/web", "KB128")
+	lacks("PATCH", "/api/v1/nodes/n1/status", "KB134")
+	has("PATCH", "/apis/gateway.networking.k8s.io/v1/namespaces/shop/httproutes/web", "KB119")
+	lacks("PATCH", "/apis/db.example.com/v1/namespaces/shop/databases/orders", "KB119", "KB155")
+	has("DELETE", "/apis/db.example.com/v1/namespaces/shop/databases/orders", "KB155")
+
+	// Known only after a dry run has answered, so a failed one does not invent them.
+	absent := map[string]string{
+		"KB107": "an orphan count, known only after the blast is computed",
+		"KB108": "finalizers on the object being deleted, known only from the blast",
+		"KB109": "the blast itself was incomplete; a dry run that never answered is KB152",
+		"KB111": "the API server refused the dry run because a field is immutable",
+		"KB112": "the API server refused the dry run because a field is immutable",
+		"KB151": "the dry run was refused; that is the answer, not an unseen consequence",
+		"KB152": "the finding that carries this list, not one of the rules inside it",
+		"KB153": "a warning on a dry run that did answer",
+	}
+	for _, r := range Rules {
+		if seen[r.ID] {
+			if why, out := absent[r.ID]; out {
+				t.Errorf("%s is both listed by PossibleFor and marked left out (%s)", r.ID, why)
+			}
+			continue
+		}
+		if _, out := absent[r.ID]; !out {
+			t.Errorf("%s never appears in PossibleFor and is not named as left out on purpose", r.ID)
+		}
+	}
+	for id := range absent {
+		if _, ok := Lookup(id); !ok {
+			t.Errorf("left out %s is not a rule", id)
+		}
 	}
 }
 

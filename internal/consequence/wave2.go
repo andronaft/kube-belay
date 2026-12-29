@@ -423,17 +423,7 @@ func (c *checker) networkPolicy(before, after map[string]any) {
 	if before != nil && strings.Join(denies(before), ",") == strings.Join(d, ",") && !changed(before, after, "spec", "podSelector") {
 		return // it denied the same for the same pods before
 	}
-	who := "the pods its selector matches"
-	if s := c.in.Selected; s != nil {
-		switch {
-		case s.Known && s.All:
-			who = fmt.Sprintf("every pod of namespace %s (%d now)", safeText(s.Namespace, 63), s.Pods)
-		case s.Known:
-			who = fmt.Sprintf("the %d pod(s) its selector matches now", s.Pods)
-		case s.All:
-			who = "every pod of namespace " + safeText(s.Namespace, 63)
-		}
-	}
+	who := c.selectedPods("the pods its selector matches")
 	dns := ""
 	if contains(d, "outgoing") {
 		dns = "; outgoing includes DNS, so they cannot look up names either"
@@ -473,7 +463,8 @@ var builtinGroups = map[string]bool{
 func BuiltinGroup(group string) bool { return builtinGroups[group] }
 
 // deleteKinds are the delete rules that look at what is deleted, not at
-// what goes with it (KB127, KB130, KB132, KB134, KB155).
+// what goes with it (KB127, KB130, KB132, KB134, KB137,
+// KB138, KB145, KB155).
 func (c *checker) deleteKinds() {
 	r := c.in.Req
 	if r.IsEviction() || r.Subresource != "" {
@@ -497,7 +488,17 @@ func (c *checker) deleteKinds() {
 		}
 		c.add("KB155", "kube-belay does not know what a %s does when it is deleted%s: it is a custom resource, and its controller may delete things outside the cluster (a cloud database, a DNS record, a load balancer) or objects in it that no owner reference shows", safeText(what, 160), n)
 	}
+	if gatewayKinds[r.GroupResource()] {
+		c.routesDeleted(objs)
+	}
 	switch r.GroupResource() {
+	case "networking.k8s.io/ingresses":
+		c.routesDeleted(objs)
+	case "configmaps", "secrets", "serviceaccounts":
+		c.usedDeleted(objs)
+	case "rbac.authorization.k8s.io/roles", "rbac.authorization.k8s.io/clusterroles",
+		"rbac.authorization.k8s.io/rolebindings", "rbac.authorization.k8s.io/clusterrolebindings":
+		c.accessDeleted(objs)
 	case "storage.k8s.io/storageclasses":
 		var names []string
 		for _, o := range objs {

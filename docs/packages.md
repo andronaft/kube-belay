@@ -18,7 +18,7 @@ the `snapshot` job in `.github/workflows/release.yml` runs both on every pull re
 **What the maintainer does, once** (steps 1 to 3 done on 30.11.2026: the tap exists with a README on `main`, and the
 secret is set. v0.3.0 pushed the cask, and its four sha256 lines equal those of the release's `checksums.txt`; the
 `brew install` half of step 4 runs in CI since 02.12.2026: the `brew-macos` job of `.github/workflows/released.yml`
-installs the cask on a GitHub macOS runner (arm64) after every release and every Monday, checks that the cask names
+installs the cask on a GitHub macOS runner (arm64; Intel since 29.12.2026) after every release and every Monday, checks that the cask names
 the release and that its four sha256 lines are in `checksums.txt`, and runs the binary. In
 [run 46889730708](https://github.com/andronaft/kube-belay/actions/runs/46889730708) the installed binary carried
 `com.apple.quarantine` (set by Homebrew Cask) and `kube-belay --version` and `doctor` ran from the shell. Not done: the

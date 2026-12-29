@@ -95,9 +95,16 @@ var Rules = []RuleInfo{
 	{"KB130", "default-storageclass", High, "The default StorageClass is deleted or loses its default annotation: claims that name no class stay Pending."},
 	{"KB131", "rbac-escalation", Critical, "A binding grants a powerful role (cluster-admin, admin, edit, or any role whose rules are dangerous) or binds a broad group (system:authenticated, system:serviceaccounts, system:unauthenticated); or a Role or ClusterRole gains dangerous rules (*, escalate, bind, impersonate, pods/exec or attach (create or get), pods/ephemeralcontainers, serviceaccounts/token, nodes/proxy, CSR approval, webhook configurations, nonResourceURLs *) or an aggregate-to-admin/edit/view label. Reading Secrets, creating pods or workloads (they run as any service account of the namespace) and changing nodes are reported as high."},
 	{"KB132", "guardrail-change", High, "A guardrail is removed or weakened. High: a NetworkPolicy is deleted (the pods it selected are counted); a webhook is removed from a ValidatingWebhookConfiguration or MutatingWebhookConfiguration; a ValidatingAdmissionPolicy or its binding is deleted; a namespace's pod-security.kubernetes.io/enforce label is removed or relaxed (restricted to baseline or privileged, baseline to privileged). Critical: one of those webhook configurations is deleted, or a webhook's failurePolicy changes from Fail (the default when the field is absent) to Ignore. Editing a NetworkPolicy, rotating a webhook caBundle, adding a webhook, tightening pod-security, and audit or warn labels do not fire."},
+	{"KB136", "reclaim-delete", High, "Data loses its protection: a PersistentVolume's reclaim policy changes to Delete, or a StatefulSet's persistentVolumeClaimRetentionPolicy (whenDeleted, whenScaled) does. Critical when the volume is Released or Failed: its claim is gone, so it is reclaimed at once. A volume that names no provisioner may have nobody who deletes its disk; the finding says \"may\". Creating an object with Delete does not fire."},
+	{"KB137", "route-removed", High, "An Ingress, or a Gateway API Gateway or route, is deleted: requests for its hosts (named) no longer reach a Service through it."},
+	{"KB138", "in-use-deleted", High, "A ConfigMap, Secret or ServiceAccount is deleted that unfinished pods of its namespace refer to (counted). New pods that need the ConfigMap or Secret do not start; the tokens of a deleted service account are refused at once. Warn when it is only an imagePullSecret. A reference marked optional does not count. Info when the pods could not be listed in full and none was found."},
+	{"KB139", "suspended", High, "A Job with active pods is suspended: they are stopped. Warn when a CronJob, or a Job with no active pods, is suspended: nothing new starts until it is resumed."},
+	{"KB140", "daemonset-placement", High, "A DaemonSet's nodeSelector gains or changes a label, or its required node affinity changes: its pods stop on nodes that do not match. Quiet when every node the selector picked has the new label, when the affinity only widens, when a label is removed from the selector, or when it runs nowhere."},
 	{"KB141", "privileged-pod", High, "A Pod, or the pod template of a workload, reaches past its container: privileged, hostPID, hostNetwork or hostIPC, a hostPath volume, or a dangerous added capability (SYS_ADMIN, NET_ADMIN, SYS_PTRACE, ALL …). On an update it fires when such a template changes."},
 	{"KB142", "pod-reads-secret", Warn, "A container of a Pod or of a workload's pod template can read a Secret, or a key of one, that it could not read before (env, envFrom, a secret or projected volume it mounts): on create, or when an update adds the reference or the container. What the container prints of it can be read in the pod's log, which is a read and does not ask by default. Names and keys are shown, never values. An imagePullSecret does not fire."},
 	{"KB143", "service-account-power", High, "The pods of a new Pod or workload, or of one whose service account changes, run as a service account that holds dangerous permissions (cluster-admin, admin, edit, or a role KB131 calls dangerous), bound by name or through a group, in any namespace: code in those pods can use them without passing through kube-belay. Info when kube-belay could not read the bindings or a role. Pods that get no token (automountServiceAccountToken false on the pod or its account) do not fire."},
+	{"KB144", "crd-version-removed", High, "A CustomResourceDefinition stops serving a version it served (removed, or served set to false): clients and controllers that use it get 404."},
+	{"KB145", "access-removed", Warn, "A Role, ClusterRole or a binding of one is deleted, or a binding loses subjects: who loses access is named."},
 	{"KB133", "secret-change", Warn, "A Secret is created, changed or deleted; keys are named, values are never shown."},
 	{"KB134", "node-change", High, "A node is deleted, cordoned (spec.unschedulable set) or gains a NoExecute taint. A NoSchedule taint added on its own is a warning. Pods on a deleted node are not counted, because a pod is not owned by its node; controllers evict them afterwards. Uncordoning, removing a taint, a PreferNoSchedule taint, a label and a status update do not fire."},
 	{"KB135", "secret-erase", High, "A write to a Secret empties, shortens or removes a stored value, or empties or removes an annotation (lengths named, values never shown). The values in a Secret list kube-belay passed to the agent were emptied, so writing such a Secret back erases the real ones."},
@@ -167,9 +174,14 @@ type Input struct {
 	// Account is what RBAC lets the service account do that the pods of a
 	// created or changed workload newly run as.
 	Account *blast.AccountPower
-	// Selected is the pods a NetworkPolicy being written, or a
-	// PodDisruptionBudget being deleted, selects.
+	// Selected is the pods a selector was counted against: a NetworkPolicy
+	// being written or deleted, or a PodDisruptionBudget being deleted.
 	Selected *blast.Selected
+	// Uses is which pods need the ConfigMaps, Secrets or service accounts
+	// a delete removes.
+	Uses *blast.Uses
+	// NodesLeft is the nodes a DaemonSet's changed nodeSelector gives up.
+	NodesLeft *blast.NodesLeft
 	// HelmPrev is the stored release record of the revision before the one
 	// a record create writes (nil when there is none or it is not a
 	// genuine record of that release).
@@ -217,9 +229,23 @@ var podKinds = map[string]bool{
 	"batch/jobs": true, "batch/cronjobs": true,
 }
 
+// changeRules are the rules that need an object that was there before.
+var changeRules = map[string]string{
+	"persistentvolumes": "KB136", "apps/statefulsets": "KB136", "batch/jobs": "KB139", "batch/cronjobs": "KB139",
+	"apps/daemonsets": "KB140", "apiextensions.k8s.io/customresourcedefinitions": "KB144",
+	"rbac.authorization.k8s.io/rolebindings": "KB145", "rbac.authorization.k8s.io/clusterrolebindings": "KB145",
+}
+
+// gatewayKinds are the Gateway API resources traffic comes in through.
+var gatewayKinds = map[string]bool{
+	"gateway.networking.k8s.io/gateways": true, "gateway.networking.k8s.io/httproutes": true, "gateway.networking.k8s.io/grpcroutes": true,
+	"gateway.networking.k8s.io/tcproutes": true, "gateway.networking.k8s.io/tlsroutes": true, "gateway.networking.k8s.io/udproutes": true,
+}
+
 // PossibleFor is every rule that could fire for a write of this kind. When
 // kube-belay cannot simulate a write, these are the consequences it cannot
-// rule out.
+// rule out. Rules that only exist once a dry run has answered are left out
+// on purpose; TestPossibleForNamesWhatItLeavesOut names each one.
 func PossibleFor(r *classify.Request) []string {
 	var ids []string
 	gr := r.GroupResource()
@@ -251,6 +277,16 @@ func PossibleFor(r *classify.Request) []string {
 			"admissionregistration.k8s.io/validatingadmissionpolicies",
 			"admissionregistration.k8s.io/validatingadmissionpolicybindings":
 			ids = append(ids, "KB132")
+		case "networking.k8s.io/ingresses":
+			ids = append(ids, "KB137")
+		case "configmaps", "secrets", "serviceaccounts":
+			ids = append(ids, "KB138")
+		}
+		if gatewayKinds[gr] {
+			ids = append(ids, "KB137")
+		}
+		if r.Group == "rbac.authorization.k8s.io" {
+			ids = append(ids, "KB145")
 		}
 	default:
 		if r.Group == "rbac.authorization.k8s.io" {
@@ -272,8 +308,17 @@ func PossibleFor(r *classify.Request) []string {
 		if workloads[r.Resource] || r.Subresource == "scale" {
 			ids = append(ids, "KB114", "KB115", "KB116", "KB124", "KB125")
 		}
+		if workloads[r.Resource] && r.Resource != "daemonsets" || r.Subresource == "scale" {
+			// An autoscaler may set this replica count again.
+			ids = append(ids, "KB128")
+		}
 		if r.Subresource == "" && (workloads[r.Resource] || r.Resource == "pods" || r.Resource == "jobs" || r.Resource == "cronjobs") {
-			ids = append(ids, "KB118")
+			// The body can remove a container, float an image tag, or reach the node.
+			ids = append(ids, "KB118", "KB123", "KB141")
+		}
+		if r.Subresource == "" && (r.Resource == "replicationcontrollers" || r.Resource == "podtemplates") {
+			// PodSpecOf reads these. images() does not, so a floating tag is not one of them.
+			ids = append(ids, "KB141")
 		}
 		if r.Subresource == "" && podKinds[gr] {
 			ids = append(ids, "KB142", "KB143")
@@ -293,6 +338,9 @@ func PossibleFor(r *classify.Request) []string {
 			"admissionregistration.k8s.io/mutatingwebhookconfigurations",
 			"namespaces":
 			ids = append(ids, "KB132")
+		}
+		if id := changeRules[gr]; id != "" && r.Subresource == "" && r.Verb != "create" {
+			ids = append(ids, id)
 		}
 	}
 	if gr == "nodes" && r.Subresource != "status" {
@@ -498,6 +546,11 @@ func (c *checker) updates() {
 		c.removedContainers(before, after)
 		c.guardrailWrite(before, after)
 		c.nodeChanged(before, after)
+		c.reclaimPolicy(before, after)
+		c.suspended(before, after)
+		c.daemonSetNodes(before, after)
+		c.crdVersions(before, after)
+		c.subjectsRemoved(before, after)
 	}
 	if c.in.Req.Subresource == "scale" {
 		c.scale(before, after, kobj.Str(before, "kind"))
