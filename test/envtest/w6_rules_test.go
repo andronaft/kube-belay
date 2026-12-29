@@ -22,9 +22,9 @@ func wantSev(t *testing.T, a *approve.Ask, id, want string) {
 	}
 }
 
-func TestW5StorageAndJobs(t *testing.T) {
+func TestW6StorageAndJobs(t *testing.T) {
 	e := need(t)
-	ns := e.namespace(t, "w5-data")
+	ns := e.namespace(t, "w6-data")
 	e.setup(t, strings.ReplaceAll(`apiVersion: v1
 kind: PersistentVolume
 metadata: {name: NS-pv}
@@ -77,9 +77,9 @@ spec:
 	wantSev(t, a, "KB140", "high")
 }
 
-func TestW5Removed(t *testing.T) {
+func TestW6Removed(t *testing.T) {
 	e := need(t)
-	ns := e.namespace(t, "w5-rm")
+	ns := e.namespace(t, "w6-rm")
 	e.setup(t, strings.ReplaceAll(`apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata: {name: web, namespace: NS}
@@ -87,7 +87,7 @@ spec: {rules: [{host: shop.example.com, http: {paths: [{path: /, pathType: Prefi
 ---
 apiVersion: v1
 kind: ConfigMap
-metadata: {name: app, namespace: NS, labels: {w5: "yes"}}
+metadata: {name: app, namespace: NS, labels: {w6: "yes"}}
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -105,9 +105,9 @@ subjects: [{kind: ServiceAccount, name: bot, namespace: NS}]
 ---
 apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
-metadata: {name: gears.w5.example.com}
+metadata: {name: gears.w6.example.com}
 spec:
-  group: w5.example.com
+  group: w6.example.com
   scope: Namespaced
   names: {plural: gears, singular: gear, kind: Gear}
   versions:
@@ -115,7 +115,7 @@ spec:
   - {name: v1beta1, served: true, storage: false, schema: {openAPIV3Schema: {type: object}}}
 `, "NS", ns), "apply", "-f", "-")
 	t.Cleanup(func() {
-		e.setup(t, "", "delete", "crd", "gears.w5.example.com", "--ignore-not-found", "--wait=false")
+		e.setup(t, "", "delete", "crd", "gears.w6.example.com", "--ignore-not-found", "--wait=false")
 	})
 	p := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "p"}, Spec: corev1.PodSpec{ServiceAccountName: "bot",
 		Containers: []corev1.Container{{Name: "c", Image: "nginx:1.27", EnvFrom: []corev1.EnvFromSource{{ConfigMapRef: &corev1.ConfigMapEnvSource{LocalObjectReference: corev1.LocalObjectReference{Name: "app"}}}}}}}}
@@ -136,7 +136,7 @@ spec:
 	a = ask(t, e, "", "delete", "rolebinding", "ci", "-n", ns)
 	hasFinding(t, a, "KB145", "ServiceAccount", "ClusterRole view")
 	wantSev(t, a, "KB145", "warn")
-	a = ask(t, e, "", "patch", "crd", "gears.w5.example.com", "--type=json", "-p", `[{"op":"replace","path":"/spec/versions/1/served","value":false}]`)
+	a = ask(t, e, "", "patch", "crd", "gears.w6.example.com", "--type=json", "-p", `[{"op":"replace","path":"/spec/versions/1/served","value":false}]`)
 	hasFinding(t, a, "KB144", "version v1beta1")
 	wantSev(t, a, "KB144", "high")
 }

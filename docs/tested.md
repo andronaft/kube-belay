@@ -344,6 +344,24 @@ charts of real operators, on a cluster with thousands of bindings, or with a rea
 | W5-1 | KB142: a pod with `envFrom` a Secret, a key added to a Deployment by patch; the value is not in the prompt. Only new keys are named; a new sidecar that reads a Secret the workload already used, volumes, projected volumes, init containers, CronJob and ReplicationController are unit only. An image change, fewer keys and an `imagePullSecret` are quiet | `consequence` `TestPodReadsSecret`, `TestPodAccessReview`; envtest `TestW5PodAccess` | unit, envtest |
 | W5-2 | KB143: a pod, and `kubectl set serviceaccount`, with an account bound to `edit` in its namespace. Quiet: an account with no binding, one with `automountServiceAccountToken: false`, `kubectl run` as `default` with the API server's own bindings, `kubectl set image`. Bindings through a user name, through groups and in another namespace, a role that is gone, a list cut after its first page, and refused reads (info, or "at least") are unit only | `consequence` `TestServiceAccountPower`; `blast` `TestAccountPower`, `TestAccountPowerPartialLists`; envtest `TestW5PodAccess` | unit, envtest |
 
+## Protection, access and ways in that go away
+
+Released in v0.5.0. Seven rules for writes that said "no known risk" (KB136–KB140, KB144, KB145), and a wider answer
+when a dry run fails. Tests: unit and envtest (a real kube-apiserver v1.34.1 and kubectl). envtest runs no
+controllers: that they then do what the finding says (delete the disk, stop the pods) was not watched. Not run with a
+real agent.
+
+| # | What | Test(s) | Proven on |
+|---|---|---|---|
+| W6-1 | KB136: a PersistentVolume Retain → Delete, a StatefulSet `whenDeleted: Delete`. The Released volume (critical) and the way back (quiet) are unit only | `consequence` `TestReclaimDelete`; envtest `TestW6StorageAndJobs` | unit, envtest |
+| W6-2 | KB137: a deleted Ingress names its host. Gateway API objects are unit only | `consequence` `TestRouteRemoved`; envtest `TestW6Removed` | unit, envtest |
+| W6-3 | KB138: a ConfigMap a pod reads with `envFrom`, the pod's service account; an unused ConfigMap is quiet. The other kinds of reference, optional ones and finished pods are unit only | `blast` `TestPodsUsing`; `consequence` `TestInUseDeleted`; envtest `TestW6Removed` | unit, envtest |
+| W6-4 | KB139: a CronJob suspended (warn); a new schedule is quiet. Jobs are unit only | `consequence` `TestSuspended`; envtest `TestW6StorageAndJobs` | unit, envtest |
+| W6-5 | KB140: a `nodeSelector` no node has. Affinity is unit only | `consequence` `TestDaemonSetPlacement`; envtest `TestW6StorageAndJobs` | unit, envtest |
+| W6-6 | KB144: `served: false` on a CRD's old version | `consequence` `TestCRDVersionRemoved`; envtest `TestW6Removed` | unit, envtest |
+| W6-7 | KB145: a deleted RoleBinding names who loses what. Lost subjects and deleted roles are unit only | `consequence` `TestAccessRemoved`; envtest `TestW6Removed` | unit, envtest |
+| W6-8 | A dry run that fails on a pod template also names KB123, KB128 and KB141 as not ruled out; every rule is either listed for some write or named as left out | `consequence` `TestPossibleForNamesWhatItLeavesOut` | unit |
+
 ## Round 1: the first run (part B) and its tests
 
 | What | Test(s) | What is checked |
