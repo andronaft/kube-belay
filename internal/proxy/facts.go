@@ -7,7 +7,7 @@ import (
 	"net/url"
 
 	"github.com/andronaft/kube-belay/internal/approve"
-
+	"github.com/andronaft/kube-belay/internal/blast"
 	"github.com/andronaft/kube-belay/internal/classify"
 	"github.com/andronaft/kube-belay/internal/consequence"
 	"github.com/andronaft/kube-belay/internal/kobj"
@@ -88,4 +88,29 @@ func (s *Server) liveFacts(ctx context.Context, p *request, in *consequence.Inpu
 		}
 		in.Blast = p.blast
 	}
+}
+
+// podsUsing counts the pods that need what a delete of ConfigMaps, Secrets
+// or service accounts removes (nil for any other delete).
+func (s *Server) podsUsing(ctx context.Context, req *classify.Request, sim *simulate.Simulation) *blast.Uses {
+	switch req.GroupResource() {
+	case "configmaps", "secrets", "serviceaccounts":
+	default:
+		return nil
+	}
+	if req.Namespace == "" || req.Subresource != "" {
+		return nil
+	}
+	var names []string
+	if req.Verb == "deletecollection" {
+		for _, it := range kobj.Slice(sim.After, "items") {
+			names = append(names, kobj.Name(it))
+		}
+	} else if sim.Before != nil {
+		names = append(names, kobj.Name(sim.Before))
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	return s.Blast.PodsUsing(ctx, req.Namespace, req.Resource, names)
 }

@@ -353,14 +353,14 @@ func TestSecretChangeNeverShowsValues(t *testing.T) {
 func TestEveryRuleIsTested(t *testing.T) {
 	// Each shipped rule appears in at least one must(...) above; this list is
 	// checked by hand against the tests and keeps the catalogue honest.
-	tested := "KB101 KB102 KB103 KB104 KB105 KB106 KB107 KB108 KB109 KB111 KB112 KB113 KB114 KB115 KB116 KB117 KB118 KB119 KB120 KB121 KB122 KB123 KB124 KB125 KB126 KB127 KB128 KB129 KB130 KB131 KB132 KB133 KB134 KB135 KB141 KB142 KB143 KB151 KB152 KB153 KB154 KB155"
+	tested := "KB101 KB102 KB103 KB104 KB105 KB106 KB107 KB108 KB109 KB111 KB112 KB113 KB114 KB115 KB116 KB117 KB118 KB119 KB120 KB121 KB122 KB123 KB124 KB125 KB126 KB127 KB128 KB129 KB130 KB131 KB132 KB133 KB134 KB135 KB136 KB137 KB138 KB139 KB140 KB141 KB142 KB143 KB144 KB145 KB151 KB152 KB153 KB154 KB155"
 	for _, r := range Rules {
 		if !strings.Contains(tested, r.ID) {
 			t.Errorf("rule %s has no test", r.ID)
 		}
 	}
-	if len(Rules) != 42 {
-		t.Errorf("this version ships 42 rules, have %d", len(Rules))
+	if len(Rules) != 49 {
+		t.Errorf("this version ships 49 rules, have %d", len(Rules))
 	}
 }
 
@@ -383,6 +383,9 @@ func TestPossibleForNamesWhatItLeavesOut(t *testing.T) {
 		"DELETE /apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/guard",
 		"DELETE /apis/db.example.com/v1/namespaces/shop/databases/orders",
 		"DELETE /api/v1/nodes/n1",
+		"DELETE /apis/networking.k8s.io/v1/namespaces/shop/ingresses/web",
+		"DELETE /apis/rbac.authorization.k8s.io/v1/namespaces/shop/rolebindings/ci",
+		"PATCH /apis/apiextensions.k8s.io/v1/customresourcedefinitions/widgets.example.com",
 		"POST /api/v1/namespaces/shop/pods/web-1/eviction",
 		"PATCH /apis/apps/v1/namespaces/shop/deployments/web",
 		"PATCH /apis/apps/v1/namespaces/shop/deployments/web/scale",
