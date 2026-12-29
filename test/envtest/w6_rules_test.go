@@ -13,6 +13,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/andronaft/kube-belay/internal/approve"
+	"github.com/andronaft/kube-belay/internal/policy"
 )
 
 func wantSev(t *testing.T, a *approve.Ask, id, want string) {
@@ -20,6 +21,29 @@ func wantSev(t *testing.T, a *approve.Ask, id, want string) {
 	if got := findingSev(a, id); got != want {
 		t.Errorf("%s is %q, want %q\n%s", id, got, want, approve.Render(a, false))
 	}
+}
+
+// claimed makes StatefulSet vol with 2 replicas and the claims its
+// controller would have made.
+func claimed(t *testing.T, e *Env, ns string) {
+	t.Helper()
+	claim := `{accessModes: [ReadWriteOnce], resources: {requests: {storage: 1Gi}}}`
+	y := `apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: vol, namespace: NS}
+spec:
+  replicas: 2
+  serviceName: vol
+  selector: {matchLabels: {app: vol}}
+  template:
+    metadata: {labels: {app: vol}}
+    spec: {containers: [{name: db, image: "postgres:17"}]}
+  volumeClaimTemplates: [{metadata: {name: data}, spec: ` + claim + `}]
+`
+	for _, i := range []string{"0", "1"} {
+		y += "---\napiVersion: v1\nkind: PersistentVolumeClaim\nmetadata: {name: data-vol-" + i + ", namespace: NS}\nspec: " + claim + "\n"
+	}
+	e.setup(t, strings.ReplaceAll(y, "NS", ns), "apply", "-f", "-")
 }
 
 func TestW6StorageAndJobs(t *testing.T) {
@@ -67,13 +91,23 @@ spec:
 	wantSev(t, a, "KB136", "high")
 	a = ask(t, e, "", "patch", "statefulset", "db", "-n", ns, "-p", `{"spec":{"persistentVolumeClaimRetentionPolicy":{"whenDeleted":"Delete"}}}`)
 	hasFinding(t, a, "KB136", "whenDeleted is now Delete")
+	// The policy and the scale-down in one write: the new policy counts.
+	claimed(t, e, ns)
+	a = ask(t, e, "", "patch", "statefulset", "vol", "-n", ns, "-p", `{"spec":{"replicas":1,"persistentVolumeClaimRetentionPolicy":{"whenScaled":"Delete"}}}`)
+	hasFinding(t, a, "KB122", "deletes their PersistentVolumeClaim(s) data-vol-1", "whenScaled is Delete")
+	e.setup(t, "", "patch", "statefulset", "vol", "-n", ns, "-p", `{"spec":{"persistentVolumeClaimRetentionPolicy":{"whenScaled":"Delete"}}}`)
+	a = ask(t, e, "", "patch", "statefulset", "vol", "-n", ns, "-p", `{"spec":{"replicas":1,"persistentVolumeClaimRetentionPolicy":{"whenScaled":"Retain"}}}`)
+	hasFinding(t, a, "KB122", "stay (whenScaled is Retain)")
 	a = ask(t, e, "", "patch", "cronjob", "backup", "-n", ns, "-p", `{"spec":{"suspend":true}}`)
 	hasFinding(t, a, "KB139", "suspends cronjob/backup")
 	wantSev(t, a, "KB139", "warn")
 	a = ask(t, e, "", "patch", "cronjob", "backup", "-n", ns, "-p", `{"spec":{"schedule":"0 4 * * *"}}`)
 	noFinding(t, a, "KB139")
+	node := ns + "-node"
+	e.setup(t, "apiVersion: v1\nkind: Node\nmetadata: {name: "+node+"}\n", "apply", "-f", "-")
+	t.Cleanup(func() { e.setup(t, "", "delete", "node", node, "--ignore-not-found", "--wait=false") })
 	a = ask(t, e, "", "patch", "daemonset", "logs", "-n", ns, "-p", `{"spec":{"template":{"spec":{"nodeSelector":{"no-such":"node"}}}}}`)
-	hasFinding(t, a, "KB140", "no-such=node")
+	hasFinding(t, a, "KB140", "no-such=node", "of the nodes its nodeSelector picked do not")
 	wantSev(t, a, "KB140", "high")
 }
 
@@ -123,6 +157,17 @@ spec:
 		t.Fatal(err)
 	}
 
+	// A raw deletecollection, as client-go sends it.
+	del := make(chan error, 1)
+	go func() {
+		del <- e.agentCS.CoreV1().ConfigMaps(ns).DeleteCollection(context.Background(), metav1.DeleteOptions{}, metav1.ListOptions{LabelSelector: "w6=yes"})
+	}()
+	coll := e.next(t)
+	hasFinding(t, coll, "KB138", "app (1 pod(s))")
+	e.answer(coll, policy.Deny, "")
+	if err := <-del; err == nil {
+		t.Error("a rejected deletecollection went through")
+	}
 	a := ask(t, e, "", "delete", "ingress", "web", "-n", ns)
 	hasFinding(t, a, "KB137", "shop.example.com")
 	wantSev(t, a, "KB137", "high")

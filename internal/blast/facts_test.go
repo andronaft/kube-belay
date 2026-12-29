@@ -17,7 +17,7 @@ import (
 func factsRig(objs ...map[string]any) *Calculator {
 	listKinds := map[schema.GroupVersionResource]string{
 		podGVR: "PodList", pvcGVR: "PersistentVolumeClaimList", pvGVR: "PersistentVolumeList", svcGVR: "ServiceList",
-		scGVR: "StorageClassList", stsGVR: "StatefulSetList", hpaGVR: "HorizontalPodAutoscalerList",
+		scGVR: "StorageClassList", stsGVR: "StatefulSetList", hpaGVR: "HorizontalPodAutoscalerList", nodeGVR: "NodeList",
 	}
 	var ro []runtime.Object
 	for _, o := range objs {

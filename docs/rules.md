@@ -90,11 +90,11 @@ weakens nothing (a weaker one must be named), else its built-in defaults (`kube-
 | KB130 | the default StorageClass is deleted or loses its default annotation | high |
 | KB131 | a binding grants cluster-admin, admin, edit or a role with dangerous rules, or binds a broad group; a role gains `*`, escalate, bind, impersonate, pods/exec or attach (create or get), pods/ephemeralcontainers, token minting, nodes/proxy, CSR approval, webhook changes or an aggregation label | critical (reading Secrets, creating pods or workloads, changing nodes: high) |
 | KB132 | a guardrail is removed or weakened: a NetworkPolicy deleted (pods it selected, counted); a webhook removed from a validating or mutating webhook configuration; a ValidatingAdmissionPolicy or its binding deleted; `pod-security.kubernetes.io/enforce` removed or relaxed. Critical when the webhook configuration itself is deleted, or a webhook's `failurePolicy` goes from Fail (the default) to Ignore | high; critical for a deleted webhook configuration and for Fail → Ignore |
-| KB136 | a PersistentVolume's reclaim policy changes to `Delete`, or a StatefulSet's `persistentVolumeClaimRetentionPolicy` (`whenDeleted`, `whenScaled`) does | high; critical when the volume is Released (its claim is gone, so the disk goes at once) |
+| KB136 | a PersistentVolume's reclaim policy changes to `Delete`, or a StatefulSet's `persistentVolumeClaimRetentionPolicy` (`whenDeleted`, `whenScaled`) does | high; critical when the volume is Released or Failed (its claim is gone, so it is reclaimed at once) |
 | KB137 | an Ingress, or a Gateway API Gateway or route, is deleted (the hosts it served are named) | high |
-| KB138 | a ConfigMap, Secret or ServiceAccount is deleted that unfinished pods of the namespace refer to (counted; references marked `optional` are not) | high; info when the pods could not be listed in full and none was found |
+| KB138 | a ConfigMap, Secret or ServiceAccount is deleted that unfinished pods of the namespace refer to (counted; references marked `optional` are not) | high; warn when it is only an `imagePullSecret`; info when the pods could not be listed in full and none was found |
 | KB139 | a Job with active pods is suspended (they stop); a CronJob, or a Job with no active pods, is suspended | high; warn for the last two |
-| KB140 | a DaemonSet's `nodeSelector` gains or changes a label, or its required node affinity changes: its pods stop on nodes that do not match | high |
+| KB140 | a DaemonSet's `nodeSelector` gains or changes a label, or its required node affinity gets narrower: its pods stop on nodes that do not match (the nodes that lack the label are counted; none: no finding) | high |
 | KB141 | a Pod or a workload's pod template is privileged, uses hostPID/hostNetwork/hostIPC or a hostPath volume, or adds a dangerous capability; on an update, when such a template changes | high |
 | KB142 | a container of a Pod or a workload's pod template can read a Secret, or a key of one, that it could not read before (`env`, `envFrom`, a secret or projected volume it mounts), on create too: what it prints can be read in the pod's log, and a log is a read, which does not ask by default. Keys are named, values never shown | warn |
 | KB143 | the pods of a created workload, or of one whose service account changes, run as an account that holds `cluster-admin`, `admin`, `edit` or a role KB131 calls dangerous: bound by name, as a user or through a group, in the whole cluster or any namespace | high; info when the bindings or a role could not be read |
@@ -126,7 +126,7 @@ edited rather than deleted (and is not deny-all, which is KB129), a webhook's ce
 policy whose rules are edited, pod-security audit or warn labels, tightening `enforce`, uncordoning a node, removing
 a taint, a PreferNoSchedule taint, resuming a Job or CronJob, removing a DaemonSet's `nodeSelector` label. KB138 looks
 at pods that exist now: a Secret only an Ingress uses for TLS, or one only a CronJob's next pod would need, is not
-counted. KB140 does not count the nodes a DaemonSet leaves. KB142 and KB143 do not see: a sidecar that reads another
+counted. For a volume that names no provisioner KB136 says "may": NFS and local volumes have nobody who deletes the disk. KB142 and KB143 do not see: a sidecar that reads another
 container's environment through `shareProcessNamespace`, a changed command in a container that already had the Secret,
 a CSI secrets volume, a projected token for another audience that a cluster still accepts, an authorizer other than RBAC. Not modelled at all: what operators, Helm hooks, webhooks with side effects or your
 application do after a change. The blast radius of a delete is worked out from the live cluster in phases with a

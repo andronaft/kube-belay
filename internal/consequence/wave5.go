@@ -31,12 +31,18 @@ func (c *checker) reclaimPolicy(before, after map[string]any) {
 		if n := kobj.Str(before, "spec", "claimRef", "name"); n != "" {
 			claim = " (claim " + safeText(kobj.Str(before, "spec", "claimRef", "namespace")+"/"+n, 200) + ")"
 		}
-		if kobj.Str(before, "status", "phase") == "Released" {
-			// Its claim is gone already: the PV controller reclaims it now.
-			c.addSev("KB136", Critical, nil, "the reclaim policy of PersistentVolume %s%s changes %s → Delete, and its claim is already gone (Released): the disk and its data are deleted at once", name, claim, safeText(orNone(old), 30))
+		// A volume made by hand may have nobody who deletes its disk (NFS,
+		// local, many CSI volumes): it then goes to Failed and the data stays.
+		goes := "the disk and its data are deleted"
+		if kobj.StringMap(before, "metadata", "annotations")["pv.kubernetes.io/provisioned-by"] == "" {
+			goes = "the disk and its data may be deleted (the volume names no provisioner, so kube-belay cannot tell)"
+		}
+		if ph := kobj.Str(before, "status", "phase"); ph == "Released" || ph == "Failed" {
+			// Its claim is gone already: the volume is reclaimed now.
+			c.addSev("KB136", Critical, nil, "the reclaim policy of PersistentVolume %s%s changes %s → Delete, and its claim is already gone (%s): %s at once", name, claim, safeText(orNone(old), 30), ph, goes)
 			return
 		}
-		c.add("KB136", "the reclaim policy of PersistentVolume %s%s changes %s → Delete: when its claim is deleted, the disk and its data are deleted with it", name, claim, safeText(orNone(old), 30))
+		c.add("KB136", "the reclaim policy of PersistentVolume %s%s changes %s → Delete: when its claim is deleted, %s with it", name, claim, safeText(orNone(old), 30), goes)
 	case "StatefulSet":
 		var parts []string
 		for _, f := range []struct{ field, when string }{
@@ -59,9 +65,11 @@ func (c *checker) reclaimPolicy(before, after map[string]any) {
 func (c *checker) routesDeleted(objs []map[string]any) {
 	kind := classify.Singular(c.in.Req.Resource)
 	var names, hosts []string
-	seen := map[string]bool{}
+	seen, all := map[string]bool{}, false
 	host := func(h string) {
-		if h != "" && !seen[h] {
+		if h == "" {
+			all = true // no host is every host
+		} else if !seen[h] {
 			seen[h] = true
 			hosts = append(hosts, h)
 		}
@@ -70,6 +78,9 @@ func (c *checker) routesDeleted(objs []map[string]any) {
 		names = append(names, kobj.Name(o))
 		for _, r := range kobj.Slice(o, "spec", "rules") {
 			host(kobj.Str(r, "host")) // Ingress
+		}
+		if kobj.Get(o, "spec", "defaultBackend") != nil {
+			all = true
 		}
 		for _, h := range stringsOf(kobj.Slice(o, "spec", "hostnames")) {
 			host(h) // a Gateway API route
@@ -86,8 +97,11 @@ func (c *checker) routesDeleted(objs []map[string]any) {
 	what := "the hosts it serves"
 	if len(hosts) > 0 {
 		what = nameList(hosts, 5)
+		if all {
+			what += " and any other host"
+		}
 	}
-	c.add("KB137", "deletes %s %s: requests from outside the cluster for %s no longer reach a Service through it", kind, nameList(names, 3), what)
+	c.add("KB137", "deletes %s %s: requests for %s no longer reach a Service through it", kind, nameList(names, 3), what)
 }
 
 // ---- something running pods need is deleted (KB138) --------------------------
@@ -98,11 +112,18 @@ func (c *checker) usedDeleted(objs []map[string]any) {
 		return
 	}
 	kind := classify.Singular(c.in.Req.Resource)
-	var used []string
+	var used, pull []string
 	for _, n := range objNames(objs) {
+		if p := u.Pull[n]; p > 0 {
+			pull = append(pull, fmt.Sprintf("%s (%d pod(s))", safeText(n, 253), p))
+		}
 		if p := u.Pods[n]; p > 0 {
 			used = append(used, fmt.Sprintf("%s (%d pod(s))", safeText(n, 253), p))
 		}
+	}
+	if len(used) == 0 && len(pull) > 0 {
+		c.addSev("KB138", Warn, nil, "deletes secret that pods use now to pull their images: %s; a new pod whose image is private, and not on its node yet, does not start", nameList(pull, 5))
+		return
 	}
 	if len(used) == 0 {
 		if !u.Known {
@@ -110,9 +131,9 @@ func (c *checker) usedDeleted(objs []map[string]any) {
 		}
 		return
 	}
-	then := "they keep running, but a pod that needs it does not start again after a restart, a rollout or a move to another node"
+	then := "running containers go on, but a new pod that needs it does not start (a rollout, a scale-up, a move to another node)"
 	if c.in.Req.Resource == "serviceaccounts" {
-		then = "the API server refuses their tokens from then on, also when an account of the same name is created again, and no new pod can be created with it"
+		then = "the API server refuses their tokens from then on, also when an account of the same name is created again, and no pod can be created with it until there is one"
 	}
 	c.add("KB138", "deletes %s that pods use now: %s; %s", kind, nameList(used, 5), then)
 }
@@ -122,6 +143,11 @@ func (c *checker) usedDeleted(objs []map[string]any) {
 func (c *checker) suspended(before, after map[string]any) {
 	if before == nil || kobj.Get(after, "spec", "suspend") != true || kobj.Get(before, "spec", "suspend") == true {
 		return
+	}
+	for _, cond := range kobj.Slice(before, "status", "conditions") {
+		if t := kobj.Str(cond, "type"); (t == "Complete" || t == "Failed") && kobj.Str(cond, "status") == "True" {
+			return // a finished Job starts nothing anyway
+		}
 	}
 	name := safeText(kobj.Name(after), 253)
 	switch kobj.Kind(after) {
@@ -143,6 +169,10 @@ func (c *checker) daemonSetNodes(before, after map[string]any) {
 	if before == nil || kobj.Kind(after) != "DaemonSet" {
 		return
 	}
+	n, counted := kobj.Int(before, "status", "currentNumberScheduled")
+	if counted && n == 0 && observed(before) {
+		return // it runs nowhere
+	}
 	path := []string{"spec", "template", "spec"}
 	old := kobj.StringMap(before, append(path, "nodeSelector")...)
 	var parts []string
@@ -154,21 +184,99 @@ func (c *checker) daemonSetNodes(before, after map[string]any) {
 	}
 	sort.Strings(parts)
 	var why []string
-	if len(parts) > 0 {
-		why = append(why, "nodes must now have the label "+strings.Join(parts, ", "))
+	if l := c.in.NodesLeft; len(parts) > 0 && (l == nil || !l.Known || l.Nodes > 0) {
+		w := "nodes must now have the label " + strings.Join(parts, ", ")
+		if l != nil && l.Nodes > 0 {
+			w += fmt.Sprintf(" (%d of the nodes its nodeSelector picked do not)", l.Nodes)
+		}
+		why = append(why, w)
 	}
 	aff := append(path, "affinity", "nodeAffinity", "requiredDuringSchedulingIgnoredDuringExecution")
-	if kobj.Get(after, aff...) != nil && changed(before, after, aff...) {
+	if narrower(kobj.Get(before, aff...), kobj.Get(after, aff...)) {
 		why = append(why, "its required node affinity changes")
 	}
 	if len(why) == 0 {
 		return
 	}
 	now := ""
-	if n, ok := kobj.Int(before, "status", "currentNumberScheduled"); ok {
+	if counted {
 		now = fmt.Sprintf(" (it runs on %d node(s) now)", n)
 	}
 	c.add("KB140", "daemonset/%s may leave nodes%s: %s; its pods on nodes that do not match are stopped", safeText(kobj.Name(after), 253), now, strings.Join(why, ", and "))
+}
+
+// observed reports whether the controller has written this status (a new
+// DaemonSet has all zeros).
+func observed(o map[string]any) bool {
+	g, _ := kobj.Int(o, "status", "observedGeneration")
+	return g > 0
+}
+
+// narrower reports whether a required node affinity may match fewer nodes
+// than the one before. The terms are ORed and the expressions of a term
+// ANDed, so it is not narrower when every old term still has a term that
+// asks for no more than it did.
+func narrower(before, after any) bool {
+	if after == nil {
+		return false
+	}
+	if before == nil {
+		return true
+	}
+	for _, o := range kobj.Slice(before, "nodeSelectorTerms") {
+		kept := false
+		for _, n := range kobj.Slice(after, "nodeSelectorTerms") {
+			kept = kept || asksNoMore(o, n)
+		}
+		if !kept {
+			return true
+		}
+	}
+	return false
+}
+
+func asksNoMore(old, cur any) bool {
+	total := 0
+	for _, f := range []string{"matchExpressions", "matchFields"} {
+		for _, n := range kobj.Slice(cur, f) {
+			total++
+			held := false
+			for _, o := range kobj.Slice(old, f) {
+				held = held || implies(o, n)
+			}
+			if !held {
+				return false
+			}
+		}
+	}
+	return total > 0 // an empty term matches no node
+}
+
+// implies reports whether every node that meets requirement o meets n.
+func implies(o, n any) bool {
+	op := kobj.Str(n, "operator")
+	if kobj.Str(o, "key") != kobj.Str(n, "key") || kobj.Str(o, "operator") != op {
+		return false
+	}
+	ov, nv := stringsOf(kobj.Slice(o, "values")), stringsOf(kobj.Slice(n, "values"))
+	switch op {
+	case "In":
+		return subset(ov, nv)
+	case "NotIn":
+		return subset(nv, ov)
+	case "Exists", "DoesNotExist":
+		return true
+	}
+	return strings.Join(ov, ",") == strings.Join(nv, ",") // Gt, Lt
+}
+
+func subset(a, b []string) bool {
+	for _, s := range a {
+		if !contains(b, s) {
+			return false
+		}
+	}
+	return true
 }
 
 // ---- a CRD version goes away (KB144) -----------------------------------------
@@ -206,13 +314,22 @@ func (c *checker) crdVersions(before, after map[string]any) {
 func subjectNames(o map[string]any) []string {
 	var out []string
 	for _, s := range kobj.Slice(o, "subjects") {
-		n := kobj.Str(s, "name")
-		if ns := kobj.Str(s, "namespace"); ns != "" {
-			n = ns + "/" + n
-		}
-		out = append(out, kobj.Str(s, "kind")+" "+plainName(n))
+		out = append(out, subjectName(s))
 	}
 	return out
+}
+
+func subjectName(s any) string {
+	n := plainName(kobj.Str(s, "name"))
+	if ns := kobj.Str(s, "namespace"); ns != "" {
+		n = plainName(ns) + "/" + n
+	}
+	return safeText(kobj.Str(s, "kind"), 30) + " " + n
+}
+
+// subjectKey is a subject uncut, to compare (a shown name is cut).
+func subjectKey(s any) string {
+	return kobj.Str(s, "kind") + "\x00" + kobj.Str(s, "namespace") + "\x00" + kobj.Str(s, "name")
 }
 
 func (c *checker) accessDeleted(objs []map[string]any) {
@@ -232,11 +349,11 @@ func (c *checker) accessDeleted(objs []map[string]any) {
 		if len(who) == 0 {
 			return // it bound nobody
 		}
-		role := ""
+		role := "they grant"
 		if len(objs) == 1 {
-			role = " " + safeText(kobj.Str(objs[0], "roleRef", "kind"), 30) + " " + plainName(kobj.Str(objs[0], "roleRef", "name"))
+			role = safeText(kobj.Str(objs[0], "roleRef", "kind"), 30) + " " + plainName(kobj.Str(objs[0], "roleRef", "name")) + " grants"
 		}
-		c.add("KB145", "deletes %s %s: %s lose(s) what it grants%s, unless another binding grants it too", kind, nameList(names, 3), nameList(who, 5), role)
+		c.add("KB145", "deletes %s %s: %s lose(s) what %s, unless another binding grants it too", kind, nameList(names, 3), nameList(who, 5), role)
 	}
 }
 
@@ -245,11 +362,14 @@ func (c *checker) subjectsRemoved(before, after map[string]any) {
 	if before == nil || r != "rbac.authorization.k8s.io/rolebindings" && r != "rbac.authorization.k8s.io/clusterrolebindings" {
 		return
 	}
-	left := subjectNames(after)
+	left := map[string]bool{}
+	for _, s := range kobj.Slice(after, "subjects") {
+		left[subjectKey(s)] = true
+	}
 	var gone []string
-	for _, s := range subjectNames(before) {
-		if !contains(left, s) {
-			gone = append(gone, s)
+	for _, s := range kobj.Slice(before, "subjects") {
+		if !left[subjectKey(s)] {
+			gone = append(gone, subjectName(s))
 		}
 	}
 	if len(gone) > 0 {

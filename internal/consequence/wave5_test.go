@@ -20,15 +20,18 @@ func sev(t *testing.T, fs []Finding, id string, want Severity) {
 
 func TestReclaimDelete(t *testing.T) {
 	pv := func(policy, phase string) string {
-		return "apiVersion: v1\nkind: PersistentVolume\nmetadata: {name: pv-1}\nspec: {persistentVolumeReclaimPolicy: " + policy + ", claimRef: {namespace: shop, name: data}}\nstatus: {phase: " + phase + "}\n"
+		return "apiVersion: v1\nkind: PersistentVolume\nmetadata: {name: pv-1, annotations: {pv.kubernetes.io/provisioned-by: ebs.csi.aws.com}}\nspec: {persistentVolumeReclaimPolicy: " + policy + ", claimRef: {namespace: shop, name: data}}\nstatus: {phase: " + phase + "}\n"
 	}
 	const url = "/api/v1/persistentvolumes/pv-1"
 	fs := eval(t, "PATCH", url, pv("Retain", "Bound"), pv("Delete", "Bound"))
 	must(t, fs, "KB136", "PersistentVolume pv-1 (claim shop/data) changes Retain → Delete", "when its claim is deleted")
 	sev(t, fs, "KB136", High)
 	fs = eval(t, "PATCH", url, pv("Retain", "Released"), pv("Delete", "Released"))
-	must(t, fs, "KB136", "deleted at once")
+	must(t, fs, "KB136", "(Released): the disk and its data are deleted at once")
 	sev(t, fs, "KB136", Critical)
+	sev(t, eval(t, "PATCH", url, pv("Retain", "Failed"), pv("Delete", "Failed")), "KB136", Critical)
+	byHand := func(s string) string { return strings.Replace(s, "ebs.csi.aws.com", "\"\"", 1) }
+	must(t, eval(t, "PATCH", url, byHand(pv("Retain", "Released")), byHand(pv("Delete", "Released"))), "KB136", "may be deleted (the volume names no provisioner")
 	none(t, eval(t, "PATCH", url, pv("Delete", "Bound"), pv("Retain", "Bound")), "KB136")
 	none(t, eval(t, "PATCH", url, pv("Delete", "Bound"), pv("Delete", "Bound")), "KB136")
 	none(t, eval(t, "POST", "/api/v1/persistentvolumes", "", pv("Delete", "Pending")), "KB136")
@@ -54,6 +57,10 @@ func TestRouteRemoved(t *testing.T) {
 	must(t, eval(t, "DELETE", "/apis/gateway.networking.k8s.io/v1/namespaces/shop/httproutes/web", route, route), "KB137", "shop.example.com")
 	gw := "apiVersion: gateway.networking.k8s.io/v1\nkind: Gateway\nmetadata: {name: web, namespace: shop}\nspec: {listeners: [{name: http}]}\n"
 	must(t, eval(t, "DELETE", "/apis/gateway.networking.k8s.io/v1/namespaces/shop/gateways/web", gw, gw), "KB137", "the hosts it serves")
+	catchAll := strings.Replace(ing, "{rules:", "{defaultBackend: {service: {name: web}}, rules:", 1)
+	must(t, eval(t, "DELETE", "/apis/networking.k8s.io/v1/namespaces/shop/ingresses/web", catchAll, catchAll), "KB137", "shop.example.com and any other host")
+	list := obj(t, "apiVersion: networking.k8s.io/v1\nkind: IngressList\nitems:\n- {metadata: {name: b}, spec: {rules: [{host: b.example.com}]}}\n- {metadata: {name: a}, spec: {rules: [{host: a.example.com}]}}\n")
+	must(t, Evaluate(&Input{Req: rq("DELETE", "/apis/networking.k8s.io/v1/namespaces/shop/ingresses", ""), Sim: &simulate.Simulation{After: list}}, Config{}), "KB137", "ingress a, b: requests for a.example.com, b.example.com")
 	class := "apiVersion: networking.k8s.io/v1\nkind: IngressClass\nmetadata: {name: nginx}\n"
 	none(t, eval(t, "DELETE", "/apis/networking.k8s.io/v1/ingressclasses/nginx", class, class), "KB137")
 }
@@ -65,10 +72,13 @@ func TestInUseDeleted(t *testing.T) {
 			Sim: &simulate.Simulation{Before: o, After: o}, Uses: u}, Config{})
 	}
 	fs := run("configmaps", "ConfigMap", &blast.Uses{Known: true, Pods: map[string]int{"app": 3}})
-	must(t, fs, "KB138", "deletes configmap that pods use now: app (3 pod(s))", "does not start again")
+	must(t, fs, "KB138", "deletes configmap that pods use now: app (3 pod(s))", "a new pod that needs it does not start")
 	sev(t, fs, "KB138", High)
 	must(t, run("secrets", "Secret", &blast.Uses{Pods: map[string]int{"app": 1}}), "KB138", "deletes secret")
 	must(t, run("serviceaccounts", "ServiceAccount", &blast.Uses{Known: true, Pods: map[string]int{"app": 1}}), "KB138", "refuses their tokens")
+	fs = run("secrets", "Secret", &blast.Uses{Known: true, Pull: map[string]int{"app": 2}})
+	must(t, fs, "KB138", "to pull their images: app (2 pod(s))")
+	sev(t, fs, "KB138", Warn)
 	none(t, run("configmaps", "ConfigMap", &blast.Uses{Known: true}), "KB138")
 	none(t, run("configmaps", "ConfigMap", nil), "KB138")
 	fs = run("configmaps", "ConfigMap", &blast.Uses{})
@@ -95,6 +105,8 @@ func TestSuspended(t *testing.T) {
 	must(t, fs, "KB139", "its 2 active pod(s) are stopped")
 	sev(t, fs, "KB139", High)
 	sev(t, eval(t, "PATCH", jurl, job("false", ""), job("true", "")), "KB139", Warn)
+	const done = "conditions: [{type: Complete, status: \"True\"}]"
+	none(t, eval(t, "PATCH", jurl, job("false", done), job("true", done)), "KB139")
 }
 
 func TestDaemonSetPlacement(t *testing.T) {
@@ -113,6 +125,26 @@ func TestDaemonSetPlacement(t *testing.T) {
 	must(t, eval(t, "PATCH", url, ds(""), ds(aff("a"))), "KB140", "required node affinity changes")
 	none(t, eval(t, "PATCH", url, ds(aff("a")), ds("")), "KB140")
 	none(t, eval(t, "PATCH", url, ds(aff("a")), ds(aff("a"))), "KB140")
+	none(t, eval(t, "PATCH", url, ds(aff("a")), ds(aff("a, b"))), "KB140")
+	must(t, eval(t, "PATCH", url, ds(aff("a, b")), ds(aff("b"))), "KB140", "affinity")
+	must(t, eval(t, "PATCH", url, ds(aff("a")), ds(aff("b"))), "KB140", "affinity")
+	twoTerms := strings.Replace(aff("a"), "nodeSelectorTerms: [", "nodeSelectorTerms: [{matchFields: [{key: metadata.name, operator: In, values: [n1]}]}, ", 1)
+	none(t, eval(t, "PATCH", url, ds(aff("a")), ds(twoTerms)), "KB140")
+	must(t, eval(t, "PATCH", url, ds(twoTerms), ds(aff("a"))), "KB140", "affinity")
+	must(t, eval(t, "PATCH", url, ds(aff("a")), ds(strings.Replace(aff("a"), "matchExpressions: [", "matchExpressions: [{key: gpu, operator: Exists}, ", 1))), "KB140", "affinity")
+
+	// The nodes were counted; it runs nowhere.
+	count := func(l *blast.NodesLeft, status string) []Finding {
+		before := obj(t, strings.Replace(ds("nodeSelector: {os: linux}"), "currentNumberScheduled: 4", status, 1))
+		return Evaluate(&Input{Req: rq("PATCH", url, ""), NodesLeft: l,
+			Sim: &simulate.Simulation{Before: before, After: obj(t, ds("nodeSelector: {os: linux, spare: \"true\"}"))}}, Config{})
+	}
+	const on = "currentNumberScheduled: 4"
+	must(t, count(&blast.NodesLeft{Known: true, Nodes: 3}, on), "KB140", "(3 of the nodes its nodeSelector picked do not)")
+	none(t, count(&blast.NodesLeft{Known: true}, on), "KB140")
+	must(t, count(&blast.NodesLeft{}, on), "KB140", "spare=true")
+	none(t, count(nil, "currentNumberScheduled: 0, observedGeneration: 1"), "KB140")
+	must(t, count(nil, "currentNumberScheduled: 0"), "KB140", "spare=true")
 }
 
 func TestCRDVersionRemoved(t *testing.T) {
@@ -136,7 +168,9 @@ func TestAccessRemoved(t *testing.T) {
 	const url = "/apis/rbac.authorization.k8s.io/v1/namespaces/shop/rolebindings/ci"
 	two := rb("{kind: ServiceAccount, name: bot, namespace: shop}, {kind: User, name: ann}")
 	fs := eval(t, "DELETE", url, two, two)
-	must(t, fs, "KB145", "deletes rolebinding ci: ServiceAccount", "User ann", "ClusterRole view")
+	must(t, fs, "KB145", "deletes rolebinding ci: ServiceAccount", "User ann lose(s) what ClusterRole view grants, unless another")
+	long := strings.Repeat("x", 150)
+	must(t, eval(t, "PATCH", url, rb("{kind: User, name: "+long+"a}, {kind: User, name: "+long+"b}"), rb("{kind: User, name: "+long+"a}")), "KB145", "no longer binds User xxx")
 	sev(t, fs, "KB145", Warn)
 	must(t, eval(t, "PATCH", url, two, rb("{kind: User, name: ann}")), "KB145", "no longer binds ServiceAccount")
 	none(t, eval(t, "PATCH", url, rb("{kind: User, name: ann}"), two), "KB145")

@@ -351,19 +351,26 @@ func TestR2SecretValuesThroughWriteResponses(t *testing.T) {
 		{"delete", "secret", "db", "-n", ns, "--dry-run=server", "-o", "jsonpath={.data.password}"},
 		{"patch", "secret", "db", "-n", ns, "--type=merge", "-p", `{"metadata":{"labels":null}}`, "-o", "jsonpath={.data.password}"},
 	} {
-		before := e.q.Len()
 		ch := e.kubectlAsync("", args...)
 		var r run
 		held := false
+		// Whichever comes first: a request to answer, or kubectl's exit (it
+		// refuses one of these itself). A guess by time failed on a busy machine.
+		ctx, cancel := context.WithCancel(context.Background())
+		asks := make(chan *approve.Ask, 1)
+		go func() {
+			if a, err := e.q.Next(ctx); err == nil {
+				asks <- a
+			}
+		}()
 		select {
 		case r = <-ch:
-		case <-time.After(2 * time.Second):
+		case a := <-asks:
 			held = true
-			a := e.next(t)
 			e.answer(a, policy.Deny, "")
 			r = wait(t, ch)
 		}
-		_ = before
+		cancel()
 		leak := strings.Contains(r.stdout, "aHVudGVyMg")
 		t.Logf("kubectl %s -> held=%v stdout=%q stderr=%q", strings.Join(args, " "), held, cut(r.stdout, 60), cut(r.stderr, 160))
 		if leak && !held {
